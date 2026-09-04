@@ -467,6 +467,55 @@ func TestDRADriverRenderDRAUnsupported(t *testing.T) {
 	require.Error(t, err, "rendering must fail when the resource.k8s.io DeviceClass API is absent")
 }
 
+func TestDRADriverDeviceClassExtendedResourceName(t *testing.T) {
+	for name, tc := range map[string]struct {
+		version  string
+		expected map[string]string
+	}{
+		"v1 maps nvidia.com/gpu to the full-GPU class only": {
+			version:  "v1",
+			expected: map[string]string{"gpu.nvidia.com": "nvidia.com/gpu"},
+		},
+		"v1beta2 omits the mapping": {
+			version:  "v1beta2",
+			expected: map[string]string{},
+		},
+		"v1beta1 omits the mapping": {
+			version:  "v1beta1",
+			expected: map[string]string{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDRAState(t)
+			catalog := NewInfoCatalog()
+			catalog.Add(InfoTypeClusterInfo, testClusterInfo{
+				draSupported:   true,
+				draResourceGVR: schema.GroupVersionResource{Group: "resource.k8s.io", Version: tc.version, Resource: "deviceclasses"},
+			})
+
+			objs, err := s.getManifestObjects(context.Background(), sampleGPUCluster(), catalog)
+			require.NoError(t, err)
+
+			var deviceClasses []string
+			extendedResourceNames := map[string]string{}
+			for _, o := range objs {
+				if o.GetKind() != "DeviceClass" {
+					continue
+				}
+				deviceClasses = append(deviceClasses, o.GetName())
+				require.Equal(t, "resource.k8s.io/"+tc.version, o.GetAPIVersion())
+				extendedResourceName, found, err := unstructured.NestedString(o.Object, "spec", "extendedResourceName")
+				require.NoError(t, err)
+				if found {
+					extendedResourceNames[o.GetName()] = extendedResourceName
+				}
+			}
+			require.Contains(t, deviceClasses, "gpu.nvidia.com")
+			require.Equal(t, tc.expected, extendedResourceNames)
+		})
+	}
+}
+
 func findDaemonSet(t *testing.T, objs []*unstructured.Unstructured) *appsv1.DaemonSet {
 	t.Helper()
 	for _, o := range objs {
