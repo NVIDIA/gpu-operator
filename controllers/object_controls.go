@@ -53,6 +53,7 @@ import (
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
+	"github.com/NVIDIA/gpu-operator/internal/ownership"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -342,14 +343,53 @@ var SubscriptionPathMap = map[string](MountPathToVolumeSource){
 
 type controlFunc []func(n ClusterPolicyController) (gpuv1.State, error)
 
+// deleteDefaultDCGMExporterServiceAccount leaves external accounts alone, including
+// a same-name replacement of the default. The default is retained during identity
+// changes so running pods can keep using it until the exporter is disabled.
+func (n ClusterPolicyController) deleteDefaultDCGMExporterServiceAccount() (gpuv1.State, error) {
+	sa := &corev1.ServiceAccount{}
+	err := n.client.Get(n.ctx, types.NamespacedName{Namespace: n.operatorNamespace, Name: gpuv1.DCGMExporterDefaultServiceAccountName}, sa)
+	if apierrors.IsNotFound(err) {
+		return gpuv1.Disabled, nil
+	}
+	if err != nil {
+		return gpuv1.NotReady, err
+	}
+	if metav1.IsControlledBy(sa, n.singleton) {
+		if err := ownership.DeleteObserved(n.ctx, n.client, sa); err != nil {
+			return gpuv1.NotReady, err
+		}
+	}
+	return gpuv1.Disabled, nil
+}
+
 // ServiceAccount creates ServiceAccount resource
 func ServiceAccount(n ClusterPolicyController) (gpuv1.State, error) {
 	state := n.idx
 	obj := n.resources[state].ServiceAccount.DeepCopy()
 	obj.Namespace = n.operatorNamespace
+	if n.stateNames[state] == "state-dcgm-exporter" {
+		if !n.isStateEnabled(n.stateNames[state]) {
+			return n.deleteDefaultDCGMExporterServiceAccount()
+		}
+		if n.singleton.Spec.DCGMExporter.HasServiceAccountName() {
+			name := dcgmExporterServiceAccountName(&n.singleton.Spec)
+			if name == gpuv1.DCGMExporterDefaultServiceAccountName {
+				return gpuv1.NotReady, fmt.Errorf("ServiceAccount name %q is reserved for operator management; omit dcgmExporter.serviceAccount.name to use it", name)
+			}
+			found := &corev1.ServiceAccount{}
+			if err := n.client.Get(n.ctx, types.NamespacedName{Namespace: n.operatorNamespace, Name: name}, found); err != nil {
+				return gpuv1.NotReady, fmt.Errorf("cannot use DCGM Exporter ServiceAccount %q in namespace %q: %w", name, n.operatorNamespace, err)
+			}
+			if !found.DeletionTimestamp.IsZero() {
+				return gpuv1.NotReady, fmt.Errorf("DCGM Exporter ServiceAccount %q in namespace %q is being deleted", name, n.operatorNamespace)
+			}
+			return gpuv1.Ready, nil
+		}
+	}
 
 	return n.syncObjectState(obj, &corev1.ServiceAccount{}, objsync.Options{
-		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[state]),
 		UpToDate:     objsync.Exists,
 	})
 }
@@ -381,6 +421,7 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 		}
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
+	rewriteDCGMExporterSubjects(obj.Subjects, n.stateNames[state], &n.singleton.Spec)
 
 	return n.syncObjectState(obj, &rbacv1.RoleBinding{}, objsync.Options{
 		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
@@ -395,12 +436,38 @@ var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	},
 }
 
+// dcgmExporterServiceAccountName returns the name of the ServiceAccount that every
+// DCGM Exporter operand -- the DaemonSet, its RBAC bindings and the OpenShift SCC --
+// has to reference.
+func dcgmExporterServiceAccountName(config *gpuv1.ClusterPolicySpec) string {
+	return config.DCGMExporter.GetServiceAccountName()
+}
+
 func isRBACEnabled(name string, config *gpuv1.ClusterPolicySpec) bool {
 	gate, ok := rbacGates[name]
 	if !ok {
 		return true
 	}
 	return gate(config)
+}
+
+// rewriteDCGMExporterSubjects points the DCGM Exporter ServiceAccount subjects at the
+// configured ServiceAccount. Only subjects naming the default ServiceAccount are
+// rewritten, so unrelated subjects -- such as the Prometheus one kept in
+// 0500_prom_rolebinding_openshift.yaml -- are preserved.
+func rewriteDCGMExporterSubjects(subjects []rbacv1.Subject, stateName string, config *gpuv1.ClusterPolicySpec) {
+	if stateName != "state-dcgm-exporter" {
+		return
+	}
+	saName := dcgmExporterServiceAccountName(config)
+	if saName == gpuv1.DCGMExporterDefaultServiceAccountName {
+		return
+	}
+	for idx := range subjects {
+		if subjects[idx].Kind == rbacv1.ServiceAccountKind && subjects[idx].Name == gpuv1.DCGMExporterDefaultServiceAccountName {
+			subjects[idx].Name = saName
+		}
+	}
 }
 
 // ClusterRole creates ClusterRole resource
@@ -422,6 +489,7 @@ func ClusterRoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 	for idx := range obj.Subjects {
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
+	rewriteDCGMExporterSubjects(obj.Subjects, n.stateNames[state], &n.singleton.Spec)
 
 	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx]) || !isRBACEnabled(obj.Name, &n.singleton.Spec)
 	return n.syncObjectState(obj, &rbacv1.ClusterRoleBinding{}, objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.ContentEqual})
@@ -1667,6 +1735,12 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	// set image pull secrets
 	if len(config.DCGMExporter.ImagePullSecrets) > 0 {
 		addPullSecrets(&obj.Spec.Template.Spec, config.DCGMExporter.ImagePullSecrets)
+	}
+
+	// The asset already references the default ServiceAccount, so only a
+	// user-configured name has to be applied here.
+	if saName := dcgmExporterServiceAccountName(config); saName != gpuv1.DCGMExporterDefaultServiceAccountName {
+		obj.Spec.Template.Spec.ServiceAccountName = saName
 	}
 
 	// merge extra annotations at the pod template level
@@ -4759,11 +4833,17 @@ func SecurityContextConstraints(n ClusterPolicyController) (gpuv1.State, error) 
 	obj := n.resources[state].SecurityContextConstraints.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
+	// The SCC name and the openshift.io/scc annotation on the DaemonSet stay tied to
+	// the asset name; only the user entry follows the configured ServiceAccount.
+	sccServiceAccountName := obj.Name
+	if n.stateNames[state] == "state-dcgm-exporter" {
+		sccServiceAccountName = dcgmExporterServiceAccountName(&n.singleton.Spec)
+	}
 	for idx := range obj.Users {
 		if obj.Users[idx] != "FILLED BY THE OPERATOR" {
 			continue
 		}
-		obj.Users[idx] = fmt.Sprintf("system:serviceaccount:%s:%s", obj.Namespace, obj.Name)
+		obj.Users[idx] = fmt.Sprintf("system:serviceaccount:%s:%s", obj.Namespace, sccServiceAccountName)
 	}
 
 	// OpenShift fills in SCC fields that the manifest leaves empty, so compare by hash.
