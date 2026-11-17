@@ -81,6 +81,7 @@ const (
 	draDCGMDeployLabelKey          = "nvidia.com/gpu.deploy.dcgm-dra"
 	draDCGMExporterDeployLabelKey  = "nvidia.com/gpu.deploy.dcgm-exporter-dra"
 	gpuConfigManagerDeployLabelKey = "nvidia.com/gpu.deploy.gpu-config-manager"
+	draConfigManagerDeployLabelKey = "nvidia.com/gpu.deploy.gpu-config-manager-dra"
 	gfdDeployLabelKey              = "nvidia.com/gpu.deploy.gpu-feature-discovery"
 	dcgmDeployLabelKey             = "nvidia.com/gpu.deploy.dcgm"
 	dcgmExporterDeployLabelKey     = "nvidia.com/gpu.deploy.dcgm-exporter"
@@ -131,13 +132,12 @@ var gpuStateLabels = map[string]map[string]string{
 // GPUCluster operands gate their nodeSelectors on, analogous to gpuStateLabels for
 // the ClusterPolicy stack.
 var gpuClusterStateLabels = map[string]string{
-	driverDeployLabelKey:          "true",
-	draDriverDeployLabelKey:       "true",
-	draValidatorDeployLabelKey:    "true",
-	draDCGMDeployLabelKey:         "true",
-	draDCGMExporterDeployLabelKey: "true",
-	// In both stacks' sets so a node keeps a "false" or paused value when switching stacks.
-	gpuConfigManagerDeployLabelKey: "true",
+	driverDeployLabelKey:           "true",
+	draDriverDeployLabelKey:        "true",
+	draValidatorDeployLabelKey:     "true",
+	draDCGMDeployLabelKey:          "true",
+	draDCGMExporterDeployLabelKey:  "true",
+	draConfigManagerDeployLabelKey: "true",
 }
 
 // clusterPolicyStateLabelKeys returns every deploy-label key the ClusterPolicy
