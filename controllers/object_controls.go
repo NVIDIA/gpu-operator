@@ -512,7 +512,7 @@ func (n ClusterPolicyController) getKernelVersionsMap() (map[string]string, erro
 	for _, node := range list.Items {
 		labels := node.GetLabels()
 		if kernelVersion, ok := labels[nfdKernelLabelKey]; ok {
-			logger.Info("Found kernel version label", "version", kernelVersion)
+			logger.V(consts.LogLevelDebug).Info("Found kernel version label", "version", kernelVersion)
 			// get OS version for this kernel
 			osType := labels[nfdOSReleaseIDLabelKey]
 			osVersion := labels[nfdOSVersionIDLabelKey]
@@ -3977,7 +3977,7 @@ func getPodsOwnedbyDaemonset(ds *appsv1.DaemonSet, pods []corev1.Pod, n ClusterP
 		n.logger.V(2).Info("Pod", "pod", pod.Name, "owner", pod.OwnerReferences[0].Name)
 
 		if ds.UID != pod.OwnerReferences[0].UID {
-			n.logger.Info("Driver Pod is not owned by a Driver DaemonSet",
+			n.logger.V(consts.LogLevelDebug).Info("Driver Pod is not owned by a Driver DaemonSet",
 				"pod", pod, "actual owner", pod.OwnerReferences[0])
 			continue
 		}
