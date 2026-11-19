@@ -112,8 +112,6 @@ const (
 	ValidatorRuntimeClassEnvName = "VALIDATOR_RUNTIME_CLASS"
 	// MigStrategyEnvName indicates env name for passing MIG strategy
 	MigStrategyEnvName = "MIG_STRATEGY"
-	// MigPartedDefaultConfigMapName indicates name of ConfigMap containing default mig-parted config
-	MigPartedDefaultConfigMapName = "default-mig-parted-config"
 	// MigDefaultGPUClientsConfigMapName indicates name of ConfigMap containing default gpu-clients
 	MigDefaultGPUClientsConfigMapName = "default-gpu-clients"
 	// DCGMRemoteEngineEnvName indicates env name to specify remote DCGM host engine ip:port
@@ -439,14 +437,6 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
 		return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{EnsureAbsent: true})
-	}
-
-	// avoid creating default 'mig-parted-config' ConfigMap if custom one is provided
-	if obj.Name == MigPartedDefaultConfigMapName {
-		if name, isCustom := gpuv1.GetConfigMapName(config.MIGManager.Config, MigPartedDefaultConfigMapName); isCustom {
-			logger.Info("Not creating resource, custom ConfigMap provided", "Name", name)
-			return gpuv1.Ready, nil
-		}
 	}
 
 	// avoid creating default 'gpu-clients' ConfigMap if custom one is provided
@@ -1895,6 +1885,12 @@ func TransformDCGM(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n Clu
 
 // TransformMIGManager transforms MIG Manager daemonset with required config as per ClusterPolicy
 func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
+	migManagerContainerName := "nvidia-mig-manager"
+	migManagerMainContainer := findContainerByName(obj.Spec.Template.Spec.Containers, migManagerContainerName)
+	if migManagerMainContainer == nil {
+		return fmt.Errorf("failed to find mig-manager container %q", migManagerContainerName)
+	}
+
 	// update validation container
 	err := transformValidationInitContainer(obj, config)
 	if err != nil {
@@ -1906,10 +1902,10 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 	if err != nil {
 		return err
 	}
-	obj.Spec.Template.Spec.Containers[0].Image = image
+	migManagerMainContainer.Image = image
 
 	// update image pull policy
-	obj.Spec.Template.Spec.Containers[0].ImagePullPolicy = gpuv1.ImagePullPolicy(config.MIGManager.ImagePullPolicy)
+	migManagerMainContainer.ImagePullPolicy = gpuv1.ImagePullPolicy(config.MIGManager.ImagePullPolicy)
 
 	// set image pull secrets
 	if len(config.MIGManager.ImagePullSecrets) > 0 {
@@ -1927,35 +1923,28 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 
 	// set arguments if specified for mig-manager container
 	if len(config.MIGManager.Args) > 0 {
-		obj.Spec.Template.Spec.Containers[0].Args = config.MIGManager.Args
+		migManagerMainContainer.Args = config.MIGManager.Args
 	}
 
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
-	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
+	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, migManagerMainContainer.Name)
 
-	// Set ConfigMap name for mig-parted-config volume
+	// mount custom mig-parted config if provided
 	hasCustomConfig := config.MIGManager.Config != nil && config.MIGManager.Config.Name != ""
-	for i, vol := range obj.Spec.Template.Spec.Volumes {
-		if !strings.Contains(vol.Name, "mig-parted-config") {
-			continue
-		}
-		name, _ := gpuv1.GetConfigMapName(config.MIGManager.Config, MigPartedDefaultConfigMapName)
-		obj.Spec.Template.Spec.Volumes[i].ConfigMap.Name = name
-		if !hasCustomConfig {
-			// When using the default ConfigMap, remap config.yaml to config-default.yaml so MIG manager can
-			// distinguish it from a user-supplied custom config. MIG manager uses config-default.yaml
-			// as fallback when dynamic MIG profile discovery fails.
-			obj.Spec.Template.Spec.Volumes[i].ConfigMap.Items = []corev1.KeyToPath{
-				{Key: "config.yaml", Path: "config-default.yaml"},
-			}
-		}
-		break
-	}
-
 	if hasCustomConfig {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "CONFIG_FILE", "/mig-parted-config/config.yaml")
-	} else {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DEFAULT_CONFIG_FILE", "/mig-parted-config/config-default.yaml")
+		migConfigVolume := createConfigMapVolume(config.MIGManager.Config.Name, nil)
+		migConfigVolume.Name = "mig-parted-config"
+		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, migConfigVolume)
+
+		migConfigMount := corev1.VolumeMount{
+			Name:      "mig-parted-config",
+			MountPath: "/mig-parted-config",
+			ReadOnly:  true,
+		}
+		migManagerMainContainer.VolumeMounts = append(migManagerMainContainer.VolumeMounts, migConfigMount)
+
+		// NOTE: assumes ConfigMap has key "config.yaml"
+		setContainerEnv(migManagerMainContainer, "CONFIG_FILE", "/mig-parted-config/config.yaml")
 	}
 
 	// set ConfigMap name for "gpu-clients" Volume
@@ -1971,15 +1960,15 @@ func TransformMIGManager(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec,
 
 	// update env required for CDI support
 	if config.CDI.IsEnabled() {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), CDIEnabledEnvName, "true")
+		setContainerEnv(migManagerMainContainer, CDIEnabledEnvName, "true")
 		if config.Toolkit.IsEnabled() {
-			setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), NvidiaCDIHookPathEnvName, filepath.Join(config.Toolkit.InstallDir, "toolkit/nvidia-cdi-hook"))
+			setContainerEnv(migManagerMainContainer, NvidiaCDIHookPathEnvName, filepath.Join(config.Toolkit.InstallDir, "toolkit/nvidia-cdi-hook"))
 		}
 	}
 
 	if len(config.MIGManager.Env) > 0 {
 		for _, env := range config.MIGManager.Env {
-			setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, env.Value)
+			setContainerEnv(migManagerMainContainer, env.Name, env.Value)
 		}
 	}
 
