@@ -88,6 +88,23 @@ operator:
   leaderElection:
     # renewDeadline: 60s
     warmup: false
+  # Default GPU allocation stack for GPU nodes that need a selection.
+  #
+  # Supported values
+  #   null           Use the installed stack. If both ClusterPolicy and
+  #                  GPUCluster exist, use device-plugin.
+  #   device-plugin  Use the device plugin stack configured by ClusterPolicy.
+  #   dra            Use the DRA stack configured by GPUCluster.
+  #
+  # The nvidia.com/gpu.deploy.mode node label takes precedence, followed by
+  # the node's recorded selection while its resource is active. To switch
+  # an existing node, set its mode label to device-plugin or dra.
+  # Nodes using an explicit default wait for the corresponding resource.
+  #
+  # On the first upgrade with allocator selection, leave this null so the
+  # operator records the stack already in use. Set an explicit default after
+  # the existing ClusterPolicy or GPUCluster reports NodeSelectionInitialized=True.
+  defaultGPUAllocationStack: null
   env: []
   priorityClassName: system-node-critical
   runtimeClass: nvidia
