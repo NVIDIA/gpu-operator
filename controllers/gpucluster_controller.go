@@ -100,6 +100,10 @@ func (r *GPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.reconcileDelete(ctx, instance)
 	}
 
+	if err := utils.EnsureFinalizer(ctx, r.Client, instance, nodeCleanupFinalizer); err != nil {
+		return ctrl.Result{}, fmt.Errorf("add node cleanup finalizer: %w", err)
+	}
+
 	if err := utils.EnsureFinalizer(ctx, r.Client, instance, gpuClusterFinalizer); err != nil {
 		return ctrl.Result{}, fmt.Errorf("error adding finalizer to GPUCluster %s: %w", req.NamespacedName, err)
 	}
@@ -255,8 +259,10 @@ func (r *GPUClusterReconciler) reconcileDelete(ctx context.Context, instance *nv
 		}
 	}
 	if len(draining) > 0 {
-		r.recorder.Eventf(instance, nil, corev1.EventTypeNormal, "DrainingClaimConsumers", "Delete",
-			"Waiting for ResourceClaim-consuming DaemonSet(s) to terminate: %s", strings.Join(draining, ", "))
+		if r.recorder != nil {
+			r.recorder.Eventf(instance, nil, corev1.EventTypeNormal, "DrainingClaimConsumers", "Delete",
+				"Waiting for ResourceClaim-consuming DaemonSet(s) to terminate: %s", strings.Join(draining, ", "))
+		}
 		return ctrl.Result{RequeueAfter: time.Second * 5}, nil
 	}
 
@@ -264,6 +270,7 @@ func (r *GPUClusterReconciler) reconcileDelete(ctx context.Context, instance *nv
 	if err := r.Update(ctx, instance); err != nil {
 		return ctrl.Result{}, fmt.Errorf("error removing finalizer: %w", err)
 	}
+	// The node labeler observes the finalizer removal and finishes cleanup.
 	return ctrl.Result{}, nil
 }
 

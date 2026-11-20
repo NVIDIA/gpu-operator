@@ -72,6 +72,9 @@ spec:
       # the vfio-gpu device class, not gpu.nvidia.com, so the claim is unsatisfiable
       # there and the pod would stay Pending (see README: open question 1).
       affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            {{- clusterPolicyPodAntiAffinityTerms | yaml | nindent 12 }}
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:

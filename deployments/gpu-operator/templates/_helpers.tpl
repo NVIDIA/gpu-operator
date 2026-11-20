@@ -103,3 +103,11 @@ this name.
 {{- define "gpu-operator.gpucluster-name" -}}
 gpu-cluster
 {{- end }}
+
+{{/*
+Name of the chart-managed ClusterPolicy CR; the pre-delete cleanup hook deletes it by
+this name.
+*/}}
+{{- define "gpu-operator.clusterpolicy-name" -}}
+cluster-policy
+{{- end }}

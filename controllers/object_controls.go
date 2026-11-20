@@ -789,6 +789,10 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 
 	// apply custom labels and pod annotations
 	applyCommonDaemonsetMetadata(obj, &n.singleton.Spec.Daemonsets, logger)
+	if obj.Spec.Template.Labels == nil {
+		obj.Spec.Template.Labels = make(map[string]string)
+	}
+	obj.Spec.Template.Labels[consts.OperandStackLabel] = consts.DevicePluginStack
 
 	return nil
 }

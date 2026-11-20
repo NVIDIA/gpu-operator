@@ -46,6 +46,10 @@ spec:
       # can pause it to drain DCGM off a node during a driver reload.
       nodeSelector:
         nvidia.com/gpu.deploy.dcgm-dra: "true"
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            {{- clusterPolicyPodAntiAffinityTerms | yaml | nindent 12 }}
       {{- if .DCGM.Spec.ImagePullSecrets }}
       imagePullSecrets:
       {{- range .DCGM.Spec.ImagePullSecrets }}

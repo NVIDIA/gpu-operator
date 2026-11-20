@@ -1,15 +1,12 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: gpu-operator-cleanup-gpucluster
+  name: gpu-operator-cleanup-crs
   namespace: {{ .Release.Namespace }}
   annotations:
-    # Delete the chart-managed GPUCluster CR and wait for it to be gone before helm
-    # removes the operator (and, with operator.cleanupCRD, before the CRD cleanup
-    # hook runs). The operator drains ResourceClaim-consuming operands under a
-    # finalizer on CR deletion, so it must stay alive until the CR has disappeared.
-    # Unconditional because the CR outlives a gpuCluster.deployCR flip (resource
-    # policy keep); a no-op when the CRD or the CR does not exist.
+    # Wait for ClusterPolicy and GPUCluster finalizers before Helm removes the
+    # operator and its RBAC or runs the CRD cleanup hook. The named resources
+    # may still exist after their chart settings are disabled.
     "helm.sh/hook": pre-delete
     "helm.sh/hook-weight": "0"
     "helm.sh/hook-delete-policy": hook-succeeded,before-hook-creation
@@ -17,9 +14,10 @@ metadata:
     {{- include "gpu-operator.labels" . | nindent 4 }}
     app.kubernetes.io/component: "gpu-operator"
 spec:
+  activeDeadlineSeconds: {{ .Values.operator.cleanupJobActiveDeadlineSeconds | default 1800 }}
   template:
     metadata:
-      name: gpu-operator-cleanup-gpucluster
+      name: gpu-operator-cleanup-crs
       labels:
         {{- include "gpu-operator.labels" . | nindent 8 }}
         app.kubernetes.io/component: "gpu-operator"
@@ -49,7 +47,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - name: cleanup-gpucluster
+        - name: cleanup-crs
           image: {{ include "gpu-operator.fullimage" . }}
           imagePullPolicy: {{ .Values.operator.imagePullPolicy }}
           securityContext:
@@ -59,7 +57,13 @@ spec:
               drop:
                 - ALL
           command:
-            - /usr/bin/cleanup-gpuclusters
+            - /usr/bin/cleanup-crs
+          {{- if .Values.operator.cleanupCRD }}
+            - --all
+          {{- else }}
             - --gpucluster-name
             - {{ include "gpu-operator.gpucluster-name" . }}
+            - --clusterpolicy-name
+            - {{ include "gpu-operator.clusterpolicy-name" . }}
+          {{- end }}
       restartPolicy: OnFailure

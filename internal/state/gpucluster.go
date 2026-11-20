@@ -20,15 +20,29 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/controllers/clusterinfo"
 	"github.com/NVIDIA/gpu-operator/controllers/predicate"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 // Helpers shared by the GPUCluster operand states (DRA driver, DCGM, ...).
+
+// clusterPolicyPodAntiAffinityTerms keeps DRA operands pending until marked
+// ClusterPolicy operand Pods on the same node have exited.
+func clusterPolicyPodAntiAffinityTerms() []corev1.PodAffinityTerm {
+	return []corev1.PodAffinityTerm{{
+		TopologyKey: corev1.LabelHostname,
+		LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			consts.OperandStackLabel: consts.DevicePluginStack,
+		}},
+	}}
+}
 
 // dcgmEnabled reports whether the standalone DCGM hostengine operand is enabled.
 // The DRA stack defaults it to disabled, so it does not use the reused v1
