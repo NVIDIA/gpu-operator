@@ -54,6 +54,17 @@ spec:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- clusterPolicyPodAntiAffinityTerms | yaml | nindent 12 }}
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: nvidia.com/gpu.deploy.mode
+                operator: DoesNotExist
+            - matchExpressions:
+              - key: nvidia.com/gpu.deploy.mode
+                operator: In
+                values:
+                - dra
       {{- if .DCGMExporter.Spec.ImagePullSecrets }}
       imagePullSecrets:
       {{- range .DCGMExporter.Spec.ImagePullSecrets }}
