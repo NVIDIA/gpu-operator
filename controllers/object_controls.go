@@ -49,6 +49,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/coexistence"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
@@ -739,11 +740,12 @@ func preprocessService(obj *corev1.Service, n ClusterPolicyController) error {
 }
 
 func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error {
-	logger := n.logger.WithValues("Daemonset", obj.Name)
+	templateName := obj.Name
+	logger := n.logger.WithValues("Daemonset", templateName)
 
 	transformations := map[string]func(*appsv1.DaemonSet, *gpuv1.ClusterPolicySpec, ClusterPolicyController) error{
-		"nvidia-driver-daemonset":                     TransformDriver,
-		"nvidia-vgpu-manager-daemonset":               TransformVGPUManager,
+		commonDriverDaemonsetName:                     TransformDriver,
+		commonVGPUManagerDaemonsetName:                TransformVGPUManager,
 		"nvidia-vgpu-device-manager":                  TransformVGPUDeviceManager,
 		"nvidia-vfio-manager":                         TransformVFIOManager,
 		"nvidia-container-toolkit-daemonset":          TransformToolkit,
@@ -761,7 +763,7 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 		"nvidia-cc-manager":                           TransformCCManager,
 	}
 
-	t, ok := transformations[obj.Name]
+	t, ok := transformations[templateName]
 	if !ok {
 		logger.Info("No transformation for Daemonset", "name", obj.Name)
 		return nil
@@ -789,7 +791,10 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 
 	// apply custom labels and pod annotations
 	applyCommonDaemonsetMetadata(obj, &n.singleton.Spec.Daemonsets, logger)
-
+	// Precompiled and OpenShift driver transforms suffix the rendered name.
+	if templateName != commonDriverDaemonsetName && templateName != commonVGPUManagerDaemonsetName {
+		coexistence.ConstrainMode(&obj.Spec.Template.Spec, coexistence.DP)
+	}
 	return nil
 }
 
