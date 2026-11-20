@@ -20,18 +20,26 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
@@ -81,6 +89,83 @@ func draSupportedCatalog() InfoCatalog {
 		draResourceGVR: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"},
 	})
 	return catalog
+}
+
+// Capture the real watch's informer handler so events can be delivered synchronously.
+type deploymentWatchCache struct {
+	cache.Cache
+	cache.Informer
+	watched client.Object
+	handler toolscache.ResourceEventHandler
+}
+
+func (c *deploymentWatchCache) GetInformer(_ context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+	c.watched = obj
+	return c, nil
+}
+
+func (c *deploymentWatchCache) AddEventHandlerWithOptions(handler toolscache.ResourceEventHandler, _ toolscache.HandlerOptions) (toolscache.ResourceEventHandlerRegistration, error) {
+	c.handler = handler
+	return c, nil
+}
+
+func (*deploymentWatchCache) WaitForCacheSync(context.Context) bool { return true }
+func (*deploymentWatchCache) HasSynced() bool                       { return true }
+
+func TestDRADriverGetWatchSources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	groupVersion := nvidiav1alpha1.SchemeGroupVersion
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{groupVersion})
+	mapper.Add(groupVersion.WithKind("GPUCluster"), meta.RESTScopeRoot)
+
+	watchCache := &deploymentWatchCache{}
+	sources := newTestDRAState(t).GetWatchSources(&fakeManager{scheme: scheme, mapper: mapper, watchCache: watchCache})
+
+	require.Len(t, sources, 2)
+	require.NotNil(t, sources["DaemonSet"])
+	deploymentSource := sources["Deployment"]
+	require.NotNil(t, deploymentSource)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer queue.ShutDown()
+	require.NoError(t, deploymentSource.Start(ctx, queue))
+	require.NoError(t, deploymentSource.WaitForSync(ctx))
+	require.IsType(t, &appsv1.Deployment{}, watchCache.watched)
+	require.NotNil(t, watchCache.handler)
+
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name:      "nvidia-dra-driver-controller",
+		Namespace: "gpu-operator",
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: groupVersion.String(),
+			Kind:       "GPUCluster",
+			Name:       "gpu-cluster",
+			UID:        "gpu-cluster-uid",
+			Controller: new(true),
+		}},
+	}}
+	watchCache.handler.OnAdd(deployment, false)
+	require.Zero(t, queue.Len(), "Deployment creation must not enqueue reconciliation")
+
+	updated := deployment.DeepCopy()
+	updated.Generation++
+	watchCache.handler.OnUpdate(deployment, updated)
+	require.Zero(t, queue.Len(), "Deployment updates must not enqueue reconciliation")
+
+	nonControllerOwner := deployment.DeepCopy()
+	nonControllerOwner.OwnerReferences[0].Controller = new(false)
+	watchCache.handler.OnDelete(nonControllerOwner)
+	require.Zero(t, queue.Len(), "a Deployment without a GPUCluster controller owner must not enqueue reconciliation")
+
+	watchCache.handler.OnDelete(deployment)
+	require.Equal(t, 1, queue.Len(), "deleting the owned Deployment must enqueue its GPUCluster")
+	request, stopped := queue.Get()
+	require.False(t, stopped)
+	defer queue.Done(request)
+	require.Equal(t, reconcile.Request{NamespacedName: types.NamespacedName{Name: "gpu-cluster"}}, request)
 }
 
 func TestDRADriverRenderGPUsCut(t *testing.T) {

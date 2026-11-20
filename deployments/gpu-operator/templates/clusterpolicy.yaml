@@ -2,7 +2,7 @@
 apiVersion: nvidia.com/v1
 kind: ClusterPolicy
 metadata:
-  name: cluster-policy
+  name: {{ include "gpu-operator.clusterpolicy-name" . }}
   labels:
     {{- include "gpu-operator.labels" . | nindent 4 }}
     app.kubernetes.io/component: "gpu-operator"

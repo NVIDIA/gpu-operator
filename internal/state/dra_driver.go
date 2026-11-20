@@ -20,10 +20,15 @@ import (
 	"context"
 	"fmt"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
@@ -143,7 +148,21 @@ func (s *stateDRADriver) Sync(ctx context.Context, customResource any, infoCatal
 }
 
 func (s *stateDRADriver) GetWatchSources(mgr ctrlManager) map[string]SyncingSource {
-	return gpuClusterDaemonSetSource(mgr)
+	sources := gpuClusterDaemonSetSource(mgr)
+	// Wake the owning GPUCluster when the DRA controller Deployment is gone.
+	sources["Deployment"] = source.Kind(
+		mgr.GetCache(),
+		&appsv1.Deployment{},
+		handler.TypedEnqueueRequestForOwner[*appsv1.Deployment](mgr.GetScheme(), mgr.GetRESTMapper(),
+			&nvidiav1alpha1.GPUCluster{}, handler.OnlyControllerOwner()),
+		predicate.TypedFuncs[*appsv1.Deployment]{
+			CreateFunc:  func(event.TypedCreateEvent[*appsv1.Deployment]) bool { return false },
+			UpdateFunc:  func(event.TypedUpdateEvent[*appsv1.Deployment]) bool { return false },
+			DeleteFunc:  func(event.TypedDeleteEvent[*appsv1.Deployment]) bool { return true },
+			GenericFunc: func(event.TypedGenericEvent[*appsv1.Deployment]) bool { return false },
+		},
+	)
+	return sources
 }
 
 func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alpha1.GPUCluster, infoCatalog InfoCatalog) ([]*unstructured.Unstructured, error) {

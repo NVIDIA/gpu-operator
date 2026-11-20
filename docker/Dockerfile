@@ -124,7 +124,8 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/busybox
 
 COPY --from=builder /workspace/gpu-operator /usr/bin/
 COPY --from=builder /workspace/manage-crds /usr/bin/
-COPY --from=builder /workspace/cleanup-gpuclusters /usr/bin/
+COPY --from=builder /workspace/cleanup-crs /usr/bin/
+RUN ["/busybox/ln", "-s", "cleanup-crs", "/usr/bin/cleanup-gpuclusters"]
 COPY --from=builder /workspace/nvidia-validator /usr/bin/
 COPY --from=builder /workspace/gpu-operator-certification /usr/bin/
 COPY --from=sample-builder /build/vectorAdd /usr/bin/vectorAdd

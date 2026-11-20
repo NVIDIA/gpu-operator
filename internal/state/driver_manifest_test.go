@@ -990,11 +990,12 @@ func TestGetNodePoolsListError(t *testing.T) {
 // the embedded nil interface panics on anything else.
 type fakeManager struct {
 	ctrl.Manager
-	scheme *runtime.Scheme
-	mapper meta.RESTMapper
+	scheme     *runtime.Scheme
+	mapper     meta.RESTMapper
+	watchCache cache.Cache
 }
 
-func (f *fakeManager) GetCache() cache.Cache          { return nil }
+func (f *fakeManager) GetCache() cache.Cache          { return f.watchCache }
 func (f *fakeManager) GetScheme() *runtime.Scheme     { return f.scheme }
 func (f *fakeManager) GetRESTMapper() meta.RESTMapper { return f.mapper }
 
