@@ -70,6 +70,10 @@ spec:
         securityContext:
           privileged: true
         env:
+          - name: MIG_MANAGER_NODE_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: spec.nodeName
           - name: PASS_DEVICE_SPECS
             value: "true"
           - name: FAIL_ON_INIT_ERROR

@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1631,6 +1632,13 @@ func TransformDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
 	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, devicePluginContainerName)
 
+	// Only operator-managed MIG configurations have a current-boot acknowledgement.
+	if !config.MIGManager.IsEnabled() {
+		devicePluginMainContainer.Env = slices.DeleteFunc(devicePluginMainContainer.Env, func(env corev1.EnvVar) bool {
+			return env.Name == "MIG_MANAGER_NODE_NAME"
+		})
+	}
+
 	// update env required for MIG support
 	applyMIGConfiguration(devicePluginMainContainer, config.MIG.Strategy)
 
@@ -2717,6 +2725,7 @@ func setContainerEnv(c *corev1.Container, key, value string) {
 			continue
 		}
 
+		c.Env[i].ValueFrom = nil
 		c.Env[i].Value = value
 		return
 	}
