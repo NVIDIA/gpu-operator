@@ -20,12 +20,14 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/NVIDIA/k8s-operator-libs/pkg/upgrade"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
@@ -71,9 +73,7 @@ type nodeLabelingController struct {
 	gpuCluster    *nvidiav1alpha1.GPUCluster
 	logger        logr.Logger
 
-	// draPluginRemovalDeferred records that gpu.deploy.dra-driver removal was skipped on
-	// at least one node because pods holding gpu.nvidia.com claims are still present; the
-	// reconciler requeues until the kubelet-plugin can drain last.
+	// Requeue while claim cleanup or plugin termination still holds placement labels.
 	draPluginRemovalDeferred bool
 }
 
@@ -234,8 +234,7 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if nlc.draPluginRemovalDeferred {
-		// Pod deletion events also retrigger reconciliation; the requeue is a backstop so
-		// the kubelet-plugin label falls off even if an event is missed.
+		// Claim holders and the plugin Pod can exit without another Node update.
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return reconcile.Result{}, nil
@@ -298,21 +297,60 @@ func (nlc *nodeLabelingController) reconcileCommonGPULabel(labels map[string]str
 // updateGPUStateLabels syncs nvidia.com/gpu.deploy.* labels and sets the MIG config label when
 // appropriate. Which label set is applied follows which CR is active (gpuCluster → DRA stack,
 // clusterPolicy → device-plugin stack); deploy labels exclusive to the other stack are swept
-// away, while shared and unrecognized deploy labels are left alone. If the node does not have
-// the common GPU label, all state labels are removed. Returns true if labels were modified.
+// away, while shared and unrecognized deploy labels are left alone. Nodes with operands
+// disabled have their deploy labels removed before either stack can add them back.
+// If discovery is lost during a DRA drain, retain the labels needed to finish it.
+// Returns true if labels were modified.
 func (nlc *nodeLabelingController) updateGPUStateLabels(ctx context.Context, labels map[string]string, nodeName string) bool {
-	if !hasCommonGPULabel(labels) {
-		return removeAllGPUStateLabels(labels)
-	}
-
-	if nlc.gpuCluster != nil {
+	switch {
+	case !hasCommonGPULabel(labels):
+		// Kubelet may still need the plugin to unprepare claims after GPU discovery is lost.
+		return nlc.removeOperandDeployLabels(ctx, labels, nodeName, allGPUStateLabelKeys())
+	case hasOperandsDisabled(labels):
+		return nlc.updateDisabledNodeLabels(ctx, labels, nodeName)
+	case nlc.gpuCluster != nil:
 		// Sweep only the device-plugin stack's exclusive keys so k8s-driver-manager
 		// pause state on the DRA stack's own keys survives.
 		sweptPreviousStack := nlc.removeLabelsFromNode(labels, devicePluginOnlyStateLabelKeys(), nodeName)
 		appliedStackLabels := updateGPUClusterStateLabels(labels)
 		return sweptPreviousStack || appliedStackLabels
+	default:
+		return nlc.updateClusterPolicyStateLabels(ctx, labels, nodeName)
+	}
+}
+
+func (nlc *nodeLabelingController) updateDisabledNodeLabels(ctx context.Context, labels map[string]string, nodeName string) bool {
+	nlc.logger.Info("Operands are disabled for node", "NodeName", nodeName, "Label", commonOperandsLabelKey, "Value", "false")
+	deleteKeys := allGPUStateLabelKeys()
+	if nlc.gpuCluster != nil {
+		// GPUCluster cannot restore the vGPU host manager label when operands are re-enabled.
+		delete(deleteKeys, vgpuManagerDeployLabelKey)
+		return nlc.removeOperandDeployLabels(ctx, labels, nodeName, deleteKeys)
+	}
+	removed := nlc.removeOperandDeployLabels(ctx, labels, nodeName, deleteKeys)
+	// ClusterPolicy initializes the MIG configuration even while its operands are disabled.
+	initialized := nlc.initializeMIGConfigLabel(labels, nodeName)
+	return removed || initialized
+}
+
+func (nlc *nodeLabelingController) removeOperandDeployLabels(ctx context.Context, labels map[string]string, nodeName string, deleteKeys map[string]bool) bool {
+	_, hasPluginLabel := labels[draDriverDeployLabelKey]
+	_, hasDriverLabel := labels[driverDeployLabelKey]
+	switch {
+	case hasPluginLabel && nlc.deferDRAPluginRemoval(ctx, nodeName):
+		// Claim cleanup needs both the kubelet plugin and the driver.
+		delete(deleteKeys, draDriverDeployLabelKey)
+		delete(deleteKeys, driverDeployLabelKey)
+	case hasDriverLabel && nlc.gpuCluster != nil && nlc.draPluginPodPresent(ctx, nodeName):
+		// Keep the driver until the bound plugin Pod exits.
+		delete(deleteKeys, driverDeployLabelKey)
+		nlc.draPluginRemovalDeferred = true
 	}
 
+	return nlc.removeLabelsFromNode(labels, deleteKeys, nodeName)
+}
+
+func (nlc *nodeLabelingController) updateClusterPolicyStateLabels(ctx context.Context, labels map[string]string, nodeName string) bool {
 	cp := nlc.clusterPolicy
 	sandboxEnabled := cp != nil && cp.Spec.SandboxWorkloads.IsEnabled()
 	sandboxMode := ""
@@ -335,41 +373,48 @@ func (nlc *nodeLabelingController) updateGPUStateLabels(ctx context.Context, lab
 		node:        nodeName,
 		log:         nlc.logger,
 	}
-	// The kubelet-plugin must outlive every pod whose gpu.nvidia.com claims it has to
-	// unprepare: its DaemonSet gates only on gpu.deploy.dra-driver (not the mode label),
-	// so deferring this one key's removal keeps it running until the claim holders,
-	// drained by the mode flip, are gone. Without this the plugin unregisters first and
-	// the claim holders wedge in Terminating on unprepare.
 	draPluginLabel, draPluginWasSet := labels[draDriverDeployLabelKey]
 	modified := gpuWorkloadConfig.updateGPUStateLabels(labels)
-	if draPluginWasSet {
-		if _, stillSet := labels[draDriverDeployLabelKey]; !stillSet && nlc.nodeHasDRAClaimPods(ctx, nodeName) {
-			labels[draDriverDeployLabelKey] = draPluginLabel
-			nlc.draPluginRemovalDeferred = true
-			nlc.logger.Info("Deferring DRA kubelet-plugin removal until pods with GPU claims are gone",
-				"NodeName", nodeName, "Label", draDriverDeployLabelKey)
-		}
+	if _, stillSet := labels[draDriverDeployLabelKey]; draPluginWasSet && !stillSet && nlc.deferDRAPluginRemoval(ctx, nodeName) {
+		labels[draDriverDeployLabelKey] = draPluginLabel
 	}
+	initialized := nlc.initializeMIGConfigLabel(labels, nodeName)
+	return modified || initialized
+}
 
-	if cp != nil && cp.Spec.MIGManager.IsEnabled() && hasMIGCapableGPU(labels) && !hasMIGConfigLabel(labels) {
-		migConfigDefault := ""
-		if cp.Spec.MIGManager.Config != nil {
-			migConfigDefault = cp.Spec.MIGManager.Config.Default
-		}
-		if migConfigDefault == migConfigDisabledValue {
-			nlc.logger.Info("Setting MIG config label", "NodeName", nodeName,
-				"Label", migConfigLabelKey, "Value", migConfigDisabledValue)
-			labels[migConfigLabelKey] = migConfigDisabledValue
-			modified = true
-		}
+func (nlc *nodeLabelingController) initializeMIGConfigLabel(labels map[string]string, nodeName string) bool {
+	cp := nlc.clusterPolicy
+	if cp == nil || !cp.Spec.MIGManager.IsEnabled() {
+		return false
 	}
-	return modified
+	if !hasMIGCapableGPU(labels) || hasMIGConfigLabel(labels) {
+		return false
+	}
+	config := cp.Spec.MIGManager.Config
+	if config == nil || config.Default != migConfigDisabledValue {
+		return false
+	}
+	nlc.logger.Info("Setting MIG config label", "NodeName", nodeName,
+		"Label", migConfigLabelKey, "Value", migConfigDisabledValue)
+	labels[migConfigLabelKey] = migConfigDisabledValue
+	return true
+}
+
+// deferDRAPluginRemoval keeps the kubelet plugin registered until it unprepares
+// the GPU and compute-domain claims held by pods still on the node.
+func (nlc *nodeLabelingController) deferDRAPluginRemoval(ctx context.Context, nodeName string) bool {
+	if !nlc.nodeHasDRAClaimPods(ctx, nodeName) {
+		return false
+	}
+	nlc.draPluginRemovalDeferred = true
+	nlc.logger.Info("Deferring DRA kubelet-plugin removal until pods with DRA claims are gone",
+		"NodeName", nodeName, "Label", draDriverDeployLabelKey)
+	return true
 }
 
 // updateGPUClusterStateLabels is the GPUCluster analogue of the ClusterPolicy
-// gpuWorkloadConfiguration state-label logic: it sets the DRA operand deploy labels on a GPU
-// node (removal once the GPUs are gone is handled by removeAllGPUStateLabels). Like the
-// ClusterPolicy path it honors an existing non-empty value so the k8s-driver-manager can
+// gpuWorkloadConfiguration state-label logic. It sets the DRA operand deploy labels on a GPU
+// node and honors an existing non-empty value so the k8s-driver-manager can
 // pause an operand by flipping its label to drain it off a node during a driver reload.
 // A present-but-empty value is treated as absent: no legitimate state is "", but
 // k8s-driver-manager stamps "" when pausing an operand that was never deployed on the node.
@@ -390,6 +435,8 @@ func updateGPUClusterStateLabels(labels map[string]string) bool {
 // device-plugin resources.
 const NVIDIAGPUDRADriverName = "gpu.nvidia.com"
 
+const nvidiaComputeDomainDRADriverName = "compute-domain.nvidia.com"
+
 // PodHasNVIDIAGPUClaim reports whether any of the pod's ResourceClaims is allocated by
 // the NVIDIA GPU DRA driver. A claim that exists but cannot be read counts as a GPU
 // claim: callers use this to decide whether a pod still depends on the DRA
@@ -401,6 +448,36 @@ const NVIDIAGPUDRADriverName = "gpu.nvidia.com"
 // driver reload nor warrant eviction (pass false); unpreparing them still requires
 // the DRA kubelet-plugin, so teardown ordering must count them (pass true).
 func PodHasNVIDIAGPUClaim(ctx context.Context, c client.Reader, pod *corev1.Pod, includeAdminAccess bool) bool {
+	return podHasDRAClaim(ctx, c, pod, includeAdminAccess, NVIDIAGPUDRADriverName)
+}
+
+func podHasDRAClaim(ctx context.Context, c client.Reader, pod *corev1.Pod, includeAdminAccess bool, drivers ...string) bool {
+	for _, claimName := range podResourceClaimNames(pod) {
+		claim := &resourcev1.ResourceClaim{}
+		if err := c.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: claimName}, claim); err != nil {
+			ctrl.Log.Error(err, "failed to resolve pod ResourceClaim, treating pod as a GPU pod",
+				"pod", pod.Namespace+"/"+pod.Name, "claim", claimName)
+			return true
+		}
+		if claim.Status.Allocation == nil {
+			continue
+		}
+		for _, result := range claim.Status.Allocation.Devices.Results {
+			if !includeAdminAccess && result.AdminAccess != nil && *result.AdminAccess {
+				continue
+			}
+			if slices.Contains(drivers, result.Driver) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// podResourceClaimNames returns the names of the pod's existing ResourceClaims, including
+// the claim the scheduler generates for extended resource requests backed by DRA.
+func podResourceClaimNames(pod *corev1.Pod) []string {
+	var names []string
 	for _, podClaim := range pod.Spec.ResourceClaims {
 		claimName := podClaim.ResourceClaimName
 		if claimName == nil {
@@ -413,34 +490,20 @@ func PodHasNVIDIAGPUClaim(ctx context.Context, c client.Reader, pod *corev1.Pod,
 				}
 			}
 		}
-		if claimName == nil {
-			// No claim object exists yet, so nothing is allocated for this entry.
-			continue
-		}
-
-		claim := &resourcev1.ResourceClaim{}
-		if err := c.Get(ctx, types.NamespacedName{Namespace: pod.Namespace, Name: *claimName}, claim); err != nil {
-			ctrl.Log.Error(err, "failed to resolve pod ResourceClaim, treating pod as a GPU pod",
-				"pod", pod.Namespace+"/"+pod.Name, "claim", *claimName)
-			return true
-		}
-		if claim.Status.Allocation == nil {
-			continue
-		}
-		for _, result := range claim.Status.Allocation.Devices.Results {
-			if !includeAdminAccess && result.AdminAccess != nil && *result.AdminAccess {
-				continue
-			}
-			if result.Driver == NVIDIAGPUDRADriverName {
-				return true
-			}
+		// A nil name means no claim object exists yet, so nothing is allocated for this entry.
+		if claimName != nil {
+			names = append(names, *claimName)
 		}
 	}
-	return false
+	if status := pod.Status.ExtendedResourceClaimStatus; status != nil && status.ResourceClaimName != "" {
+		names = append(names, status.ResourceClaimName)
+	}
+	return names
 }
 
 // nodeHasDRAClaimPods reports whether any pod on the node still holds a ResourceClaim
-// allocated by the NVIDIA GPU DRA driver. Terminating pods count: unpreparing their
+// allocated by the NVIDIA GPU or compute-domain DRA driver; the kubelet-plugin serves
+// both. Terminating pods count: unpreparing their
 // claims is exactly what still requires the kubelet-plugin. Completed pods without a
 // deletion timestamp do not: their claims were unprepared when they reached a terminal
 // phase. Admin-access claims count too: the operands holding them wedge Terminating
@@ -457,11 +520,40 @@ func (nlc *nodeLabelingController) nodeHasDRAClaimPods(ctx context.Context, node
 		if terminal && pod.DeletionTimestamp == nil {
 			continue
 		}
-		if PodHasNVIDIAGPUClaim(ctx, nlc.client, pod, true) {
+		if podHasDRAClaim(ctx, nlc.client, pod, true, NVIDIAGPUDRADriverName, nvidiaComputeDomainDRADriverName) {
 			return true
 		}
 	}
 	return false
+}
+
+func (nlc *nodeLabelingController) draPluginPodPresent(ctx context.Context, nodeName string) bool {
+	podList := &corev1.PodList{}
+	if err := nlc.client.List(ctx, podList, client.InNamespace(nlc.namespace), client.MatchingFields{podNodeNameIndexKey: nodeName}); err != nil {
+		nlc.logger.Error(err, "failed to check whether the DRA plugin has exited", "NodeName", nodeName)
+		return true
+	}
+	for i := range podList.Items {
+		if isDRAKubeletPluginPod(&podList.Items[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+const draKubeletPluginDaemonSetName = "nvidia-dra-driver-kubelet-plugin"
+
+func isDRAKubeletPluginPod(pod *corev1.Pod) bool {
+	owner := metav1.GetControllerOfNoCopy(pod)
+	return owner != nil && owner.APIVersion == "apps/v1" && owner.Kind == "DaemonSet" && owner.Name == draKubeletPluginDaemonSetName
+}
+
+func podNodeNameIndexer(obj client.Object) []string {
+	pod := obj.(*corev1.Pod)
+	if pod.Spec.NodeName == "" {
+		return nil
+	}
+	return []string{pod.Spec.NodeName}
 }
 
 // removeLabelsFromNode deletes the given label keys from the node's labels map,
@@ -667,13 +759,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 	}
 
 	// Index pods by node name so nodeHasDRAClaimPods lists only the node's pods.
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Pod{}, podNodeNameIndexKey, func(rawObj client.Object) []string {
-		pod := rawObj.(*corev1.Pod)
-		if pod.Spec.NodeName == "" {
-			return nil
-		}
-		return []string{pod.Spec.NodeName}
-	}); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer); err != nil {
 		return fmt.Errorf("failed to add pod node-name index: %w", err)
 	}
 

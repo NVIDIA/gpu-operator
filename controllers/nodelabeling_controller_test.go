@@ -41,11 +41,6 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
-// podNodeNameIndexer mirrors the manager's spec.nodeName pod index for fake clients.
-func podNodeNameIndexer(obj client.Object) []string {
-	return []string{obj.(*corev1.Pod).Spec.NodeName}
-}
-
 // mergeLabels merges multiple label maps into one (last write wins).
 func mergeLabels(labels ...map[string]string) map[string]string {
 	out := make(map[string]string)
@@ -516,18 +511,30 @@ func TestUpdateGPUStateLabels(t *testing.T) {
 			),
 		},
 		{
-			name:          "operands disabled, all state labels removed",
-			clusterPolicy: &gpuv1.ClusterPolicy{},
+			name: "operands disabled, all state labels removed and MIG config initialized",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					MIGManager: gpuv1.MIGManagerSpec{
+						Enabled: new(true),
+						Config:  &gpuv1.MIGPartedConfigSpec{Default: migConfigDisabledValue},
+					},
+				},
+			},
 			initialLabels: mergeLabels(
 				map[string]string{
 					commonGPULabelKey:      commonGPULabelValue,
 					commonOperandsLabelKey: "false",
+					migCapableLabelKey:     migCapableLabelValue,
+					migManagerLabelKey:     migManagerLabelValue,
 				},
 				gpuStateLabels[gpuWorkloadConfigContainer],
+				gpuStateLabels[gpuWorkloadConfigVMVgpu],
 			),
 			expectedLabels: map[string]string{
 				commonGPULabelKey:      commonGPULabelValue,
 				commonOperandsLabelKey: "false",
+				migCapableLabelKey:     migCapableLabelValue,
+				migConfigLabelKey:      migConfigDisabledValue,
 			},
 		},
 		{
@@ -779,7 +786,8 @@ func TestUpdateGPUStateLabels(t *testing.T) {
 			}
 			labels := mergeLabels(tc.initialLabels)
 			expectedLabels := mergeLabels(tc.expectedLabels)
-			nlc.updateGPUStateLabels(context.Background(), labels, "test-node")
+			modified := nlc.updateGPUStateLabels(context.Background(), labels, "test-node")
+			assert.Equal(t, !maps.Equal(tc.initialLabels, expectedLabels), modified)
 			assert.Equal(t, expectedLabels, labels)
 		})
 	}
@@ -885,7 +893,7 @@ func TestUpdateGPUStateLabelsModeSweep(t *testing.T) {
 				commonOperandsLabelKey:       "false",
 				migConfigLabelKey:            migConfigDisabledValue,
 			}),
-			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels, map[string]string{
+			expectedLabels: mergeLabels(gpuBase, map[string]string{
 				"nvidia.com/gpu.deploy.nvsm": "true",
 				commonOperandsLabelKey:       "false",
 				migConfigLabelKey:            migConfigDisabledValue,
@@ -1006,6 +1014,206 @@ func TestDeferDRAPluginRemoval(t *testing.T) {
 		assert.Equal(t, "true", labels[draDriverDeployLabelKey])
 		assert.True(t, nlc.draPluginRemovalDeferred)
 	})
+}
+
+func TestGPUClusterHonorsOperandsDisabled(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+
+	gpuClaim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+				{Request: "gpu", Driver: NVIDIAGPUDRADriverName, Pool: "pool", Device: "gpu-0"},
+			}},
+		}},
+	}
+	claimPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "claim-pod", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			NodeName:       "test-node",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("gpu-claim")}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	computeDomainClaim := gpuClaim.DeepCopy()
+	computeDomainClaim.Name = "channel-claim"
+	computeDomainClaim.Status.Allocation.Devices.Results[0].Driver = nvidiaComputeDomainDRADriverName
+	computeDomainPod := claimPod.DeepCopy()
+	computeDomainPod.Name = "channel-pod"
+	computeDomainPod.Spec.ResourceClaims[0].ResourceClaimName = new("channel-claim")
+	extendedResourcePod := claimPod.DeepCopy()
+	extendedResourcePod.Name = "extended-resource-pod"
+	extendedResourcePod.Spec.ResourceClaims = nil
+	extendedResourcePod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: "gpu-claim"}
+	gpuBase := map[string]string{commonGPULabelKey: commonGPULabelValue}
+	disabled := map[string]string{commonOperandsLabelKey: "false"}
+	pluginDeferred := map[string]string{draDriverDeployLabelKey: "true", driverDeployLabelKey: "true"}
+
+	for name, tc := range map[string]struct {
+		objects        []client.Object
+		initialLabels  map[string]string
+		expectedLabels map[string]string
+		wantDeferred   bool
+	}{
+		"operands=false removes all deploy labels": {
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled),
+		},
+		"disabled node without a discovered GPU clears stale deploy labels": {
+			initialLabels:  mergeLabels(gpuClusterStateLabels, disabled, map[string]string{vgpuManagerDeployLabelKey: "true"}),
+			expectedLabels: disabled,
+		},
+		"operands=false removes device-plugin leftovers but keeps the vgpu-manager gate": {
+			initialLabels:  mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigVMVgpu], disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, map[string]string{vgpuManagerDeployLabelKey: "true"}),
+		},
+		"operands=false defers plugin removal while GPU claim pods remain": {
+			objects:        []client.Object{gpuClaim, claimPod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=false defers plugin removal while compute-domain claim pods remain": {
+			objects:        []client.Object{computeDomainClaim, computeDomainPod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=false defers plugin removal while extended resource claim pods remain": {
+			objects:        []client.Object{gpuClaim, extendedResourcePod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=true restores deploy labels": {
+			initialLabels:  mergeLabels(gpuBase, map[string]string{commonOperandsLabelKey: "true"}),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels, map[string]string{commonOperandsLabelKey: "true"}),
+		},
+		"removed operands label restores deploy labels": {
+			initialLabels:  mergeLabels(gpuBase),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nlc := &nodeLabelingController{
+				client:     fake.NewClientBuilder().WithScheme(scheme).WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).WithObjects(tc.objects...).Build(),
+				gpuCluster: &nvidiav1alpha1.GPUCluster{},
+				logger:     logr.Discard(),
+			}
+			labels := mergeLabels(tc.initialLabels)
+			assert.True(t, nlc.updateGPUStateLabels(context.Background(), labels, "test-node"))
+			assert.Equal(t, tc.expectedLabels, labels)
+			assert.Equal(t, tc.wantDeferred, nlc.draPluginRemovalDeferred)
+
+			nlc.draPluginRemovalDeferred = false
+			assert.False(t, nlc.updateGPUStateLabels(context.Background(), labels, "test-node"), "reconciliation must converge")
+			assert.Equal(t, tc.expectedLabels, labels)
+			assert.Equal(t, tc.wantDeferred, nlc.draPluginRemovalDeferred, "each reconciliation must renew any deferral")
+		})
+	}
+
+	for name, operands := range map[string]map[string]string{
+		"discovery lost with operands unset": nil,
+		"discovery lost with operands=true":  {commonOperandsLabelKey: "true"},
+		"discovery lost with operands=false": disabled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name: "test-node", Labels: mergeLabels(gpuClusterStateLabels, operands, gpuBase,
+					map[string]string{gpuPCILabelKey: "true", vgpuManagerDeployLabelKey: "true"}),
+			}}
+			plugin := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "plugin", Namespace: "gpu-operator", OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: "DaemonSet", Name: draKubeletPluginDaemonSetName, Controller: new(true),
+				}}},
+				Spec: corev1.PodSpec{NodeName: node.Name},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).
+				WithObjects(node, gpuClaim, claimPod, plugin).Build()
+			reconcile := func(wantDeferred bool) {
+				t.Helper()
+				nlc := &nodeLabelingController{client: c, gpuCluster: &nvidiav1alpha1.GPUCluster{}, namespace: plugin.Namespace}
+				_, err := nlc.labelGPUNodes(ctx)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(node), node))
+				require.Equal(t, wantDeferred, nlc.draPluginRemovalDeferred)
+			}
+
+			reconcile(operands[commonOperandsLabelKey] == "false")
+			require.Equal(t, "true", node.Labels[draDriverDeployLabelKey])
+			delete(node.Labels, gpuPCILabelKey)
+			require.NoError(t, c.Update(ctx, node))
+			reconcile(true)
+			noGPU := mergeLabels(operands, map[string]string{commonGPULabelKey: "false"})
+			require.Equal(t, mergeLabels(noGPU, pluginDeferred), node.Labels)
+
+			require.NoError(t, c.Delete(ctx, claimPod))
+			reconcile(true)
+			require.Equal(t, mergeLabels(noGPU, map[string]string{driverDeployLabelKey: "true"}), node.Labels)
+
+			require.NoError(t, c.Delete(ctx, plugin))
+			reconcile(false)
+			require.Equal(t, noGPU, node.Labels)
+		})
+	}
+}
+
+func TestDisabledOperandsKeepDriverUntilPluginExits(t *testing.T) {
+	ctx := t.Context()
+	plugin := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "plugin", Namespace: "gpu-operator", OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "DaemonSet", Name: draKubeletPluginDaemonSetName, Controller: new(true),
+		}}},
+		Spec: corev1.PodSpec{NodeName: "test-node"},
+	}
+	// A replacement can already target the same node before the scheduler binds it.
+	unbound := plugin.DeepCopy()
+	unbound.Name = "unbound-plugin"
+	unbound.Spec.NodeName = ""
+	unbound.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchFields: []corev1.NodeSelectorRequirement{{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{"test-node"}}},
+		}}},
+	}}
+	c := fake.NewClientBuilder().WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).WithObjects(plugin, unbound).Build()
+	nlc := &nodeLabelingController{client: c, namespace: plugin.Namespace, gpuCluster: &nvidiav1alpha1.GPUCluster{}, logger: logr.Discard()}
+	labels := mergeLabels(gpuClusterStateLabels, map[string]string{commonGPULabelKey: "true", commonOperandsLabelKey: "false"})
+
+	require.True(t, nlc.updateGPUStateLabels(ctx, labels, "test-node"))
+	require.NotContains(t, labels, draDriverDeployLabelKey)
+	require.Equal(t, "true", labels[driverDeployLabelKey])
+	require.True(t, nlc.draPluginRemovalDeferred)
+
+	nlc.draPluginRemovalDeferred = false
+	require.False(t, nlc.updateGPUStateLabels(ctx, labels, "test-node"))
+	require.True(t, nlc.draPluginRemovalDeferred)
+	require.NoError(t, c.Delete(ctx, plugin))
+	nlc.draPluginRemovalDeferred = false
+	require.True(t, nlc.updateGPUStateLabels(ctx, labels, "test-node"))
+	require.NotContains(t, labels, driverDeployLabelKey)
+	require.False(t, nlc.draPluginRemovalDeferred)
+}
+
+func TestGPUClusterOperandsRoundTripKeepsVGPUManager(t *testing.T) {
+	nlc := &nodeLabelingController{
+		client:     fake.NewClientBuilder().WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).Build(),
+		gpuCluster: &nvidiav1alpha1.GPUCluster{},
+		logger:     logr.Discard(),
+	}
+	enabled := mergeLabels(map[string]string{commonGPULabelKey: commonGPULabelValue}, gpuClusterStateLabels,
+		map[string]string{vgpuManagerDeployLabelKey: "true"})
+	labels := mergeLabels(enabled, map[string]string{commonOperandsLabelKey: "false"})
+
+	assert.True(t, nlc.updateGPUStateLabels(context.Background(), labels, "test-node"))
+	assert.Equal(t, "true", labels[vgpuManagerDeployLabelKey])
+	assert.NotContains(t, labels, driverDeployLabelKey)
+
+	delete(labels, commonOperandsLabelKey)
+	assert.True(t, nlc.updateGPUStateLabels(context.Background(), labels, "test-node"))
+	assert.Equal(t, enabled, labels)
 }
 
 func TestModeSweepDeleteSets(t *testing.T) {
