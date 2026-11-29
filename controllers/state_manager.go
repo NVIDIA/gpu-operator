@@ -167,6 +167,15 @@ func devicePluginOnlyStateLabelKeys() map[string]bool {
 	return keys
 }
 
+// allGPUStateLabelKeys returns the deploy-label keys managed by either stack.
+func allGPUStateLabelKeys() map[string]bool {
+	keys := clusterPolicyStateLabelKeys()
+	for key := range gpuClusterStateLabels {
+		keys[key] = true
+	}
+	return keys
+}
+
 var gpuNodeLabels = map[string]string{
 	"feature.node.kubernetes.io/pci-10de.present":      "true",
 	"feature.node.kubernetes.io/pci-0302_10de.present": "true",
@@ -462,12 +471,6 @@ func removeAllGPUStateLabels(labels map[string]string) bool {
 // updateGPUStateLabels applies the correct GPU state labels for the GPU workload configuration.
 // updateGPUStateLabels returns true if the input labels map is modified.
 func (w *gpuWorkloadConfiguration) updateGPUStateLabels(labels map[string]string) bool {
-	if hasOperandsDisabled(labels) {
-		// Operands are disabled, delete all GPU state labels
-		w.log.Info("Operands are disabled for node", "NodeName", w.node, "Label", commonOperandsLabelKey, "Value", "false")
-		w.log.Info("Disabling all operands for node", "NodeName", w.node)
-		return removeAllGPUStateLabels(labels)
-	}
 	removed := w.removeGPUStateLabels(labels)
 	added := w.addGPUStateLabels(labels)
 	return removed || added
@@ -505,10 +508,7 @@ func (w *gpuWorkloadConfiguration) removeGPUStateLabels(labels map[string]string
 	effective := getEffectiveStateLabels(w.config, w.sandboxMode)
 	// All keys ever used as state labels, including the DRA stack's: keys not in the
 	// effective set are deleted, which also sweeps DRA leftovers off device-plugin nodes.
-	allStateKeys := clusterPolicyStateLabelKeys()
-	for key := range gpuClusterStateLabels {
-		allStateKeys[key] = true
-	}
+	allStateKeys := allGPUStateLabelKeys()
 	for key := range labels {
 		if !allStateKeys[key] {
 			continue
