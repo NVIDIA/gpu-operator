@@ -260,6 +260,50 @@ func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
 	assert.Equal(t, "namespace", metricRelabelings[0].(map[string]any)["targetLabel"])
 }
 
+func TestDCGMExporterServiceAnnotations(t *testing.T) {
+	cases := map[string]struct {
+		annotations map[string]string
+		expected    map[string]string
+	}{
+		"default annotations": {
+			expected: map[string]string{"prometheus.io/scrape": "true"},
+		},
+		"merge custom annotations": {
+			annotations: map[string]string{
+				"prometheus.io/port": "9400",
+				"prometheus.io/path": "/metrics",
+			},
+			expected: map[string]string{
+				"prometheus.io/scrape": "true",
+				"prometheus.io/port":   "9400",
+				"prometheus.io/path":   "/metrics",
+			},
+		},
+		"override default scrape annotation": {
+			annotations: map[string]string{"prometheus.io/scrape": "false"},
+			expected:    map[string]string{"prometheus.io/scrape": "false"},
+		},
+		"override default scrape annotation with empty value": {
+			annotations: map[string]string{"prometheus.io/scrape": ""},
+			expected:    map[string]string{"prometheus.io/scrape": ""},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Annotations: tc.annotations})
+			for range 2 {
+				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+				require.NoError(t, err)
+				svc := findByKind(objs, "Service")
+				require.NotNil(t, svc)
+				assert.Equal(t, tc.expected, svc.GetAnnotations())
+				assert.Equal(t, tc.annotations, findDaemonSet(t, objs).Spec.Template.Annotations)
+			}
+		})
+	}
+}
+
 func TestDCGMExporterServiceType(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
