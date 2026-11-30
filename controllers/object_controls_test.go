@@ -1126,6 +1126,8 @@ func getDevicePluginTestInput(testCase string) *gpuv1.ClusterPolicy {
 	switch testCase {
 	case "default":
 		// Do nothing
+	case "literal-mig-node":
+		cp.Spec.DevicePlugin.Env = []gpuv1.EnvVar{{Name: "MIG_MANAGER_NODE_NAME", Value: "worker-0"}}
 	case "mig-manager-disabled":
 		cp.Spec.MIGManager.Enabled = new(false)
 	case "custom-config":
@@ -1169,25 +1171,39 @@ func getDevicePluginTestOutput(testCase string) map[string]any {
 // TestDevicePlugin tests that the GPU Operator correctly deploys the device-plugin daemonset
 // under various scenarios/config options
 func TestDevicePlugin(t *testing.T) {
+	nodeFromDownwardAPI := &corev1.EnvVar{
+		Name:      "MIG_MANAGER_NODE_NAME",
+		ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"}},
+	}
 	testCases := []struct {
 		description   string
 		clusterPolicy *gpuv1.ClusterPolicy
 		output        map[string]any
+		wantMIGNode   *corev1.EnvVar
 	}{
 		{
 			"Default",
 			getDevicePluginTestInput("default"),
 			getDevicePluginTestOutput("default"),
+			nodeFromDownwardAPI,
 		},
 		{
 			"MIGManagerDisabled",
 			getDevicePluginTestInput("mig-manager-disabled"),
 			getDevicePluginTestOutput("default"),
+			nil,
+		},
+		{
+			"LiteralMIGNode",
+			getDevicePluginTestInput("literal-mig-node"),
+			getDevicePluginTestOutput("default"),
+			&corev1.EnvVar{Name: "MIG_MANAGER_NODE_NAME", Value: "worker-0"},
 		},
 		{
 			"CustomConfig",
 			getDevicePluginTestInput("custom-config"),
 			getDevicePluginTestOutput("custom-config"),
+			nodeFromDownwardAPI,
 		},
 	}
 
@@ -1228,18 +1244,8 @@ func TestDevicePlugin(t *testing.T) {
 
 			require.Equal(t, tc.output["configManagerInitPresent"], configManagerInitPresent, "Unexpected configuration for config-manager init container")
 			require.Equal(t, tc.output["configManagerSidecarPresent"], configManagerSidecarPresent, "Unexpected configuration for config-manager sidecar container")
-			var migNode *corev1.EnvVarSource
-			for _, env := range ds.Spec.Template.Spec.Containers[mainCtrIdx].Env {
-				if env.Name == "MIG_MANAGER_NODE_NAME" {
-					migNode = env.ValueFrom
-				}
-			}
-			if tc.clusterPolicy.Spec.MIGManager.IsEnabled() {
-				require.NotNil(t, migNode)
-				require.Equal(t, "spec.nodeName", migNode.FieldRef.FieldPath)
-			} else {
-				require.Nil(t, migNode)
-			}
+			migNode := findEnvVarByName(ds.Spec.Template.Spec.Containers[mainCtrIdx].Env, "MIG_MANAGER_NODE_NAME")
+			require.Equal(t, tc.wantMIGNode, migNode)
 			require.Equal(t, tc.output["devicePluginImage"], devicePluginImage, "Unexpected configuration for nvidia-device-plugin image")
 
 			for key, value := range tc.output["env"].(map[string]string) {
