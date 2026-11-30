@@ -16,9 +16,14 @@
 
 package k8s
 
+import corev1 "k8s.io/api/core/v1"
+
 const (
 	// GPUNodeSelector selects nodes with NVIDIA GPUs present.
 	GPUNodeSelector = "nvidia.com/gpu.present=true"
+
+	// GPUResourceName is the extended resource the device plugin advertises.
+	GPUResourceName corev1.ResourceName = "nvidia.com/gpu"
 
 	// DriverLabelSelector selects all driver pods/daemonsets in both ClusterPolicy
 	// and NVIDIADriver modes via the standard Kubernetes component label.
