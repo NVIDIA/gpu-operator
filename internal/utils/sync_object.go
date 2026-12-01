@@ -47,10 +47,6 @@ type SyncOptions struct {
 
 	// SkipUpdateIfExists leaves an existing object untouched on the create-or-update path.
 	SkipUpdateIfExists bool
-
-	// Use Mutate to adjust the desired object based on the object's live state in the cluster.
-	// Runs only when SkipUpdateIfExists is false.
-	Mutate func(desired, current client.Object)
 }
 
 // SyncObject makes the cluster match desired. If EnsureAbsent is true, SyncObject deletes
@@ -109,8 +105,11 @@ func SyncObject(ctx context.Context, c client.Client, owner, desired, live clien
 		return nil
 	}
 
-	if opts.Mutate != nil {
-		opts.Mutate(desired, live)
+	desiredSvc, desiredIsService := desired.(*corev1.Service)
+	liveSvc, liveIsService := live.(*corev1.Service)
+	if desiredIsService && liveIsService {
+		// Keep the ClusterIP assigned by the API server.
+		desiredSvc.Spec.ClusterIP = liveSvc.Spec.ClusterIP
 	}
 	desired.SetResourceVersion(live.GetResourceVersion())
 

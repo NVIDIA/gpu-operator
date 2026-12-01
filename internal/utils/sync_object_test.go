@@ -316,8 +316,6 @@ func TestSyncObject(t *testing.T) {
 	newServiceAccount := func(labels map[string]string) *corev1.ServiceAccount {
 		return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa-a", Namespace: "test-ns", Labels: labels}}
 	}
-	annotatedRole := newTestRole("get")
-	annotatedRole.SetAnnotations(map[string]string{"revision": "v1"})
 
 	testCases := map[string]struct {
 		existing  []client.Object
@@ -381,21 +379,6 @@ func TestSyncObject(t *testing.T) {
 				stored := &rbacv1.Role{}
 				require.NoError(t, c.Get(context.Background(), client.ObjectKey{Name: "role-a", Namespace: "test-ns"}, stored))
 				assert.Equal(t, []string{"get", "list"}, stored.Rules[0].Verbs)
-			},
-		},
-		"Mutate copies a live annotation into the update": {
-			existing: []client.Object{owned(annotatedRole)},
-			desired:  newTestRole("get", "list"),
-			live:     &rbacv1.Role{},
-			opts: SyncOptions{
-				Mutate: func(desired, current client.Object) {
-					desired.SetAnnotations(current.GetAnnotations())
-				},
-			},
-			wantCalls: syncCalls{updates: 1},
-			check: func(t *testing.T, _ client.Client, updated client.Object) {
-				require.NotNil(t, updated)
-				assert.Equal(t, "v1", updated.GetAnnotations()["revision"])
 			},
 		},
 		"read error is returned": {

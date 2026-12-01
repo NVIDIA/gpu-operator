@@ -4717,12 +4717,7 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 		return gpuv1.NotReady, err
 	}
 
-	return n.syncObjectState(obj, &corev1.Service{}, utils.SyncOptions{
-		Mutate: func(desired, current client.Object) {
-			// Keep the ClusterIP assigned by the API server.
-			desired.(*corev1.Service).Spec.ClusterIP = current.(*corev1.Service).Spec.ClusterIP
-		},
-	})
+	return n.syncObjectState(obj, &corev1.Service{}, utils.SyncOptions{})
 }
 
 func crdExists(n ClusterPolicyController, name string) (bool, error) {
