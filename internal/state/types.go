@@ -59,6 +59,10 @@ type draDriverSpec struct {
 	ImagePath              string
 	InitImagePath          string
 	InitContainerResources *nvidiav1.ResourceRequirements
+	IMEXDaemonLifecycle    string
+	IMEXHostSocketPath     string
+	IMEXMaxChannels        int32
+	IMEXConfigOverrides    string
 }
 
 // dcgmSpec is a wrapper of DCGMSpec with the resolved image path.
@@ -141,6 +145,8 @@ type draDriverRenderData struct {
 	// determined from the resource.k8s.io version served by the cluster.
 	DeviceClassAPIVersion string
 	FeatureGates          map[string]bool
+	MPSSupport            bool
+	PassthroughSupport    bool
 	// GPUsHealthcheckPort and ComputeDomainsHealthcheckPort are the resolved gRPC health
 	// service ports of the two kubelet-plugin containers (the spec value, or the
 	// per-container default); a negative value omits the startup and liveness probes.

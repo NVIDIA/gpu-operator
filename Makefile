@@ -227,6 +227,8 @@ sync-crds:
 	@echo "- Syncing CRDs into Helm and OLM packages..."
 	cp $(PROJECT_DIR)/config/crd/bases/* $(PROJECT_DIR)/deployments/gpu-operator/crds
 	cp $(PROJECT_DIR)/config/crd/bases/* $(PROJECT_DIR)/bundle/manifests
+	cp $(PROJECT_DIR)/config/crd/external/*.yaml $(PROJECT_DIR)/deployments/gpu-operator/crds
+	cp $(PROJECT_DIR)/config/crd/external/*.yaml $(PROJECT_DIR)/bundle/manifests
 
 TOOLS_DIR := $(PROJECT_DIR)/tools
 E2E_TESTS_DIR := $(PROJECT_DIR)/tests/e2e

@@ -866,6 +866,46 @@ spec:
                         description: Enabled indicates if the computeDomains capability
                           of the DRA driver is enabled.
                         type: boolean
+                      imex:
+                        description: |-
+                          IMEX configures daemon management and channel reservations. Drain workloads and
+                          remove existing ComputeDomains before changing the daemon lifecycle.
+                        properties:
+                          config:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              Config overrides nvidia-imex settings for perComputeDomain daemons.
+                              Driver-managed connectivity settings cannot be overridden.
+                            type: object
+                          daemonLifecycle:
+                            description: |-
+                              DaemonLifecycle selects who runs IMEX daemons. Static requires the
+                              ComputeDomainDaemonSet and ComputeDomainChannelReservations feature gates;
+                              hostManaged requires HostManagedIMEXDaemon. When empty, the lifecycle is
+                              resolved from the operand environment, falling back to perComputeDomain.
+                            enum:
+                            - ""
+                            - perComputeDomain
+                            - static
+                            - hostManaged
+                            type: string
+                          hostSocketPath:
+                            default: /etc/nvidia-imex/imex_ctrl.sock
+                            description: |-
+                              HostSocketPath is the IMEX control socket path under the driver root.
+                              Only used with hostManaged to check readiness during claim preparation.
+                            type: string
+                          maxChannels:
+                            default: 2048
+                            description: |-
+                              MaxChannels bounds the IMEX channels assigned in each NVLink clique.
+                              Only used with the ComputeDomainChannelReservations feature gate.
+                            format: int32
+                            maximum: 2048
+                            minimum: 1
+                            type: integer
+                        type: object
                       kubeletPlugin:
                         description: KubeletPlugin configures the kubelet-plugin workload
                           for the computeDomains capability.
