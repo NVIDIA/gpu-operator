@@ -319,7 +319,7 @@ This file lists every third-party dependency that GPU Operator redistributes,
 along with the verbatim text of each dependency's license. In particular, this
 covers all **Go modules** statically linked into the commands under `cmd/`,
 resolved as the union across every released image platform. The `gpu-operator`,
-`manage-crds`, `cleanup-gpuclusters` and `nvidia-validator` commands ship in the
+`manage-crds`, `cleanup-gpuclusters`, `must-gather` and `nvidia-validator` commands ship in the
 `gpu-operator` image. The `gpuop-cfg` command is a build-time helper that is not
 shipped; its dependencies are listed here as well rather than excluded. Go
 standard library packages are excluded; they are covered by the license of the
