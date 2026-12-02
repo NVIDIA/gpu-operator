@@ -21,6 +21,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -162,6 +163,103 @@ func TestGetGPUNodeOSInfoListError(t *testing.T) {
 	require.Empty(t, osName)
 	require.Empty(t, osTag)
 	require.Contains(t, err.Error(), "unable to list nodes with GPU present")
+}
+
+func TestGetRuntime(t *testing.T) {
+	makeNode := func(name, runtimeVer string) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   name,
+				Labels: map[string]string{commonGPULabelKey: commonGPULabelValue},
+			},
+			Status: corev1.NodeStatus{
+				NodeInfo: corev1.NodeSystemInfo{
+					ContainerRuntimeVersion: runtimeVer,
+				},
+			},
+		}
+	}
+
+	testCases := []struct {
+		name            string
+		openshift       string
+		nodes           []*corev1.Node
+		expectedRuntime gpuv1.Runtime
+	}{
+		{
+			name:            "openshift defaults to crio",
+			openshift:       "4.16.0",
+			expectedRuntime: gpuv1.CRIO,
+		},
+		{
+			name:            "containerd node",
+			nodes:           []*corev1.Node{makeNode("gpu-node-1", "containerd://1.7.0")},
+			expectedRuntime: gpuv1.Containerd,
+		},
+		{
+			name:            "docker node",
+			nodes:           []*corev1.Node{makeNode("gpu-node-1", "docker://24.0.0")},
+			expectedRuntime: gpuv1.Docker,
+		},
+		{
+			name:            "cri-o node",
+			nodes:           []*corev1.Node{makeNode("gpu-node-1", "cri-o://1.28.0")},
+			expectedRuntime: gpuv1.CRIO,
+		},
+		{
+			name: "containerd wins over docker",
+			nodes: []*corev1.Node{
+				makeNode("gpu-node-1", "docker://24.0.0"),
+				makeNode("gpu-node-2", "containerd://1.7.0"),
+			},
+			expectedRuntime: gpuv1.Containerd,
+		},
+		{
+			name:            "unrecognized runtime defaults to containerd",
+			nodes:           []*corev1.Node{makeNode("gpu-node-1", "unknown://1.0.0")},
+			expectedRuntime: gpuv1.Containerd,
+		},
+		{
+			name:            "no gpu nodes defaults to containerd",
+			expectedRuntime: gpuv1.Containerd,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(scheme))
+
+			objects := make([]ctrlclient.Object, 0, len(tc.nodes))
+			for _, node := range tc.nodes {
+				objects = append(objects, node)
+			}
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			controller := ClusterPolicyController{
+				ctx:       context.Background(),
+				client:    client,
+				logger:    logr.Discard(),
+				openshift: tc.openshift,
+			}
+
+			require.NoError(t, controller.getRuntime())
+			require.Equal(t, tc.expectedRuntime, controller.runtime)
+		})
+	}
+}
+
+func TestGetRuntimeListError(t *testing.T) {
+	expectedErr := errors.New("list failed")
+	controller := ClusterPolicyController{
+		ctx:    context.Background(),
+		client: errorListClient{err: expectedErr},
+		logger: logr.Discard(),
+	}
+
+	err := controller.getRuntime()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unable to list nodes prior to checking container runtime")
+	require.Contains(t, err.Error(), expectedErr.Error())
 }
 
 func TestStep(t *testing.T) {
