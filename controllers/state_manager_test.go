@@ -180,6 +180,19 @@ func TestGetRuntime(t *testing.T) {
 		}
 	}
 
+	makeCPUNode := func(name, runtimeVer string) *corev1.Node {
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name,
+			},
+			Status: corev1.NodeStatus{
+				NodeInfo: corev1.NodeSystemInfo{
+					ContainerRuntimeVersion: runtimeVer,
+				},
+			},
+		}
+	}
+
 	testCases := []struct {
 		name            string
 		openshift       string
@@ -212,6 +225,19 @@ func TestGetRuntime(t *testing.T) {
 				makeNode("gpu-node-1", "docker://24.0.0"),
 				makeNode("gpu-node-2", "containerd://1.7.0"),
 			},
+			expectedRuntime: gpuv1.Containerd,
+		},
+		{
+			name: "containerd wins over later docker",
+			nodes: []*corev1.Node{
+				makeNode("gpu-node-1", "containerd://1.7.0"),
+				makeNode("gpu-node-2", "docker://24.0.0"),
+			},
+			expectedRuntime: gpuv1.Containerd,
+		},
+		{
+			name:            "non-gpu nodes are ignored",
+			nodes:           []*corev1.Node{makeCPUNode("cpu-node-1", "docker://24.0.0")},
 			expectedRuntime: gpuv1.Containerd,
 		},
 		{
