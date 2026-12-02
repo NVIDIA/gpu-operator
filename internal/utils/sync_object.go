@@ -105,12 +105,6 @@ func SyncObject(ctx context.Context, c client.Client, owner, desired, live clien
 		return nil
 	}
 
-	desiredSvc, desiredIsService := desired.(*corev1.Service)
-	liveSvc, liveIsService := live.(*corev1.Service)
-	if desiredIsService && liveIsService {
-		// Keep the ClusterIP assigned by the API server.
-		desiredSvc.Spec.ClusterIP = liveSvc.Spec.ClusterIP
-	}
 	desired.SetResourceVersion(live.GetResourceVersion())
 
 	logger.Info("Different, updating")

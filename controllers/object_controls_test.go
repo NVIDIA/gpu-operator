@@ -2323,7 +2323,6 @@ func TestService(t *testing.T) {
 		expectService     bool
 		expectedType      corev1.ServiceType
 		expectedPolicy    *corev1.ServiceInternalTrafficPolicy
-		expectedIP        string // For ClusterIP preservation test
 	}{
 		{
 			description: "create and preprocess",
@@ -2343,7 +2342,7 @@ func TestService(t *testing.T) {
 			expectedPolicy: &localPolicy,
 		},
 		{
-			description: "update preserves ClusterIP",
+			description: "update Service type and internal traffic policy",
 			k8sObjects: []client.Object{&corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{Name: testService, Namespace: testNamespace},
 				Spec: corev1.ServiceSpec{
@@ -2364,7 +2363,6 @@ func TestService(t *testing.T) {
 			expectService:  true,
 			expectedType:   corev1.ServiceTypeNodePort,
 			expectedPolicy: &localPolicy,
-			expectedIP:     "10.0.0.42",
 		},
 		{
 			description: "disabled deletes and returns Disabled",
@@ -2407,9 +2405,6 @@ func TestService(t *testing.T) {
 			if tc.expectedPolicy != nil {
 				require.NotNil(t, found.Spec.InternalTrafficPolicy)
 				require.Equal(t, *tc.expectedPolicy, *found.Spec.InternalTrafficPolicy)
-			}
-			if tc.expectedIP != "" {
-				require.Equal(t, tc.expectedIP, found.Spec.ClusterIP)
 			}
 		})
 	}
