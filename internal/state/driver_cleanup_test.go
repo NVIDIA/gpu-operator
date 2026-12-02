@@ -19,7 +19,6 @@ package state
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -265,7 +264,7 @@ func TestGetDriverAdditionalConfigsCertAndKernelAndTopology(t *testing.T) {
 	configs, err := driverState.getDriverAdditionalConfigs(
 		context.Background(),
 		driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "rhel", osVersion: "9.4"},
 	)
 	require.NoError(t, err)
@@ -320,7 +319,7 @@ func TestGetDriverAdditionalConfigsSLESSubscription(t *testing.T) {
 	configs, err := driverState.getDriverAdditionalConfigs(
 		context.Background(),
 		driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "sles", osVersion: "15.5"},
 	)
 	require.NoError(t, err)
@@ -340,7 +339,7 @@ func TestGetDriverAdditionalConfigsUnsupportedCertOS(t *testing.T) {
 	_, err := driverState.getDriverAdditionalConfigs(
 		context.Background(),
 		driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "unsupported-os", osVersion: "1.0"},
 	)
 	require.ErrorContains(t, err, "not supported")
@@ -418,7 +417,7 @@ func TestGetDriverAdditionalConfigsRepoConfigUnsupportedOS(t *testing.T) {
 		},
 	}
 	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "unsupported-os", osVersion: "1.0"})
 	require.ErrorContains(t, err, "custom repo config")
 }
@@ -432,7 +431,7 @@ func TestGetDriverAdditionalConfigsRepoConfigMissingConfigMap(t *testing.T) {
 		},
 	}
 	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
 	require.ErrorContains(t, err, "custom repo config")
 }
@@ -446,7 +445,7 @@ func TestGetDriverAdditionalConfigsCertConfigMissingConfigMap(t *testing.T) {
 		},
 	}
 	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
 	require.ErrorContains(t, err, "custom certs")
 }
@@ -460,29 +459,9 @@ func TestGetDriverAdditionalConfigsKernelModuleMissingConfigMap(t *testing.T) {
 		},
 	}
 	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
 	require.ErrorContains(t, err, "kernel module configuration")
-}
-
-func TestGetDriverAdditionalConfigsRuntimeError(t *testing.T) {
-	fakeClient := fake.NewClientBuilder().WithScheme(driverTestScheme(t)).Build()
-	driverState := &stateDriver{stateSkel: stateSkel{client: fakeClient, namespace: "test-ns"}}
-	driverCR := &nvidiav1alpha1.NVIDIADriver{}
-	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntimeErr: fmt.Errorf("runtime boom")},
-		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
-	require.ErrorContains(t, err, "retrieve container runtime")
-}
-
-func TestGetDriverAdditionalConfigsOpenshiftVersionError(t *testing.T) {
-	fakeClient := fake.NewClientBuilder().WithScheme(driverTestScheme(t)).Build()
-	driverState := &stateDriver{stateSkel: stateSkel{client: fakeClient, namespace: "test-ns"}}
-	driverCR := &nvidiav1alpha1.NVIDIADriver{}
-	_, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd, openshiftVersionErr: fmt.Errorf("ocp boom")},
-		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
-	require.ErrorContains(t, err, "introspecting cluster")
 }
 
 func volumeByName(t *testing.T, volumes []corev1.Volume, name string) corev1.Volume {
@@ -512,7 +491,7 @@ func TestGetDriverAdditionalConfigsLicensingConfigMap(t *testing.T) {
 		},
 	}
 	configs, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
 	require.NoError(t, err)
 
@@ -544,7 +523,7 @@ func TestGetDriverAdditionalConfigsLicensingSecretNoNLS(t *testing.T) {
 		},
 	}
 	configs, err := driverState.getDriverAdditionalConfigs(context.Background(), driverCR,
-		fakeClusterInfo{containerRuntime: consts.Containerd},
+		&driverRuntimeSpec{ContainerRuntime: consts.Containerd},
 		nodePool{osRelease: "ubuntu", osVersion: "22.04"})
 	require.NoError(t, err)
 
