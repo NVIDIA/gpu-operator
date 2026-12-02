@@ -1,0 +1,126 @@
+---
+title: "Mirantis k0rdent with the NVIDIA GPU Operator"
+description: "k0rdent is as a “super control plane” designed to ensure the consistent provisioning and lifecycle management of Kubernetes clusters and the services that make them useful. The goal of the k0rdent pro"
+slug: partner-validated/k0rdent
+---
+
+{/* headings # #, * *, =, -, ^, " */}
+
+## About k0rdent with the GPU Operator
+
+k0rdent is as a “super control plane” designed to ensure the consistent provisioning and lifecycle management of Kubernetes clusters and the services that make them useful. The goal of the k0rdent project is to provide platform engineers with the means to deliver a distributed container management environment (DCME) and enable them to compose unique internal developer platforms (IDP) to support a diverse range of complex modern application workloads.
+
+The NVIDIA GPU Operator uses the operator framework within Kubernetes to automate both the deployment and management of all NVIDIA software components needed to provision NVIDIA GPUs. These components include the NVIDIA GPU drivers to enable CUDA, Kubernetes device plugin for GPUs, the NVIDIA Container Toolkit, automatic node labeling using GFD, DCGM based monitoring and others.
+
+## Validated Configuration Matrix
+
+Mirantis k0rdent has self-validated with the following components and versions:
+
+  
+  
+  
+
+  
+  
+
+  
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+  
+
+| Version | NVIDIAGPUOperator | OperatingSystem | ContainerRuntime | Kubernetes | Helm | NVIDIA GPU | Hardware Model |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| k0rdent 0.2.0 / k0s v1.31.5+k0s | v24.9.2 | Ubuntu 22.04 | containerd v1.7.24  with the NVIDIA Container Toolkit v1.17.4 | 1.31.5 | Helm v3 | 2x NVIDIA RTX 4000 SFF Ada 20GB GDDR6 (ECC) | Supermicro SuperServer 6028U-E1CNR4T+1000W Supermicro PWS-1K02A-1R2x Intel Xeon E5-2630v4, 10C/20T 2.2/3.1 GHz LGA 2011-3 25MB 85W32GB DDR4-2666 RDIMM, M393A4K40BB2-CTD6QNVMe 960GB PM983 NVMe M.2, MZ1LB960HAJQ-000072 x NVIDIA RTX 4000 SFF Ada 20GB GDDR6 (ECC), 70W, PCIe 4.0x16, 4x4x Mini DisplayPort 1.4a |
+
+## Prerequisites
+
+- A running k0rdent managed cluster with at least one control plane node and two worker nodes. The recommended configuration is at least three control plane nodes and at least two worker nodes.
+
+- At least one worker node with an NVIDIA GPU physically installed. The GPU Operator can locate the GPU and label the node accordingly.
+
+- The kubeconfig file for the k0rdent managed cluster on the seed node. You can get the file from the k0rdent control plane.
+
+- You have access to the k0rdent cluster.
+
+## Procedure
+
+Perform the following steps to prepare the k0rdent cluster:
+
+1. Install template to k0rdent
+
+   ```console
+   helm install gpu-operator oci://ghcr.io/k0rdent/catalog/charts/gpu-operator-service-template \
+       --version 24.9.2 -n kcm-system
+   ```
+
+1. Verify service template:
+
+   ```console
+   kubectl get servicetemplates -A
+   ```
+
+   *Example Output*
+
+   ```output
+   NAMESPACE    NAME                          VALID
+   kcm-system   gpu-operator-24-9-2           true
+   ```
+
+1. Deploy service template to child cluster:
+
+   ```console
+   apiVersion: k0rdent.mirantis.com/v1alpha1
+   kind: MultiClusterService
+   metadata:
+     name: gpu-operator
+   spec:
+     clusterSelector:
+       matchLabels:
+         group: demo
+   serviceSpec:
+     services:
+     - template: gpu-operator-24-9-2
+       name: gpu-operator
+       namespace: gpu-operator
+       values: |
+         operator:
+           defaultRuntime: containerd
+         toolkit:
+           env:
+             - name: CONTAINERD_CONFIG
+             value: /etc/k0s/containerd.d/nvidia.toml
+             - name: CONTAINERD_SOCKET
+             value: /run/k0s/containerd.sock
+             - name: CONTAINERD_RUNTIME_CLASS
+             value: nvidia
+   ```
+
+The k0rdent managed clusters will now have the NVIDIA GPU operator
+
+## Verifying k0rdent with the GPU Operator
+
+Refer to [running sample gpu applications](../gpu-operator/getting-started.mdx#verification-running-sample-gpu-applications) to verify the installation.
+
+## Getting Support
+
+Refer to the k0RDENT product documentation for information about working with k0RDENT.
+
+## Related information
+
+- [https://docs.k0rdent.io/v0.2.0/](https://docs.k0rdent.io/v0.2.0/)

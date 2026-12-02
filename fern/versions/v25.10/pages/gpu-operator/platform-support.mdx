@@ -1,0 +1,678 @@
+---
+title: "Platform Support"
+license: Apache-2.0
+copyright: "Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved."
+description: "NVIDIA GPU Operator is versioned following the calendar versioning convention."
+slug: platform-support
+---
+
+{/* license-header
+SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License. */}
+
+{/* headings # #, * *, =, -, ^, " */}
+
+{/* Date: July 30 2020 */}
+
+{/* Author: pramarao */}
+
+<Anchor id="gpu-operator-operator-platform-support"></Anchor>
+
+{/* license-header
+SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License. */}
+
+{/* headings # #, * *, =, -, ^, " */}
+
+{/* Date: September 25 2022 */}
+
+{/* Author: ebohnhorst */}
+
+<Anchor id="gpu-operator-operator-versioning"></Anchor>
+
+## NVIDIA GPU Operator Versioning
+
+NVIDIA GPU Operator is versioned following the calendar versioning convention.
+
+The version follows the pattern `YY.MM.PP`, such as 23.6.0, 23.6.1, and 23.9.0. The first two fields, `YY.MM` identify a major version and indicates when the major version was initially released. The third field, `PP`, identifies the patch version of the major version. Patch releases typically include critical bug and CVE fixes, but can include minor features.
+
+<Anchor id="gpu-operator-operator-life-cycle-policy"></Anchor>
+
+## NVIDIA GPU Operator Life Cycle
+
+When a new major version of NVIDIA GPU Operator is released, the previous major version enters deprecated support and only receives patch release updates for critical bug and CVE fixes. All prior major versions enter end of support and are no longer supported and do not receive patch release updates.
+
+The product life cycle and versioning are subject to change in the future.
+
+<Note>
+Upgrades are only supported within a major release or to the next major release.
+
+</Note>
+
+## Support Status for Releases
+
+| GPU Operator Version | Status |
+| --- | --- |
+| 25.10.x | Supported |
+| 25.3.x | Deprecated |
+| 24.9.x and lower | End of Support |
+
+<Anchor id="gpu-operator-operator-component-matrix"></Anchor>
+
+## GPU Operator Component Matrix
+
+<Anchor id="ki"></Anchor>
+
+<Anchor id="gds"></Anchor>
+
+The following table shows the operands and default operand versions that correspond to a GPU Operator version.
+
+When post-release testing confirms support for newer versions of operands, these updates are identified as *recommended updates* to a GPU Operator version. Refer to [Upgrading the NVIDIA GPU Operator](./upgrade.mdx#upgrading-the-nvidia-gpu-operator) for more information.
+
+**D** = Default driver, **R** = Recommended driver
+
+<Anchor id="id1"></Anchor>
+
+  
+<Anchor id="id2"></Anchor>
+
+  
+<Anchor id="id3"></Anchor>
+
+  
+<Anchor id="id4"></Anchor>
+
+  
+<Anchor id="id5"></Anchor>
+
+  
+<Anchor id="id6"></Anchor>
+
+  
+
+<Anchor id="id7"></Anchor>
+
+  
+<Anchor id="id8"></Anchor>
+
+  
+<Anchor id="id9"></Anchor>
+
+  
+<Anchor id="id10"></Anchor>
+
+  
+<Anchor id="id11"></Anchor>
+
+  
+<Anchor id="id12"></Anchor>
+
+  
+<Anchor id="id13"></Anchor>
+
+  
+<Anchor id="id14"></Anchor>
+
+  
+<Anchor id="id15"></Anchor>
+
+  
+<Anchor id="id16"></Anchor>
+
+  
+<Anchor id="id17"></Anchor>
+
+  
+<Anchor id="id18"></Anchor>
+
+  
+<Anchor id="id19"></Anchor>
+
+  
+<Anchor id="id20"></Anchor>
+
+  
+<Anchor id="id21"></Anchor>
+
+  
+<Anchor id="id22"></Anchor>
+
+  
+<Anchor id="id23"></Anchor>
+
+  
+<Anchor id="id24"></Anchor>
+
+  
+<Anchor id="id25"></Anchor>
+
+  
+<Anchor id="id26"></Anchor>
+
+  
+<Anchor id="id27"></Anchor>
+
+  
+
+<Anchor id="id7"></Anchor>
+
+  
+<Anchor id="id8"></Anchor>
+
+  
+<Anchor id="id9"></Anchor>
+
+  
+<Anchor id="id10"></Anchor>
+
+  
+<Anchor id="id11"></Anchor>
+
+  
+<Anchor id="id12"></Anchor>
+
+  
+<Anchor id="id13"></Anchor>
+
+  
+<Anchor id="id14"></Anchor>
+
+  
+<Anchor id="id15"></Anchor>
+
+  
+<Anchor id="id16"></Anchor>
+
+  
+<Anchor id="id17"></Anchor>
+
+  
+<Anchor id="id18"></Anchor>
+
+  
+<Anchor id="id19"></Anchor>
+
+  
+<Anchor id="id20"></Anchor>
+
+  
+<Anchor id="id21"></Anchor>
+
+  
+<Anchor id="id22"></Anchor>
+
+  
+<Anchor id="id23"></Anchor>
+
+  
+<Anchor id="id24"></Anchor>
+
+  
+<Anchor id="id25"></Anchor>
+
+  
+<Anchor id="id26"></Anchor>
+
+  
+<Anchor id="id27"></Anchor>
+
+  
+
+  
+  
+
+  
+  
+
+| Component | GPU Operator Version/v25.10.0 | GPU Operator Version/v25.10.1 | GPU Operator Version/v25.10.1 |
+| --- | --- | --- | --- |
+| NVIDIA GPU Driver [<sup>1</sup>](#known-issue) | [580.95.05](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-95-05/index.html) (**D**, **R**)[580.82.07](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-82-07/index.html)[575.57.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-575-57-08/index.html)[570.195.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-570-195-03/index.html)[550.163.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-550-163-01/index.html)[535.274.02](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-274-02/index.html) | [610.57.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-610-57-04/index.html)[595.91.07](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-91-07/index.html)[595.71.05](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-71-05/index.html)[595.58.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-58-03/index.html)[590.48.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-590-48-01/index.html)[580.178.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-178-04/index.html) (**R**)[580.167.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-167-08/index.html)[580.159.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-159-04/index.html)[580.159.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-159-03/index.html)[580.126.16](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-126-16/index.html)[580.126.09](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-126-09/index.html)[580.105.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-105-08/index.html) (**D**)[580.95.05](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-95-05/index.html)[580.82.07](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-82-07/index.html)[575.57.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-575-57-08/index.html)[570.211.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-570-211-01/index.html)[570.195.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-570-195-03/index.html)[550.163.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-550-163-01/index.html)[535.309.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-309-01/index.html)[535.288.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-288-01/index.html)[535.274.02](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-274-02/index.html) | [610.57.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-610-57-04/index.html)[595.91.07](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-91-07/index.html)[595.71.05](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-71-05/index.html)[595.58.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-595-58-03/index.html)[590.48.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-590-48-01/index.html)[580.178.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-178-04/index.html) (**R**)[580.167.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-167-08/index.html)[580.159.04](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-159-04/index.html)[580.159.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-159-03/index.html)[580.126.16](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-126-16/index.html)[580.126.09](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-126-09/index.html)[580.105.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-105-08/index.html) (**D**)[580.95.05](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-95-05/index.html)[580.82.07](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-82-07/index.html)[575.57.08](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-575-57-08/index.html)[570.211.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-570-211-01/index.html)[570.195.03](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-570-195-03/index.html)[550.163.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-550-163-01/index.html)[535.309.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-309-01/index.html)[535.288.01](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-288-01/index.html)[535.274.02](https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-535-274-02/index.html) |
+| NVIDIA Driver Manager for Kubernetes | [v0.9.0](https://ngc.nvidia.com/catalog/containers/nvidia:cloud-native:k8s-driver-manager) | [v0.9.1](https://ngc.nvidia.com/catalog/containers/nvidia:cloud-native:k8s-driver-manager) | [v0.9.1](https://ngc.nvidia.com/catalog/containers/nvidia:cloud-native:k8s-driver-manager) |
+| NVIDIA Container Toolkit | [1.18.0](https://github.com/NVIDIA/nvidia-container-toolkit/releases) | [1.18.0](https://github.com/NVIDIA/nvidia-container-toolkit/releases) | [1.18.0](https://github.com/NVIDIA/nvidia-container-toolkit/releases) |
+| NVIDIA Kubernetes Device Plugin | [0.18.0](https://github.com/NVIDIA/k8s-device-plugin/releases) | [0.18.1](https://github.com/NVIDIA/k8s-device-plugin/releases) | [0.18.1](https://github.com/NVIDIA/k8s-device-plugin/releases) |
+| DCGM Exporter | [v4.4.1-4.6.0](https://github.com/NVIDIA/dcgm-exporter/releases) | [v4.4.2-4.7.0](https://github.com/NVIDIA/dcgm-exporter/releases) | [v4.4.2-4.7.0](https://github.com/NVIDIA/dcgm-exporter/releases) |
+| Node Feature Discovery | [v0.18.2](https://github.com/kubernetes-sigs/node-feature-discovery/releases/) | [v0.18.2](https://github.com/kubernetes-sigs/node-feature-discovery/releases/) | [v0.18.2](https://github.com/kubernetes-sigs/node-feature-discovery/releases/) |
+| NVIDIA GPU Feature Discoveryfor Kubernetes | [0.18.1](https://github.com/NVIDIA/k8s-device-plugin/releases) | [0.18.1](https://github.com/NVIDIA/k8s-device-plugin/releases) | [0.18.1](https://github.com/NVIDIA/k8s-device-plugin/releases) |
+| NVIDIA MIG Manager for Kubernetes | [0.13.0](https://github.com/NVIDIA/mig-parted/blob/main/CHANGELOG.md) | [0.13.1](https://github.com/NVIDIA/mig-parted/blob/main/CHANGELOG.md) | [0.13.1](https://github.com/NVIDIA/mig-parted/blob/main/CHANGELOG.md) |
+| DCGM | [4.4.1](https://docs.nvidia.com/datacenter/dcgm/latest/release-notes/changelog.html) | [4.4.2-1](https://docs.nvidia.com/datacenter/dcgm/latest/release-notes/changelog.html) | [4.4.2-1](https://docs.nvidia.com/datacenter/dcgm/latest/release-notes/changelog.html) |
+| Validator for NVIDIA GPU Operator | v25.10.0 | v25.10.0 | v25.10.0 |
+| NVIDIA KubeVirt GPU Device Plugin | [v1.4.0](https://github.com/NVIDIA/kubevirt-gpu-device-plugin) | [v1.4.0](https://github.com/NVIDIA/kubevirt-gpu-device-plugin) | [v1.4.0](https://github.com/NVIDIA/kubevirt-gpu-device-plugin) |
+| NVIDIA vGPU Device Manager | [v0.4.1](https://github.com/NVIDIA/vgpu-device-manager) | [v0.4.1](https://github.com/NVIDIA/vgpu-device-manager) | [v0.4.1](https://github.com/NVIDIA/vgpu-device-manager) |
+| NVIDIA GDS Driver [<sup>2</sup>](#gds-open-kernel) | [2.26.6](https://github.com/NVIDIA/gds-nvidia-fs/releases) | [2.26.6](https://github.com/NVIDIA/gds-nvidia-fs/releases) | [2.26.6](https://github.com/NVIDIA/gds-nvidia-fs/releases) |
+| NVIDIA Kata Manager for Kubernetes | [v0.2.3](https://github.com/NVIDIA/k8s-kata-manager) | [v0.2.3](https://github.com/NVIDIA/k8s-kata-manager) | [v0.2.3](https://github.com/NVIDIA/k8s-kata-manager) |
+| NVIDIA Confidential ComputingManager for Kubernetes | v0.1.1 | v0.1.1 | v0.1.1 |
+| NVIDIA GDRCopy Driver | [v2.5.1](https://github.com/NVIDIA/gdrcopy/releases) | [v2.5.1](https://github.com/NVIDIA/gdrcopy/releases) | [v2.5.1](https://github.com/NVIDIA/gdrcopy/releases) |
+
+<Anchor id="gpu-operator-known-issue"></Anchor>
+
+> <sup>1</sup> Known Issue: For drivers 570.124.06, 570.133.20, 570.148.08, and 570.158.01, GPU workloads cannot be scheduled on nodes that have a mix of MIG slices and full GPUs. This manifests as GPU pods getting stuck indefinitely in the `Pending` state. NVIDIA recommends that you upgrade the driver to version 580.65.06 or later to resolve this issue. For more detailed information, see GitHub issue [https://github.com/NVIDIA/gpu-operator/issues/1361](https://github.com/NVIDIA/gpu-operator/issues/1361).
+
+<Anchor id="gpu-operator-gds-open-kernel"></Anchor>
+
+> <sup>2</sup> This release of the GDS driver requires that you use the NVIDIA Open GPU Kernel module driver for the GPUs. Refer to [GPUDirect RDMA and GPUDirect Storage](./gpu-operator-rdma.mdx) for more information.
+
+<Note>
+
+- Driver version could be different with NVIDIA vGPU, as it depends on the driver version downloaded from the [NVIDIA Licensing Portal](https://ui.licensing.nvidia.com)<Anchor id="nvidia-licensing-portal"></Anchor>.
+
+- The GPU Operator is supported on all active NVIDIA data center production drivers. Refer to [Supported Drivers and CUDA Toolkit Versions](https://docs.nvidia.com/datacenter/tesla/drivers/index.html#supported-drivers-and-cuda-toolkit-versions)<Anchor id="supported-drivers-and-cuda-toolkit-versions"></Anchor> for more information.
+
+</Note>
+
+<Anchor id="gpu-operator-supported-nvidia-gpus-and-systems"></Anchor>
+
+### Supported NVIDIA Data Center GPUs and Systems
+
+The following NVIDIA data center GPUs are supported on x86 based platforms:
+
+<Anchor id="open-kern-module"></Anchor>
+
+<Tabs>
+<Tab title="GH-series Products">
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA GH200 [<sup>1</sup>](#requires-open-kernel-module) | NVIDIA Grace Hopper |  |
+
+<Anchor id="requires-open-kernel-module"></Anchor>
+
+<sup>1</sup> NVIDIA GH200 systems require the NVIDIA Open GPU Kernel module driver. You can install the open kernel modules by specifying the `driver.useOpenKernelModules=true` argument to the `helm` command. Refer to [Common Chart Customization Options](./getting-started.mdx#common-chart-customization-options) for more information.
+
+</Tab>
+<Tab title="A, H and L-series Products">
+
+  
+  
+
+  
+  
+
+  
+  
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA H800 | NVIDIA Hopper |  |
+| NVIDIA H200,NVIDIA H200 NVL | NVIDIA Hopper |  |
+| NVIDIA DGX H100 | NVIDIA Hopper and NVSwitch |  |
+| NVIDIA DGX H200 | NVIDIA Hopper and NVSwitch |  |
+| NVIDIA HGX H100 | NVIDIA Hopper and NVSwitch |  |
+| NVIDIA HGX H200 | NVIDIA Hopper and NVSwitch |  |
+| NVIDIA H100,NVIDIA H100 NVL | NVIDIA Hopper |  |
+| NVIDIA H20 | NVIDIA Hopper |  |
+| NVIDIA L20 | NVIDIA Ada |  |
+| NVIDIA L40,NVIDIA L40S | NVIDIA Ada |  |
+| NVIDIA L4 | NVIDIA Ada |  |
+| NVIDIA DGX A100 | A100 and NVSwitch |  |
+| NVIDIA HGX A100 | A100 and NVSwitch |  |
+| NVIDIA A800 | NVIDIA Ampere |  |
+| NVIDIA A100 | NVIDIA Ampere |  |
+| NVIDIA A100X | NVIDIA Ampere |  |
+| NVIDIA A40 | NVIDIA Ampere |  |
+| NVIDIA A30 | NVIDIA Ampere |  |
+| NVIDIA A30X | NVIDIA Ampere |  |
+| NVIDIA A16 | NVIDIA Ampere |  |
+| NVIDIA A10 | NVIDIA Ampere |  |
+| NVIDIA A2 | NVIDIA Ampere |  |
+
+<Note>
+
+- The GPU Operator supports DGX A100 with DGX OS 5.1+ and Red Hat OpenShift using Red Hat Core OS. For installation instructions, see [Pre-Installed NVIDIA GPU Drivers and NVIDIA Container Toolkit](./getting-started.mdx#gpu-operator-preinstalled-drivers-and-toolkit) for DGX OS 5.1+ and [Introduction to NVIDIA GPU Operator on OpenShift](../openshift/introduction.mdx#openshift-openshift-introduction) for Red Hat OpenShift.
+
+</Note>
+
+</Tab>
+<Tab title="D,T and V-series Products">
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA T4 | Turing |  |
+| NVIDIA V100 | Volta |  |
+| NVIDIA P100 | Pascal |  |
+| NVIDIA P40 | Pascal |  |
+| NVIDIA P4 | Pascal |  |
+
+</Tab>
+<Tab title="RTX / T-series Products">
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA RTX PRO 6000 Blackwell Server Edition | NVIDIA Blackwell |  |
+| NVIDIA RTX PRO 6000D | NVIDIA Blackwell |  |
+| NVIDIA RTX A6000 | NVIDIA Ampere /Ada |  |
+| NVIDIA RTX A5000 | NVIDIA Ampere |  |
+| NVIDIA RTX A4500 | NVIDIA Ampere |  |
+| NVIDIA RTX A4000 | NVIDIA Ampere |  |
+| NVIDIA Quadro RTX 8000 | Turing |  |
+| NVIDIA Quadro RTX 6000 | Turing |  |
+| NVIDIA Quadro RTX 5000 | Turing |  |
+| NVIDIA Quadro RTX 4000 | Turing |  |
+| NVIDIA T1000 | Turing |  |
+| NVIDIA T600 | Turing |  |
+| NVIDIA T400 | Turing |  |
+
+<Note>
+NVIDIA RTX PRO 6000 Blackwell Server Edition notes:
+
+- Driver versions 575.57.08 or later is required.
+
+- MIG is not supported on the 575.57.08 driver release.
+
+- In cases where CUDA init fails, you may need to disable Heterogeneous Memory Management (HMM) in UVM by [Customizing NVIDIA GPU Driver Parameters during Installation](./custom-driver-params.mdx#customizing-nvidia-gpu-driver-parameters-during-installation).
+
+</Note>
+
+</Tab>
+<Tab title="B-series Products">
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA DGX B200 | NVIDIA Blackwell |  |
+| NVIDIA DGX Spark | NVIDIA Blackwell |  |
+| NVIDIA HGX B200 | NVIDIA Blackwell |  |
+| NVIDIA HGX B300 | NVIDIA Blackwell |  |
+| NVIDIA HGX GB200 NVL72 | NVIDIA Blackwell |  |
+| NVIDIA HGX GB300 NVL72 | NVIDIA Blackwell |  |
+
+<Note>
+
+- HGX B200 requires a driver container version of 570.133.20 or later.
+
+</Note>
+
+</Tab>
+
+</Tabs>
+
+<Anchor id="gpu-operator-gpu-operator-arm-platforms"></Anchor>
+
+### Supported ARM Based Platforms
+
+The following NVIDIA data center GPUs are supported:
+
+| Product | Architecture | Notes |
+| --- | --- | --- |
+| NVIDIA A100X | Ampere |  |
+| NVIDIA A30X | Ampere |  |
+| NVIDIA IGX Orin | Ampere |  |
+| AWS EC2 G5g instances | Turing |  |
+| NVIDIA DGX Spark | Blackwell |  |
+| NVIDIA HGX GB200 NVL72 | Blackwell |  |
+| NVIDIA HGX GB300 NVL72 | Blackwell |  |
+
+In addition to the products specified in the preceding table, any ARM based system that meets the following requirements is supported:
+
+- NVIDIA GPUs connected to the PCI bus.
+
+- A [supported operating system](#gpu-operator-container-platforms) such as Ubuntu or Red Hat Enterprise Linux.
+
+<Note>
+The GPU Operator only supports platforms using discrete GPUs. NVIDIA Jetson, or other embedded products with integrated GPUs, are not supported.
+
+NVIDIA IGX Orin, a platform with an integrated GPU, is supported as long as the discrete GPU is the device being used.
+
+</Note>
+
+<Anchor id="gpu-operator-supported-deployment-options-hypervisors-and-nvidia-vgpu-based-products"></Anchor>
+
+### Supported Deployment Options
+
+The GPU Operator has been validated in the following scenarios:
+
+| Deployment Options |
+| --- |
+| Bare Metal |
+| Virtual machines with GPU Passthrough |
+| Virtual machines with NVIDIA vGPU based products |
+
+<Note>
+GPU Operator is supported with NVIDIA vGPU 12.0+.
+
+</Note>
+
+<Anchor id="gpu-operator-container-platforms"></Anchor>
+
+### Supported Operating Systems and Kubernetes Platforms
+
+<Anchor id="fn1"></Anchor>
+
+<Anchor id="fn2"></Anchor>
+
+<Anchor id="fn3"></Anchor>
+
+<Anchor id="fn4"></Anchor>
+
+The GPU Operator has been validated in the following scenarios:
+
+<Tabs>
+<Tab title="Bare Metal / Virtual Machines with GPU Passthrough and NVIDIA vGPU">
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+
+  
+
+  
+  
+
+  
+  
+
+  
+
+  
+  
+  
+
+  
+  
+  
+  
+
+| OperatingSystem | Kubernetes [<sup>1</sup>](#kubernetes-version), [<sup>4</sup>](#k8s-version) | Red HatOpenShift | VMware vSphereKubernetes Service (VKS) | Rancher KubernetesEngine 2 [<sup>4</sup>](#k8s-version) | Mirantis k0s [<sup>4</sup>](#k8s-version) | CanonicalMicroK8s [<sup>4</sup>](#k8s-version) | NutanixNKP |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Ubuntu 20.04 LTS [<sup>2</sup>](#ubuntu-kernel) | 1.30—1.35 |  | 1.30—1.35 | 1.30—1.35 |  |  |  |
+| Ubuntu 22.04 LTS [<sup>2</sup>](#ubuntu-kernel) | 1.30—1.35 |  | 1.30—1.35 | 1.30—1.35 | 1.30—1.35 | 1.33—1.35 | 2.15, 2.16, 2.17 |
+| Ubuntu 24.04 LTS | 1.30—1.35 |  |  | 1.30—1.35 | 1.30—1.35 | 1.33—1.35 | 2.17 |
+| Red Hat Core OS |  | 4.14—4.21 |  |  |  |  |  |
+| Red HatEnterpriseLinux 9.2, 9.4, 9.6 [<sup>3</sup>](#rhel-9) | 1.30—1.35 |  |  | 1.30—1.35 |  |  | 2.17 |
+| Red HatEnterpriseLinux 8.8,8.10 | 1.30—1.35 |  |  | 1.30—1.35 |  |  | 2.15, 2.16, 2.17 |
+
+<Anchor id="kubernetes-version"></Anchor>
+
+<sup>1</sup> The Kubernetes community only supports the last three minor [releases](https://kubernetes.io/releases/)<Anchor id="releases"></Anchor>. Older releases may be supported through enterprise distributions of Kubernetes such as Red Hat OpenShift.
+
+<Anchor id="ubuntu-kernel"></Anchor>
+
+<sup>2</sup> For Ubuntu 22.04 LTS, kernel versions 6.8 (non-precompiled driver containers only) 6.5 and 5.15 are LTS ESM kernels. For Ubuntu 20.04 LTS, kernel versions 5.4 and 5.15 are LTS ESM kernels. The GPU Driver containers support these Linux kernels. Refer to the Kernel release schedule on Canonical’s [Ubuntu kernel lifecycle and enablement stack](https://ubuntu.com/kernel/lifecycle)<Anchor id="ubuntu-kernel-lifecycle-and-enablement-stack"></Anchor> page for more information. NVIDIA recommends disabling automatic updates for the Linux kernel that are performed by the `unattended-upgrades` package to prevent an upgrade to an unsupported kernel version.
+
+<Anchor id="rhel-9"></Anchor>
+
+<sup>3</sup> Non-precompiled driver containers for Red Hat Enterprise Linux 9.2, 9.4, and 9.6 versions are available for x86 based platforms only. They are not available for ARM based systems.
+
+<Anchor id="k8s-version"></Anchor>
+
+<sup>4</sup> Kubernetes v1.35 support was added in v25.10.1 and later.
+
+<Note>
+Red Hat OpenShift Container Platform is supported on AWS, Azure, GCP, and OCI (Oracle) Virtual Machine or Bare Metal instances with T4, V100, L4, L40s, A10, A100, H100, and H200.
+
+</Note>
+
+</Tab>
+<Tab title="Cloud Service Providers">
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+
+| OperatingSystem | Amazon EKSKubernetes | Google GKEKubernetes | Microsoft AzureKubernetes Service |
+| --- | --- | --- | --- |
+| Ubuntu 20.04 LTS | 1.30—1.35 | 1.30—1.35 | 1.30—1.35 |
+| Ubuntu 22.04 LTS | 1.30—1.35 | 1.30—1.35 | 1.30—1.35 |
+| Ubuntu 24.04 LTS | 1.30—1.35 | 1.30—1.35 | 1.30—1.35 |
+
+Kubernetes v1.35 support was added in v25.10.1 and later.
+
+</Tab>
+
+</Tabs>
+
+<Anchor id="gpu-operator-supported-precompiled-drivers"></Anchor>
+
+### Supported Precompiled Drivers
+
+The GPU Operator has been validated with the following precompiled drivers. See the [Precompiled Driver Containers](./precompiled-drivers.mdx) page for more information about using precompiled drivers.
+
+| Operating System | Kernel Flavor | Kernel Version | CUDA Driver Branch |
+| --- | --- | --- | --- |
+| Ubuntu 22.04 | Generic, NVIDIA, Azure AWS, Oracle | 5.15 | R535, R570, R580 |
+| Ubuntu 22.04 | Generic, NVIDIA, Azure AWS, Oracle | 6.8 | R535, R570, R580 |
+| Ubuntu 24.04 | Generic, NVIDIA, Azure AWS, Oracle | 6.8 | R570, R580 |
+
+### Supported Container Runtimes
+
+The GPU Operator has been validated for the following container runtimes:
+
+| Operating System | Containerd 1.7 - 2.2 | CRI-O |
+| --- | --- | --- |
+| Ubuntu 20.04 LTS | Yes | Yes |
+| Ubuntu 22.04 LTS | Yes | Yes |
+| Ubuntu 24.04 LTS | Yes | Yes |
+| Red Hat Core OS (RHCOS) | No | Yes |
+| Red Hat Enterprise Linux 8 | Yes | Yes |
+| Red Hat Enterprise Linux 9 | Yes | Yes |
+
+### Support for KubeVirt and OpenShift Virtualization
+
+Red Hat OpenShift Virtualization is based on KubeVirt.
+
+  
+  
+
+  
+  
+
+| Operating System | Kubernetes | KubeVirt/GPUPassthrough | KubeVirt/vGPU | OpenShift Virtualization/GPUPassthrough | OpenShift Virtualization/vGPU |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 20.04 LTS | 1.30—1.35 | 0.36+ | 0.59.1+ |  |  |
+| Ubuntu 22.04 LTS | 1.30—1.35 | 0.36+ | 0.59.1+ |  |  |
+| Red Hat Core OS |  |  |  | 4.14—4.21 | 4.14—4.21 |
+
+Kubernetes v1.35 support was added in v25.10.1 and later.
+
+You can run GPU passthrough and NVIDIA vGPU in the same cluster as long as you use a software version that meets both requirements.
+
+NVIDIA vGPU is incompatible with KubeVirt v0.58.0, v0.58.1, and v0.59.0, as well as OpenShift Virtualization 4.12.0—4.12.2. Starting with KubeVirt v0.58.2 and v0.59.1, and OpenShift Virtualization 4.12.3 and 4.13, you must set the `DisableMDEVConfiguration` feature gate. Refer to [GPU Operator with KubeVirt](./gpu-operator-kubevirt.mdx#gpu-operator-with-kubevirt) or [NVIDIA GPU Operator with OpenShift Virtualization](../openshift/openshift-virtualization.mdx#nvidia-gpu-operator-with-openshift-virtualization).
+
+KubeVirt and OpenShift Virtualization with NVIDIA vGPU is supported on the following devices:
+
+- RTX Pro 6000 Blackwell Server Edition
+
+- H200NVL
+
+- H100
+
+- GA10x: A100, A40, RTX A6000, RTX A5500, RTX A5000, A30, A16, A10, A2.
+
+  The A10G and A10M GPUs are excluded.
+
+- AD10x: L40, RTX 6000 Ada, L4.
+
+  The L40G GPU is excluded.
+
+Note that HGX platforms are not supported.
+
+<Note>
+KubeVirt with NVIDIA vGPU is supported on `nodes` with Linux kernel \< 6.0, such as Ubuntu 22.04 `LTS`.
+
+</Note>
+
+### Support for GPUDirect RDMA
+
+Supported operating systems and NVIDIA GPU Drivers with GPUDirect RDMA.
+
+- RHEL 8 with Network Operator 25.7.0.
+
+- Ubuntu 24.04 LTS with Network Operator 25.7.0.
+
+- Ubuntu 20.04 and 22.04 LTS with Network Operator 25.7.0.
+
+- Red Hat Enterprise Linux 9.2, 9.4, and 9.6 with Network Operator 25.7.0.
+
+- Red Hat OpenShift 4.14 and higher with Network Operator 25.7.0.
+
+For information about configuring GPUDirect RDMA, refer to [GPUDirect RDMA and GPUDirect Storage](./gpu-operator-rdma.mdx).
+
+### Support for GPUDirect Storage
+
+Supported operating systems and NVIDIA GPU Drivers with GPUDirect Storage.
+
+- Ubuntu 24.04 LTS Network Operator 25.7.0.
+
+- Ubuntu 20.04 and 22.04 LTS with Network Operator 25.7.0.
+
+- Red Hat OpenShift Container Platform 4.14 and higher.
+
+<Note>
+Version v2.17.5 and higher of the NVIDIA GPUDirect Storage kernel driver, `nvidia-fs`, requires the NVIDIA Open GPU Kernel module driver. You can install the open kernel modules by specifying the `driver.kernelModuleType=auto` if you are using driver container version 570.86.15, 570.124.06 or later. Or use `driver.kernelModuleType=open` if you are using a different driver version or branch. argument to the `helm` command. Refer to [Common Chart Customization Options](./getting-started.mdx#common-chart-customization-options) for more information.
+
+Not supported with secure boot. Supported storage types are local NVMe and remote NFS.
+
+</Note>
+
+### Additional Supported Tools and Integrations
+
+Container management tools:
+
+- [Helm v3](https://helm.sh/)<Anchor id="helm-v3"></Anchor>
+
+- [Red Hat Operator Lifecycle Manager (OLM)](https://docs.redhat.com/en/documentation/openshift_container_platform/latest/html/operators/understanding-operators#operator-lifecycle-manager-olm)<Anchor id="red-hat-operator-lifecycle-manager-olm"></Anchor>
+
+Orchestration & resource scheduling:
+
+- [NVIDIA Run:ai](https://run-ai-docs.nvidia.com/)<Anchor id="nvidia-run-ai"></Anchor>
+
+<Note>
+Run:ai requires the GPU Operator as a prerequisite and works with default GPU Operator settings. Running the GPU Operator with Container Device Interface (CDI) enabled (default in v25.10.0 and later) requires Run:ai v2.24.38 and later, or v2.23.35 and later. Refer to the Run:ai [cluster requirements documentation](https://run-ai-docs.nvidia.com/self-hosted/getting-started/installation/install-using-helm/system-requirements#nvidia-gpu-operator)<Anchor id="cluster-requirements-documentation"></Anchor> for more information.
+
+</Note>

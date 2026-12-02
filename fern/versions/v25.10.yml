@@ -1,0 +1,143 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+
+tabs:
+  gpu-operator:
+    display-name: GPU Operator
+  openshift:
+    display-name: OpenShift
+  partner-validated:
+    display-name: Partner-Validated
+navigation:
+- tab: gpu-operator
+  layout:
+  - section: NVIDIA GPU Operator
+    contents:
+    - page: About the Operator
+      path: ./v25.10/pages/gpu-operator/overview.mdx
+      slug: /
+    - page: Install
+      path: ./v25.10/pages/gpu-operator/getting-started.mdx
+    - page: Upgrade
+      path: ./v25.10/pages/gpu-operator/upgrade.mdx
+    - page: Uninstall
+      path: ./v25.10/pages/gpu-operator/uninstall.mdx
+    - page: Platform Support
+      path: ./v25.10/pages/gpu-operator/platform-support.mdx
+    - page: Release Notes
+      path: ./v25.10/pages/gpu-operator/release-notes.mdx
+    - page: Troubleshooting
+      path: ./v25.10/pages/gpu-operator/troubleshooting.mdx
+    - page: GPU Driver Upgrades
+      path: ./v25.10/pages/gpu-operator/gpu-driver-upgrades.mdx
+    - page: Using NVIDIA vGPU
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-vgpu.mdx
+    - section: NVIDIA AI Enterprise
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-nvaie.mdx
+      contents:
+      - page: Government Ready
+        path: ./v25.10/pages/gpu-operator/install-gpu-operator-gov-ready.mdx
+      skip-slug: true
+    - page: Security Considerations
+      path: ./v25.10/pages/gpu-operator/security.mdx
+    skip-slug: true
+  - section: Advanced Operator Configuration
+    contents:
+    - page: NVIDIA DRA Driver for GPUs
+      path: ./v25.10/pages/gpu-operator/dra-intro-install.mdx
+    - page: Multi-Instance GPU
+      path: ./v25.10/pages/gpu-operator/gpu-operator-mig.mdx
+    - page: Time-Slicing GPUs
+      path: ./v25.10/pages/gpu-operator/gpu-sharing.mdx
+    - page: GPUDirect RDMA and GPUDirect Storage
+      path: ./v25.10/pages/gpu-operator/gpu-operator-rdma.mdx
+    - page: Outdated Kernels
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-outdated-kernels.mdx
+    - page: Custom GPU Driver Parameters
+      path: ./v25.10/pages/gpu-operator/custom-driver-params.mdx
+    - page: Precompiled Driver Containers
+      path: ./v25.10/pages/gpu-operator/precompiled-drivers.mdx
+    - page: GPU Driver CRD
+      path: ./v25.10/pages/gpu-operator/gpu-driver-configuration.mdx
+    - page: Container Device Interface (CDI) Support
+      path: ./v25.10/pages/gpu-operator/cdi.mdx
+    skip-slug: true
+  - section: Sandboxed Workloads
+    contents:
+    - page: KubeVirt
+      path: ./v25.10/pages/gpu-operator/gpu-operator-kubevirt.mdx
+    - page: Confidential Containers
+      path: ./v25.10/pages/gpu-operator/confidential-containers-deploy.mdx
+    skip-slug: true
+  - section: Specialized Networks
+    contents:
+    - page: HTTP Proxy
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-proxy.mdx
+    - page: Air-Gapped Network
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-air-gapped.mdx
+    - page: Service Mesh
+      path: ./v25.10/pages/gpu-operator/install-gpu-operator-service-mesh.mdx
+    skip-slug: true
+  - section: Platform-Specific Configurations
+    contents:
+    - page: Amazon EKS
+      path: ./v25.10/pages/gpu-operator/amazon-eks.mdx
+    - page: Azure AKS
+      path: ./v25.10/pages/gpu-operator/microsoft-aks.mdx
+    - page: Google GKE
+      path: ./v25.10/pages/gpu-operator/google-gke.mdx
+    - page: NVIDIA GPUs with Google Anthos
+      path: ./v25.10/pages/edge/anthos-guide.mdx
+    skip-slug: true
+- tab: openshift
+  layout:
+  - page: Introduction
+    path: ./v25.10/pages/openshift/introduction.mdx
+  - page: Prerequisites
+    path: ./v25.10/pages/openshift/prerequisites.mdx
+  - page: Installation and Upgrade Overview
+    path: ./v25.10/pages/openshift/steps-overview.mdx
+  - page: NFD Operator Installation
+    path: ./v25.10/pages/openshift/install-nfd.mdx
+  - page: GPU Operator Installation
+    path: ./v25.10/pages/openshift/install-gpu-ocp.mdx
+  - section: NVIDIA AI Enterprise with OpenShift
+    path: ./v25.10/pages/openshift/nvaie-with-ocp.mdx
+    contents:
+    - page: Government Ready
+      path: ./v25.10/pages/openshift/install-gpu-operator-gov-ready-openshift.mdx
+    skip-slug: true
+  - page: MIG Support in OpenShift Container Platform
+    path: ./v25.10/pages/openshift/mig-ocp.mdx
+  - page: Cleanup
+    path: ./v25.10/pages/openshift/clean-up.mdx
+  - page: Deploy GPU Operators in a disconnected or airgapped environment
+    path: ./v25.10/pages/openshift/mirror-gpu-ocp-disconnected.mdx
+  - page: Enabling the GPU Monitoring Dashboard
+    path: ./v25.10/pages/openshift/enable-gpu-monitoring-dashboard.mdx
+  - page: Time-slicing NVIDIA GPUs in OpenShift
+    path: ./v25.10/pages/openshift/time-slicing-gpus-in-openshift.mdx
+  - page: NVIDIA GPU Operator with OpenShift Virtualization
+    path: ./v25.10/pages/openshift/openshift-virtualization.mdx
+  - page: Precompiled Drivers for the NVIDIA GPU Operator for RHCOS
+    path: ./v25.10/pages/openshift/gpu-operator-with-precompiled-drivers.mdx
+  - page: Troubleshooting
+    path: ./v25.10/pages/openshift/troubleshooting-gpu-ocp.mdx
+  - page: Appendix
+    path: ./v25.10/pages/openshift/appendix-ocp.mdx
+  - section: Edge Deployments
+    contents:
+    - page: Accelerating workloads with NVIDIA GPUs with Red Hat Device Edge
+      path: ./v25.10/pages/edge/nvidia-gpu-with-device-edge.mdx
+    skip-slug: true
+- tab: partner-validated
+  layout:
+  - page: About Partner-Validated Configurations
+    path: ./v25.10/pages/partner-validated/about.mdx
+  - section: Partner-Validated Configurations
+    contents:
+    - page: Mirantis k0rdent with the NVIDIA GPU Operator
+      path: ./v25.10/pages/partner-validated/k0rdent.mdx
+    - page: Mirantis Kubernetes Engine with the NVIDIA GPU Operator
+      path: ./v25.10/pages/partner-validated/mirantis-mke.mdx
+    skip-slug: true

@@ -1,0 +1,395 @@
+---
+title: "Configuring and Verifying DynamicMIG with the DRA Driver on OpenShift"
+description: "DynamicMIG provides on-demand Multi-Instance GPU (MIG) partitioning through Dynamic Resource Allocation (DRA). The DRA driver creates MIG partitions when workloads request them and destroys the partitions"
+slug: openshift/dra-mig-ocp
+---
+
+{/* Date: Dec 03 2026 */}
+
+{/* Author: nbugrovs */}
+
+<Anchor id="openshift-dra-mig-ocp"></Anchor>
+
+## Introduction
+
+DynamicMIG provides on-demand Multi-Instance GPU (MIG) partitioning through Dynamic Resource Allocation (DRA). The DRA driver creates MIG partitions when workloads request them and destroys the partitions when the workloads release them. You can run workloads that require different MIG profiles without preconfiguring a fixed partition layout on each node.
+
+DynamicMIG replaces static MIG discovery. When the GPU kubelet plugin starts with `DynamicMIG` enabled, it destroys MIG partitions that the DRA driver did not create. Do not enable `DynamicMIG` on nodes with MIG partitions that you need to keep.
+
+Before you begin, review the [Dynamic MIG limitations and considerations](https://dra-driver-nvidia-gpu.sigs.k8s.io/docs/guides/gpu-allocation/mig/#limitations-and-considerations) in the upstream DRA driver documentation.
+
+## Prerequisites
+
+Verify the following prerequisites:
+
+- A working Red Hat OpenShift Container Platform 4.22 or later cluster with a GPU worker node. Refer to [Prerequisites for GPU Operator on OpenShift](./prerequisites.mdx).
+
+- The Node Feature Discovery (NFD) Operator installed and running. Refer to [Installing the Node Feature Discovery Operator on OpenShift](./install-nfd.mdx#openshift-install-nfd).
+
+- A MIG-capable GPU, such as an A100, H100, or B200.
+
+- The GPU driver version must be 580 or later.
+
+This guide is validated on Red Hat OpenShift Container Platform 4.22.24 and 5.0.3 with GPU Operator 26.7. DynamicMIG is validated on A100, H100, and B200 GPUs.
+
+`DynamicMIG` is an **alpha** feature gate of the DRA driver and is disabled by default. It requires the Kubernetes `DRAPartitionableDevices` feature gate. OpenShift Container Platform (OCP) 4.22 requires you to enable `DRAPartitionableDevices` explicitly. OCP 5.0 enables this gate by default.
+
+For clusters with RHCOS 10 nodes, resolve [Driver Pods Fail on RHCOS 10 Nodes](./known-issues.mdx#openshift-openshift-known-issues-ocp5-default-driver) as part of the DRA installation.
+
+## Enable DynamicMIG
+
+Install the GPU Operator with DRA, then enable `DynamicMIG`:
+
+1. Configure the `DRAPartitionableDevices` feature gate for your OpenShift version:
+
+   1. On OCP 4.x, enable the feature gate:
+
+      The `CustomNoUpgrade` feature set blocks cluster upgrades.
+
+      ```console
+      cat <<EOF | oc apply -f -
+      apiVersion: config.openshift.io/v1
+      kind: FeatureGate
+      metadata:
+        name: cluster
+      spec:
+        featureSet: CustomNoUpgrade
+        customNoUpgrade:
+          enabled:
+          - DRAPartitionableDevices
+      EOF
+      ```
+
+   1. On OCP 5.x, the feature gate is enabled by default. No action is required.
+
+1. Complete the [Installing the NVIDIA GPU Operator with DRA on OpenShift](./dra-gpu-ocp.mdx#openshift-dra-gpu-ocp) procedure and then return to this procedure.
+
+1. Enable `DynamicMIG` in the `GPUCluster` resource:
+
+   `DynamicMIG` is mutually exclusive with `PassthroughSupport`, `NVMLDeviceHealthCheck`, and `MPSSupport`. Disable any conflicting gates before applying the patch.
+
+   ```console
+   oc patch gpucluster gpu-cluster --type merge \
+     -p '{"spec":{"draDriver":{"featureGates":{"DynamicMIG":true}}}}'
+   ```
+
+   *Example Output*
+
+   ```output
+   gpucluster.nvidia.com/gpu-cluster patched
+   ```
+
+   The Operator restarts the DRA driver pods to apply the change.
+
+1. On NVIDIA Ampere GPUs, such as the A100, enable MIG mode and reset the GPU as described below. Skip this step on NVIDIA Hopper and later architectures. These later architectures enable MIG mode on demand.
+
+   NVIDIA Ampere GPUs require a GPU reset to enable MIG mode. Running `nvidia-smi -mig 1` on a GPU that is in use only sets the pending mode and the current mode stays `Disabled` until the GPU resets. If the plugin starts while the mode is disabled, it publishes a non-partitionable resource slice and you must restart the plugin after the mode becomes current.
+
+   Identify the driver pod and its GPU worker node:
+
+   ```console
+   oc get pods -n nvidia-gpu-operator -o wide
+   ```
+
+   Check the current and pending MIG modes from the driver pod:
+
+   ```console
+   oc exec -n nvidia-gpu-operator <driver-pod> -c nvidia-driver-ctr -- nvidia-smi --query-gpu=mig.mode.current,mig.mode.pending --format=csv
+   ```
+
+   *Example Output*
+
+   ```output
+   mig.mode.current, mig.mode.pending
+   Disabled, Disabled
+   ```
+
+   Request MIG mode:
+
+   ```console
+   oc exec -n nvidia-gpu-operator <driver-pod> -c nvidia-driver-ctr -- nvidia-smi -mig 1
+   ```
+
+   Repeat the query to check the current and pending modes. If the current mode is still `Disabled`, reboot the GPU worker node by following [Rebooting a node gracefully](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/nodes/working-with-nodes) in the Red Hat OpenShift documentation. The pending mode becomes current when the GPU initializes during boot.
+
+   After the node returns `Ready`, identify its driver pod again and confirm that the current mode is `Enabled`:
+
+   ```console
+   oc exec -n nvidia-gpu-operator <driver-pod> -c nvidia-driver-ctr -- nvidia-smi --query-gpu=mig.mode.current,mig.mode.pending --format=csv
+   ```
+
+   *Example Output*
+
+   ```output
+   mig.mode.current, mig.mode.pending
+   Enabled, Enabled
+   ```
+
+   If the DRA kubelet plugin started before MIG mode became current, delete its pod on the affected node so that it discovers the MIG partitions:
+
+   ```console
+   oc delete pod -n nvidia-gpu-operator <plugin-pod>
+   ```
+
+## Verify the installation
+
+1. Confirm that the GPU Operator, GPU driver, and DRA driver pods are running:
+
+   On NVIDIA Ampere GPUs with MIG mode enabled, the DRA validator and DCGM exporter pods remain `Pending`. Refer to [Troubleshooting](#troubleshooting) for details.
+
+   ```console
+   oc get pods -n nvidia-gpu-operator
+   ```
+
+   *Example Output*
+
+   ```output
+   NAME                                            READY   STATUS    RESTARTS   AGE
+   gpu-operator-69c4cbdbc5-94qtw                   1/1     Running   0          51m
+   nvidia-dcgm-exporter-dra-wfg2b                  1/1     Running   1          26m
+   nvidia-dra-driver-controller-78764c99f6-k9hrh   1/1     Running   1          47m
+   nvidia-dra-driver-kubelet-plugin-2glzl          2/2     Running   0          8m3s
+   nvidia-dra-validator-pfnhc                      1/1     Running   1          47m
+   nvidia-gpu-driver-rhel10-67c949f55d-f7hzv       2/2     Running   0          8m13s
+   ```
+
+1. Confirm that the device class objects are available:
+
+   ```console
+   oc get deviceclass
+   ```
+
+   *Example Output*
+
+   ```output
+   NAME                                        AGE
+   compute-domain-daemon.nvidia.com            16m
+   compute-domain-default-channel.nvidia.com   16m
+   gpu.nvidia.com                              16m
+   mig.nvidia.com                              16m
+   vfio.gpu.nvidia.com                         16m
+   ```
+
+1. Confirm that the resource slices advertise the GPU and every possible MIG partition:
+
+   ```console
+   oc get resourceslices -o json | jq -r '[.items[] | select(.spec.devices != null) | .spec.devices[] | select(.name | test("mig")) | .name] | length'
+   ```
+
+   *Example Output*
+
+   ```output
+   25
+   ```
+
+   ```console
+   oc get resourceslices -o json | jq -r '.items[] | select(.spec.devices != null) | .spec.devices[] | select(.name | test("mig")) | .name' | sed 's/gpu-0-mig-//;s/-[0-9]*$//' | sort | uniq -c
+   ```
+
+   *Example Output*
+
+   ```output
+   4 1g10gb-15
+   7 1g5gb-19
+   7 1g5gb-me-20
+   3 2g10gb-14
+   2 3g20gb-9
+   1 4g20gb-5
+   1 7g40gb-0
+   ```
+
+   This output shows the complete MIG partition geometry of the GPU. If the count is zero, the DRA kubelet plugin started before the MIG mode was current, which occurs on Ampere GPUs. Restart the DRA kubelet plugin as described in the NVIDIA Ampere GPU step in [Enable DynamicMIG](#enable-dynamicmig).
+
+## Running DynamicMIG workloads
+
+### Request any MIG device
+
+1. Create a project for the example workloads:
+
+   ```console
+   oc new-project mig-example
+   ```
+
+1. Create a `ResourceClaimTemplate` object that uses the `mig.nvidia.com` device class, then a pod that references it:
+
+   ```console
+   cat <<EOF | oc create -f -
+   apiVersion: resource.k8s.io/v1
+   kind: ResourceClaimTemplate
+   metadata:
+     namespace: mig-example
+     name: any-mig
+   spec:
+     spec:
+       devices:
+         requests:
+         - name: mig
+           exactly:
+             deviceClassName: mig.nvidia.com
+   ---
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     namespace: mig-example
+     name: mig-pod
+   spec:
+     containers:
+     - name: workload
+       image: nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0-ubi8
+       command: ["bash", "-c"]
+       args: ["nvidia-smi -L; sleep 9999"]
+       resources:
+         claims:
+         - name: mig
+     resourceClaims:
+     - name: mig
+       resourceClaimTemplateName: any-mig
+   EOF
+   ```
+
+1. Verify that the pod was allocated a MIG device:
+
+   ```console
+   oc exec -n mig-example mig-pod -- nvidia-smi -L
+   ```
+
+   *Example Output*
+
+   ```output
+   GPU 0: NVIDIA A100-PCIE-40GB (UUID: GPU-1785aa6b-6edf-f58e-2e29-f6ccd30f306f)
+     MIG 1g.10gb     Device  0: (UUID: MIG-8484ddc5-b7f1-5d58-aa10-189e32fb3906)
+   ```
+
+1. Confirm that the partition was created on demand. The node had no MIG devices configured before the claim. The `nvidia-smi` output in the driver container now shows the instance that the DRA driver created:
+
+   ```console
+   oc exec -n nvidia-gpu-operator <driver-pod> -c nvidia-driver-ctr -- nvidia-smi | sed -n '/MIG devices/,$p' | sed -n '5,7p'
+   ```
+
+   *Example Output*
+
+   ```output
+   |==================+==================================+===========+=======================|
+   |  0    5   0   0  |              30MiB /  9984MiB    | 14      0 |  1   0    1    0    0 |
+   ```
+
+### Select a MIG profile with a CEL selector
+
+1. Create a new `ResourceClaimTemplate` named `mig-profile` in the `mig-example` project. Use the template from [Request any MIG device](#request-any-mig-device), replacing its `spec` with the following configuration:
+
+   ```yaml
+   spec:
+     spec:
+       devices:
+         requests:
+         - name: mig
+           exactly:
+             deviceClassName: mig.nvidia.com
+             selectors:
+             - cel:
+                 expression: "device.attributes['gpu.nvidia.com'].profile == '1g.5gb'"
+   ```
+
+1. Apply the template. Create a pod named `mig-profile-pod` using the earlier pod example, with `resourceClaimTemplateName: mig-profile`. After the pod starts, verify the allocated profile:
+
+   ```console
+   oc exec -n mig-example mig-profile-pod -- nvidia-smi -L
+   ```
+
+   *Example Output*
+
+   ```output
+   GPU 0: NVIDIA A100-PCIE-40GB (UUID: GPU-1785aa6b-6edf-f58e-2e29-f6ccd30f306f)
+     MIG 1g.5gb      Device  0: (UUID: MIG-ae309e2b-bdc4-5238-bca2-a04ac9897153)
+   ```
+
+### Request multiple MIG devices from the same GPU
+
+1. Create a new `ResourceClaimTemplate` named `multi-mig` in the `mig-example` project. Use the template from [Request any MIG device](#request-any-mig-device), replacing its `spec` with the following configuration. The `matchAttribute` constraint requires both devices to come from the same physical GPU:
+
+   ```yaml
+   spec:
+     spec:
+       devices:
+         requests:
+         - name: mig-small
+           exactly:
+             deviceClassName: mig.nvidia.com
+             selectors:
+             - cel:
+                 expression: "device.attributes['gpu.nvidia.com'].profile == '1g.5gb'"
+         - name: mig-medium
+           exactly:
+             deviceClassName: mig.nvidia.com
+             selectors:
+             - cel:
+                 expression: "device.attributes['gpu.nvidia.com'].profile == '2g.10gb'"
+         constraints:
+         - requests: []
+           matchAttribute: "gpu.nvidia.com/parentUUID"
+   ```
+
+1. Apply the template. Create a pod named `multi-mig-pod` using the earlier pod example, with `resourceClaimTemplateName: multi-mig`. After the pod starts, verify that it received both MIG devices:
+
+   ```console
+   oc exec -n mig-example multi-mig-pod -- nvidia-smi -L
+   ```
+
+   *Example Output*
+
+   ```output
+   GPU 0: NVIDIA A100-PCIE-40GB (UUID: GPU-1785aa6b-6edf-f58e-2e29-f6ccd30f306f)
+     MIG 2g.10gb     Device  0: (UUID: MIG-3b2131a7-3cf5-5637-8866-6ed1be68093f)
+     MIG 1g.5gb      Device  1: (UUID: MIG-5ca452bd-ce72-56c3-b948-5b443fc2a93c)
+   ```
+
+### Verify isolation with concurrent workloads
+
+1. Run two pods with different profiles and a CUDA sample workload in each. Each pod sees only its own memory and SM budget:
+
+   ```console
+   $ oc exec -n mig-example iso-a -- nvidia-smi | grep -E 'MiB /'
+   30MiB /  4864MiB    | 14      0
+
+   $ oc exec -n mig-example iso-b -- nvidia-smi | grep -E 'MiB /'
+   59MiB /  9984MiB    | 28      0
+
+   $ oc exec -n mig-example iso-a -- /cuda-samples/vectorAdd | tail -1
+   Test PASSED
+
+   $ oc exec -n mig-example iso-b -- /cuda-samples/vectorAdd | tail -1
+   Test PASSED
+   ```
+
+## Teardown
+
+Delete the `mig-example` project to remove the example workload pods and their resource claims. The DRA driver automatically destroys the partitions it created:
+
+```console
+oc delete project mig-example
+oc exec -n nvidia-gpu-operator <driver-pod> -c nvidia-driver-ctr -- nvidia-smi | sed -n '/MIG devices/,$p' | sed -n '5,7p'
+```
+
+*Example Output*
+
+```output
+|==================+==================================+===========+=======================|
+|  No MIG devices found                                                                   |
+```
+
+<Warning>
+Do not run `nvidia-smi mig` or `mig-parted` on the node while the DRA kubelet plugin is running. Manual partition changes conflict with the driver's partition state and cause pod preparation or cleanup to fail.
+
+</Warning>
+
+## Troubleshooting
+
+- **No MIG partitions in the resource slices**: the DRA kubelet plugin discovered the GPU before the MIG mode was current. Check `oc logs <plugin-pod> -c gpus | grep -i "MIG mode"`, then delete the plugin pod after the mode is current.
+
+- **Driver pod crash-loops with the `unzboot` copy error**: the driver image is not compatible with the node OS. Refer to [Driver Pods Fail on RHCOS 10 Nodes](./known-issues.mdx#openshift-openshift-known-issues-ocp5-default-driver) for the affected versions and the workaround.
+
+- **All operator pods Pending after a driver change or node reboot**: the driver upgrade policy drains and cordons the node. Check `oc get nodes` for `SchedulingDisabled` and run `oc adm uncordon <node>`.
+
+- **DRA validator and DCGM exporter pods stay Pending**: on NVIDIA Ampere GPUs with DynamicMIG enabled and MIG mode current, these pods request full GPUs and cannot be scheduled. The DynamicMIG workload path is not affected.
+
+- **GPUCluster not ready with no operand pods**: the `GPUCluster` controller assigns the `nvidia.com/gpu.deploy.*` placement labels. With only an `NVIDIADriver` resource, nothing deploys. Create the `GPUCluster` resource, or label the node manually with `nvidia.com/gpu.present=true`.

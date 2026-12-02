@@ -1,0 +1,25 @@
+# Copyright 2026 NVIDIA CORPORATION
+# SPDX-License-Identifier: Apache-2.0
+
+instances:
+- url: nvidia-gpu-operator.docs.buildwithfern.com/gpu-operator
+  custom-domain: docs.nvidia.com/gpu-operator
+  multi-source: true
+title: NVIDIA GPU Operator
+global-theme: nvidia
+layout:
+  switcher-placement: sidebar
+versions:
+- display-name: '26.7'
+  slug: '26.7'
+  path: ./versions/v26.7.yml
+- display-name: '26.3'
+  slug: '26.3'
+  path: ./versions/v26.3.yml
+- display-name: '25.10'
+  slug: '25.10'
+  path: ./versions/v25.10.yml
+- display-name: Dev
+  slug: dev
+  path: ./versions/dev.yml
+  availability: beta

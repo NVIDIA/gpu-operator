@@ -1,0 +1,885 @@
+---
+title: "Accelerating workloads with NVIDIA GPUs on Red Hat Device Edge"
+description: "Introduction"
+slug: edge/nvidia-gpu-with-device-edge
+---
+
+{/* Date: February 09, 2013 */}
+
+{/* Author: stesmith */}
+
+{/* headings are # * - = */}
+
+<Anchor id="edge-mirror-gpu-ocp-disconnected"></Anchor>
+
+- [Introduction](#introduction)
+
+- [Architecture Overview](#architecture-overview)
+
+- [Bill of Materials](#bill-of-materials)
+
+- [Prerequisites](#prerequisites)
+
+- [Installation procedures](#installation-procedures)
+
+- [Installing via RPM packages](#installing-via-rpm-packages)
+
+- [Verifying GPU workloads](#verifying-gpu-workloads)
+
+- [Supportability and Compatibility](#supportability-and-compatibility)
+
+## Introduction
+
+[Red Hat Device Edge](https://docs.redhat.com/en/documentation/red_hat_device_edge/4/html/overview/device-edge-overview)<Anchor id="red-hat-device-edge"></Anchor> delivers an enterprise-ready distribution of the Red Hat-led open source community project MicroShift with Red Hat Enterprise Linux (RHEL) and Red Hat Ansible Automation Platform.
+
+MicroShift is a Kubernetes implementation derived from OpenShift, focusing on a minimal footprint for single-node deployments in resource-constrained locations. MicroShift became generally available (GA) with [release 4.14](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.14/html/release_notes/microshift-4-14-release-notes#microshift-4-14-about-this-release)<Anchor id="release-4-14"></Anchor>, and at the time of this writing, the current release is [4.21](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.21/html/red_hat_build_of_microshift_release_notes/index)<Anchor id="id1"></Anchor>. This platform enables you to deploy bare metal, virtual, containerized, or Kubernetes workloads to edge environments, with support for streamlined over-the-air updates for managed RHEL devices in hard-to-service locations.
+
+This guide provides procedures to enable workloads to use NVIDIA GPUs on an x86 system running Red Hat Device Edge. The procedures documented here are validated for production use and are supported through [NVIDIA Enterprise Support agreement](https://www.nvidia.com/en-us/data-center/products/ai-enterprise-suite/support/)<Anchor id="nvidia-enterprise-support-agreement"></Anchor> and [Red Hat Production Support Terms of Service](https://access.redhat.com/support/offerings/production/)<Anchor id="red-hat-production-support-terms-of-service"></Anchor>.
+
+<Note>
+This documentation supports NVIDIA GPU enablement on Red Hat Device Edge deployments using [RPM-based installations](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.20/html/installing_with_an_rpm_package/index)<Anchor id="rpm-based-installations"></Anchor>: Standard RHEL installations using RPM packages.
+
+</Note>
+
+**Document overview**
+
+This guide is organized into the following sections:
+
+- [Prerequisites](#edge-prerequisites) - Prerequisites, including repository access and version locking
+
+- [Installation procedures](#edge-installation-procedures) - Installation procedures for RPM-based installations:
+
+  -   [Installing via RPM packages](#edge-rpm-based-installation) - Sequential installation on running systems
+
+- [Supportability and Compatibility](#edge-supportability-compatibility) - Support policies, compatibility matrices, and additional resources
+
+Use the table of contents above to navigate directly to specific sections.
+
+## Architecture Overview
+
+The NVIDIA GPU integration with Red Hat Device Edge consists of multiple layers working together to expose GPU resources to containerized workloads running in MicroShift.
+
+<Frame caption="Architecture Stack: Hardware → OS → Drivers → Container Runtime → Kubernetes → Device Plugin → Applications">
+  <img src="../_images/nvidia-device-edge-architecture.png" alt="NVIDIA GPU with Red Hat Device Edge Architecture Stack" />
+</Frame>
+
+The component stack flows from hardware to application:
+
+- **Hardware Layer**: NVIDIA GPU (x86 PCIe device)
+
+- **Operating System Layer**: Red Hat Enterprise Linux 9.x
+
+- **Driver Layer**: NVIDIA GPU Driver (R580 Production Branch) - kernel modules, libraries, and management tools
+
+- **Container Runtime Layer**: CRI-O + NVIDIA Container Toolkit - configures containers for GPU access
+
+- **Kubernetes Layer**: MicroShift - orchestrates container workloads
+
+- **Device Plugin Layer**: NVIDIA Device Plugin - exposes GPU resources to Kubernetes
+
+- **Application Layer**: GPU-accelerated Kubernetes pods requesting `nvidia.com/gpu` resources
+
+<Note>
+**Why Device Plugin instead of GPU Operator?** The NVIDIA Device Plugin is preferred for Device Edge/MicroShift because it provides minimal resource overhead. The GPU Operator, used in OpenShift, is optimized for multi-node clusters with dynamic operator-based management, which adds unnecessary complexity for edge deployments.
+
+</Note>
+
+<Anchor id="edge-bill-of-materials"></Anchor>
+
+## Bill of Materials
+
+This section provides the validated software version combinations for this guide.
+
+**Supported RHEL and MicroShift combinations**
+
+<Note>
+**Check Latest Supportability Status**: Before deployment, customers and partners should verify the latest supportability status and version compatibility by consulting:
+
+- [Red Hat Device Edge Support Policy](https://access.redhat.com/product-life-cycles?product=Red%20Hat%20Device%20Edge,Red%20Hat%20build%20of%20Microshift)
+
+- [Red Hat Product Life Cycles](https://access.redhat.com/support/policy/updates/rhde)
+
+The version combinations listed in this section reflect the validated configurations at the time of publication and may not represent all currently supported combinations.
+
+</Note>
+
+## Supported RHEL and MicroShift Versions
+
+| RHEL Version | MicroShift Versions |
+| --- | --- |
+| RHEL 9.6 | 4.21, 4.20, 4.19 |
+| RHEL 9.4 | 4.18, 4.17, 4.16 |
+| RHEL 9.2 | 4.15 (EOL), 4.14 (EUS 2 only) |
+
+**NVIDIA component versions**
+
+<Note>
+**Check Latest NVIDIA Component Supportability Status**: Before deployment, customers and partners should verify the latest supportability status and version compatibility by consulting:
+
+- [NVIDIA GPU Driver Supported Drivers and CUDA Toolkit Versions](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html)
+
+- [NVIDIA Container Toolkit Installation Guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#with-dnf-rhel-centos-fedora-amazon-linux)
+
+- [NVIDIA Device Plugin Prerequisites](https://github.com/NVIDIA/k8s-device-plugin/tree/release-0.18#prerequisites)
+
+The version combinations listed in this section reflect the validated combinations at the time of publication and may not represent all currently supported combinations. For detailed version compatibility information, see the [Version compatibility](#edge-supportability-compatibility) section.
+
+</Note>
+
+## NVIDIA Component Versions
+
+| Component | Recommended Version | Notes |
+| --- | --- | --- |
+| [NVIDIA GPU Driver](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html) | R580 (Production Branch) | Current stable Production Branch. R575, R565, R560, R550, R525 are EOL |
+| [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#with-dnf-rhel-centos-fedora-amazon-linux) | v1.17.9+ | Required: >= 1.7.0 (>= 1.11.0 for Tegra systems). Version 1.17.9+ is validated for production use with Device Plugin 0.18.0+ |
+| [NVIDIA Device Plugin](https://github.com/NVIDIA/k8s-device-plugin/tree/release-0.18#prerequisites) | 0.18.0+ (Helm, recommended) or Latest (static manifests) | Helm charts are NVIDIA’s recommended method for production deployments. Static manifests are available as an alternative |
+
+## Prerequisites
+
+<Anchor id="edge-prerequisites"></Anchor>
+
+**In this section**: This section covers prerequisites for RPM-based installations, including version compatibility requirements, repository access, GPU verification, and RHEL release setting.
+
+**Version compatibility requirements**
+
+<Info>
+Red Hat Device Edge requires specific RHEL and MicroShift version combinations that align with [RHEL Extended Update Support (EUS)](https://access.redhat.com/articles/rhel-eus)<Anchor id="rhel-extended-update-support-eus"></Anchor> releases. Not all RHEL 9.x versions are compatible with all MicroShift versions. Always verify the latest support policy and compatibility matrix before deployment to ensure your RHEL and MicroShift versions are supported together and within their lifecycle phases. For the current compatible and supported versions of MicroShift, including related lifecycle dates, refer to:
+
+- [Red Hat Device Edge Support Policy](https://access.redhat.com/product-life-cycles?product=Red%20Hat%20Device%20Edge,Red%20Hat%20build%20of%20Microshift)
+
+- [Red Hat Product Life Cycles](https://access.redhat.com/support/policy/updates/rhde)
+
+- [MicroShift system requirements and compatibility table](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.20/html/getting_ready_to_install_microshift/microshift-install-get-ready#microshift-install-system-requirements_microshift-install-get-ready)<Anchor id="microshift-system-requirements-and-compatibility-table"></Anchor>
+
+</Info>
+
+**Common prerequisites**
+
+RPM-based installations require the following prerequisites:
+
+- **MicroShift Installation**: Install MicroShift on your Red Hat Enterprise Linux 9.x machine:
+
+  -   [Installing MicroShift with an RPM package](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.20/html/installing_with_an_rpm_package/index)<Anchor id="installing-microshift-with-an-rpm-package"></Anchor>
+
+- **Repository Access**: Access to the following Red Hat repositories on the target system:
+
+  -   `rhel-9-for-x86_64-baseos-rpms`
+
+  -   `rhel-9-for-x86_64-appstream-rpms`
+
+  -   MicroShift repositories (as documented in the MicroShift installation guide)
+
+- **GPU Verification**: Verify an NVIDIA GPU is installed on the target device:
+
+  ```console
+  lspci -nnv | grep -i nvidia
+  ```
+
+  **Example Output**
+
+  ```output
+  17:00.0 3D controller [0302]: NVIDIA Corporation GA100GL [A30 PCIe] [10de:20b7] (rev a1)
+          Subsystem: NVIDIA Corporation Device [10de:1532]
+  ```
+
+- **Setting the RHEL Release Version**: Setting the Red Hat Enterprise Linux (RHEL) release version is critical to prevent unintended upgrades into an unsupported configuration. Compatibility is essential, as RPM dependency errors result if a MicroShift update is incompatible with the version of RHEL. Set the target system to a specific RHEL minor release before installing packages to prevent unintended upgrades:
+
+  ```console
+  sudo subscription-manager release --set=9.6
+  ```
+
+  <Note>
+  It is recommended to set the release before installing packages to avoid dependency issues. For MicroShift 4.20 or 4.19, use `--set=9.6`. For MicroShift 4.18, 4.17, or 4.16, use `--set=9.4`. For MicroShift 4.14 (EUS 2 only), use `--set=9.2`.
+
+  </Note>
+
+<Anchor id="edge-installation-procedures"></Anchor>
+
+## Installation procedures
+
+**In this section**: This section provides complete installation steps for the NVIDIA GPU driver, Container Toolkit, and Device Plugin on RPM-based RHEL installations. Components are installed sequentially on a running system.
+
+This guide provides installation procedures for enabling NVIDIA GPU support on Red Hat Device Edge using RPM-based installations.
+
+<Anchor id="edge-rpm-based-installation"></Anchor>
+
+## Installing via RPM packages
+
+**In this section**: This section provides sequential installation steps for the NVIDIA GPU driver (Step 1), Container Toolkit (Step 2), and Device Plugin (Step 3) on a running RPM-based RHEL system. Each step includes verification procedures.
+
+**About NVIDIA drivers**
+
+NVIDIA provides precompiled drivers in RPM repositories that implement the modularity mechanism. This approach is recommended for production deployments as it avoids the need for compiler toolchains and [Extra Packages for Enterprise Linux (EPEL)](https://access.redhat.com/solutions/3358)<Anchor id="extra-packages-for-enterprise-linux-epel"></Anchor> dependencies.
+
+<Note>
+**EPEL and DKMS are not supported for production use**. While EPEL can provide compiler toolchains and DKMS (Dynamic Kernel Module Support) needed to build NVIDIA drivers from source, both are community-supported and not part of Red Hat Enterprise Linux. DKMS automatically rebuilds kernel modules when new kernels are installed, but, as documented by this [KB 1132653](https://access.redhat.com/solutions/1132653)<Anchor id="kb-1132653"></Anchor>, DKMS is not supplied or supported by Red Hat. The precompiled driver approach documented here avoids these risks by using packages from NVIDIA’s official RPM repositories. For more information about EPEL support policies, see [How to use Extra Packages for Enterprise Linux (EPEL)](https://access.redhat.com/solutions/3358)<Anchor id="how-to-use-extra-packages-for-enterprise-linux-epel"></Anchor>.
+
+</Note>
+
+For more information about modularity streams and driver deployment, see [Streamlining NVIDIA Driver Deployment on RHEL 8 with Modularity Streams](https://developer.nvidia.com/blog/streamlining-nvidia-driver-deployment-on-rhel-8-with-modularity-streams/)<Anchor id="streamlining-nvidia-driver-deployment-on-rhel-8-with-modularity-streams"></Anchor>.
+
+<Info>
+Use a supported Production Branch driver version. For current Production Branch information and EOL driver branches, see the [Bill of Materials](#edge-bill-of-materials) section. For the latest supported driver versions, refer to [NVIDIA Datacenter Drivers documentation](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html)<Anchor id="nvidia-datacenter-drivers-documentation"></Anchor>.
+
+</Info>
+
+**Step 1: Installing the NVIDIA GPU driver**
+
+This procedure applies to standard RHEL installations using RPM packages on a new system with an NVIDIA GPU.
+
+1. Add the NVIDIA CUDA repository:
+
+   ```console
+   sudo dnf config-manager --add-repo=https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/cuda-rhel9.repo
+   ```
+
+1. View available driver modules:
+
+   ```console
+   dnf module list nvidia-driver
+   ```
+
+1. Install the driver. For production deployments, use the standard NVIDIA-signed driver:
+
+   ```console
+   sudo dnf module install nvidia-driver:580
+   ```
+
+   Or for the latest version:
+
+   ```console
+   sudo dnf module install nvidia-driver:latest
+   ```
+
+   <Note>
+   You can list available driver versions using:
+
+   ```console
+   dnf module list nvidia-driver
+   ```
+
+   <Note>
+   **Open GPU drivers (tech preview)**: Starting with RHEL 9.5, Red Hat signed open GPU drivers are available for testing on systems with Secure Boot enabled. These require the NVIDIA CUDA preview repository and `codeready-builder-for-rhel-9-x86_64-rpms`. Open GPU drivers should only be used for testing, not production. See [NVIDIA Open GPU Datacenter Drivers for RHEL9 signed by Red Hat](https://developer.nvidia.com/blog/nvidia-open-gpu-datacenter-drivers-for-rhel9-signed-by-red-hat)<Anchor id="nvidia-open-gpu-datacenter-drivers-for-rhel9-signed-by-red-hat"></Anchor> for details.
+
+   </Note>
+
+   </Note>
+
+1. (Optional) If you require fabric manager and NSCQ support, install the additional packages:
+
+   ```console
+   sudo dnf install nvidia-fabric-manager libnvidia-nscq-580
+   ```
+
+   <Note>
+   Replace `580` with your installed driver version if different.
+
+   </Note>
+
+1. After installing the driver, disable the `nouveau` driver because it conflicts with the NVIDIA driver:
+
+   ```console
+   echo 'blacklist nouveau' | sudo tee /etc/modprobe.d/nouveau-blacklist.conf
+   ```
+
+1. Update initramfs:
+
+   ```console
+   sudo dracut --force
+   ```
+
+1. Enable the `nvidia-persistenced` service to reduce driver initialization time:
+
+   ```console
+   sudo systemctl enable nvidia-persistenced.service
+   ```
+
+   If you installed fabric manager, also enable it:
+
+   ```console
+   sudo systemctl enable nvidia-fabricmanager.service
+   ```
+
+1. Reboot the machine:
+
+   ```console
+   sudo systemctl reboot
+   ```
+
+1. After the machine boots, verify that the NVIDIA drivers are installed properly:
+
+   ```console
+   nvidia-smi
+   ```
+
+   **Example Output**
+
+   ```output
+   Thu Jun 22 14:29:53 2023
+   +-----------------------------------------------------------------------------+
+   | NVIDIA-SMI 580.xx.xx   Driver Version: 580.xx.xx   CUDA Version: 12.x     |
+   |-------------------------------+----------------------+----------------------+
+   | GPU  Name        Persistence-M| Bus-Id        Disp.A | Volatile Uncorr. ECC |
+   | Fan  Temp  Perf  Pwr:Usage/Cap|         Memory-Usage | GPU-Util  Compute M. |
+   |                               |                      |               MIG M. |
+   |===============================+======================+======================|
+   |   0  NVIDIA A30          Off  | 00000000:17:00.0 Off |                    0 |
+   | N/A   29C    P0    35W / 165W |      0MiB / 24576MiB |     25%      Default |
+   |                               |                      |             Disabled |
+   +-------------------------------+----------------------+----------------------+
+
+   +-----------------------------------------------------------------------------+
+   | Processes:                                                                  |
+   |  GPU   GI   CI        PID   Type   Process name                  GPU Memory |
+   |        ID   ID                                                   Usage      |
+   |=============================================================================|
+   |  No running processes found                                                 |
+   +-----------------------------------------------------------------------------+
+   ```
+
+**Step 2: Installing the NVIDIA Container Toolkit**
+
+The [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/overview.html)<Anchor id="nvidia-container-toolkit"></Anchor> enables users to build and run GPU accelerated containers. The toolkit includes a container runtime library and utilities to automatically configure containers to leverage NVIDIA GPUs. You must install it to enable the container runtime to transparently configure the NVIDIA GPUs for the pods deployed in MicroShift.
+
+The NVIDIA container toolkit supports the distributions listed in the [NVIDIA Container Toolkit repository](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html#installation-guide/)<Anchor id="nvidia-container-toolkit-repository"></Anchor>.
+
+<Info>
+The NVIDIA Device Plugin requires NVIDIA Container Toolkit >= 1.7.0 (>= 1.11.0 for Tegra-based systems). The recommended version 1.17.9+ exceeds this minimum requirement. For complete compatibility requirements, see the [Version compatibility](#edge-supportability-compatibility) section.
+
+</Info>
+
+1. Add the NVIDIA Container Toolkit repository:
+
+   ```console
+   curl -s -L https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo | \
+       sudo tee /etc/yum.repos.d/nvidia-container-toolkit.repo
+   ```
+
+   <Note>
+   This uses the stable repository, which is recommended for production deployments.
+
+   </Note>
+
+1. Install the NVIDIA Container Toolkit:
+
+   ```console
+   sudo dnf install nvidia-container-toolkit -y
+   ```
+
+1. Set the SELinux boolean to allow containers to use devices:
+
+   ```console
+   sudo setsebool -P container_use_devices on
+   ```
+
+   <Note>
+   With Container Toolkit v1.17.9+ and RHEL 9.x, the `container_use_devices` SELinux boolean is sufficient for GPU workloads. Custom SELinux modules are no longer required for standard deployments. If you encounter SELinux permission errors in specific environments, please raise a support case to NVIDIA.
+
+   </Note>
+
+1. Configure CRI-O to use the NVIDIA runtime. This creates a drop-in configuration file that ensures the NVIDIA runtime is used:
+
+   ```console
+   sudo nvidia-ctk runtime configure --runtime=crio --set-as-default \
+       --drop-in-config=/etc/crio/crio.conf.d/99-nvidia.conf
+   ```
+
+   <Info>
+   In MicroShift 4.20+, the MicroShift configuration file is already named `10-microshift.conf`, ensuring it loads before `99-nvidia.conf`. For MicroShift 4.14 and 4.15, the configuration files may not use numerical prefixes. If you encounter issues, rename the MicroShift configuration files to ensure proper load order:
+
+   ```console
+   if [ -f /etc/crio/crio.conf.d/microshift.conf ]; then
+       sudo mv /etc/crio/crio.conf.d/microshift.conf /etc/crio/crio.conf.d/10-microshift.conf
+     fi
+   if [ -f /etc/crio/crio.conf.d/microshift-ovn.conf ]; then
+       sudo mv /etc/crio/crio.conf.d/microshift-ovn.conf /etc/crio/crio.conf.d/11-microshift-ovn.conf
+     fi
+   ```
+
+   </Info>
+
+1. Update the runtime order in the NVIDIA Container Runtime configuration to prioritize `crun`:
+
+   ```console
+   sudo sed -i 's/^runtimes =.*$/runtimes = ["crun", "docker-runc", "runc"]/g' \
+       /etc/nvidia-container-runtime/config.toml
+   ```
+
+   <Note>
+   This ensures `crun` is used as the primary runtime, which is the default for MicroShift and provides better performance.
+
+   </Note>
+
+1. Restart the CRI-O service to apply the configuration:
+
+   ```console
+   sudo systemctl restart crio
+   ```
+
+1. Verify the Container Toolkit installation:
+
+   ```console
+   nvidia-ctk --version
+   ```
+
+   ```console
+   systemctl status crio
+   ```
+
+**Step 3: Installing the NVIDIA Device Plugin**
+
+To enable MicroShift to allocate GPU resources to pods, deploy the [NVIDIA Device Plugin](https://github.com/NVIDIA/k8s-device-plugin)<Anchor id="nvidia-device-plugin"></Anchor>. The plugin runs as a daemon set that provides the following features:
+
+- Exposes the number of GPUs on each node of your cluster.
+
+- Keeps track of the health of your GPUs.
+
+- Runs GPU-enabled containers in your Kubernetes cluster.
+
+You can install the NVIDIA Device Plugin using either Helm charts (recommended for production) or static YAML manifests. Both methods are supported, with Helm charts being NVIDIA’s preferred method for production deployments due to better configuration flexibility, especially for features like time-slicing.
+
+**Method 1: Installing with Helm Charts (Recommended for Production)**
+
+The Helm chart installation method is NVIDIA’s recommended approach for production deployments. It provides better configuration flexibility, easier updates, and support for advanced features like time-slicing. This method requires additional configuration for Pod Security Standards on MicroShift.
+
+<Note>
+The Helm chart installation on MicroShift requires manual Security Context Constraint (SCC) configuration. A [pull request](https://github.com/NVIDIA/k8s-device-plugin/pull/745)<Anchor id="pull-request"></Anchor> is currently under discussion to improve the Helm chart integration with MicroShift 4.15+ by adding better Pod Security Standards support. Monitor this PR for future improvements.
+
+</Note>
+
+1. Install Helm on your system:
+
+   ```console
+   curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+   ```
+
+   Or download a specific version manually:
+
+   ```console
+   HELM_VERSION="v3.15.0"
+   curl -LO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+   tar -zxvf "helm-${HELM_VERSION}-linux-amd64.tar.gz"
+   sudo mv linux-amd64/helm /usr/local/bin/helm
+   rm -rf linux-amd64 "helm-${HELM_VERSION}-linux-amd64.tar.gz"
+   ```
+
+   Verify the installation:
+
+   ```console
+   helm version
+   ```
+
+1. Add the NVIDIA Device Plugin Helm repository:
+
+   ```console
+   helm repo add nvdp https://nvidia.github.io/k8s-device-plugin
+   helm repo update
+   ```
+
+1. Create a namespace for the device plugin:
+
+   ```console
+   oc create namespace nvidia-device-plugin
+   ```
+
+1. Configure Pod Security Standards for the namespace. The device plugin requires privileged access:
+
+   ```console
+   oc label namespace nvidia-device-plugin \
+       pod-security.kubernetes.io/enforce=privileged \
+       pod-security.kubernetes.io/enforce-version=latest \
+       pod-security.kubernetes.io/warn=privileged \
+       pod-security.kubernetes.io/warn-version=latest \
+       pod-security.kubernetes.io/audit=privileged \
+       pod-security.kubernetes.io/audit-version=latest --overwrite
+   ```
+
+1. Create a ConfigMap for the device plugin configuration. For basic GPU allocation, create a minimal configuration:
+
+   ```console
+   cat << EOF > nvdp-configmap.yaml
+   version: v1
+   flags:
+     migStrategy: "none"
+     failOnInitError: true
+     nvidiaDriverRoot: "/"
+     plugin:
+       passDeviceSpecs: false
+       deviceListStrategy: envvar
+       deviceIDStrategy: uuid
+   EOF
+   ```
+
+   For time-slicing configuration (allowing multiple pods to share a GPU), use:
+
+   ```console
+   cat << EOF > nvdp-configmap.yaml
+   version: v1
+   flags:
+     migStrategy: "none"
+     failOnInitError: true
+     nvidiaDriverRoot: "/"
+     plugin:
+       passDeviceSpecs: false
+       deviceListStrategy: envvar
+       deviceIDStrategy: uuid
+   sharing:
+     timeSlicing:
+       resources:
+       - name: nvidia.com/gpu
+         replicas: 4
+   EOF
+   ```
+
+1. Create a values file for Helm with security context configurations:
+
+   ```console
+   cat << EOF > nvdp-values.yaml
+   podSecurityContext:
+     runAsNonRoot: false
+     seccompProfile:
+       type: RuntimeDefault
+
+   securityContext:
+     allowPrivilegeEscalation: true
+     runAsNonRoot: false
+     privileged: true
+     seccompProfile:
+       type: RuntimeDefault
+
+   gfd:
+     enabled: true
+     securityContext:
+       privileged: true
+       runAsNonRoot: false
+       runAsUser: 0
+
+   nfd:
+     enableNodeFeatureApi: true
+     worker:
+       securityContext:
+         privileged: true
+         runAsNonRoot: false
+         runAsUser: 0
+         allowPrivilegeEscalation: true
+         readOnlyRootFilesystem: true
+         capabilities:
+           drop: ["ALL"]
+   EOF
+   ```
+
+1. Grant Security Context Constraint (SCC) permissions to the service accounts:
+
+   ```console
+   oc adm policy add-scc-to-user privileged -z nvdp-node-feature-discovery-worker -n nvidia-device-plugin
+   oc adm policy add-scc-to-user privileged -z nvdp-nvidia-device-plugin-service-account -n nvidia-device-plugin
+   ```
+
+1. Install the device plugin using Helm:
+
+   ```console
+   helm upgrade -i nvdp nvdp/nvidia-device-plugin -n nvidia-device-plugin --version 0.18.0 \
+       --set-file=config.map.config=nvdp-configmap.yaml \
+       -f nvdp-values.yaml
+   ```
+
+1. Verify the installation:
+
+   ```console
+   oc get pod -n nvidia-device-plugin
+   ```
+
+   **Example Output**
+
+   ```output
+   NAME                                                    READY   STATUS    RESTARTS   AGE
+   nvdp-node-feature-discovery-gc-6476cc6bf4-nmtf8         1/1     Running   0          41s
+   nvdp-node-feature-discovery-master-58788687cc-4rfsk     1/1     Running   0          41s
+   nvdp-node-feature-discovery-worker-8rvk6                1/1     Running   0          41s
+   nvdp-nvidia-device-plugin-gpu-feature-discovery-qsnv7   2/2     Running   0          39s
+   nvdp-nvidia-device-plugin-ll495                         2/2     Running   0          39s
+   ```
+
+1. Verify that the node exposes the `nvidia.com/gpu` resources:
+
+   ```console
+   oc get node -o json | jq -r '.items[0].status.capacity'
+   ```
+
+<Note>
+The Helm chart method is particularly useful when you need to:
+
+- Configure time-slicing for GPU sharing
+
+- Easily update or uninstall the device plugin
+
+- Use dynamic configuration without modifying static YAML files
+
+This is NVIDIA’s recommended method for production deployments.
+
+</Note>
+
+**Method 2: Installing with Static Manifests (Alternative)**
+
+The static manifest method deploys the device plugin using YAML files placed in MicroShift’s manifests directory. This method is available as an alternative to Helm charts for simpler deployments that don’t require advanced configuration features.
+
+1. Create the `manifests` folder:
+
+   ```console
+   sudo mkdir -p /etc/microshift/manifests.d/nvidia-device-plugin
+   ```
+
+1. The device plugin runs in privileged mode, so you need to isolate it from other workloads by running it in its own namespace, `nvidia-device-plugin`. To add the plugin to the manifests deployed by MicroShift at start time, download the configuration file and save it at `/etc/microshift/manifests.d/nvidia-device-plugin/nvidia-device-plugin.yml`:
+
+   ```console
+   curl -s -L https://gitlab.com/nvidia/kubernetes/device-plugin/-/raw/main/deployments/static/nvidia-device-plugin-privileged-with-service-account.yml | \
+       sudo tee /etc/microshift/manifests.d/nvidia-device-plugin/nvidia-device-plugin.yml
+   ```
+
+   <Note>
+   The device plugin repository has moved from GitHub to GitLab. The URL above reflects the current location.
+
+   </Note>
+
+1. The resources are not created automatically even though the files exist. You need to add them to the `kustomize` configuration. Do this by adding a single `kustomization.yaml` file in the `manifests.d/nvidia-device-plugin` folder that references all the resources you want to create:
+
+   ```console
+   cat <<EOF | sudo tee /etc/microshift/manifests.d/nvidia-device-plugin/kustomization.yaml
+   ---
+   apiVersion: kustomize.config.k8s.io/v1beta1
+   kind: Kustomization
+   resources:
+     - nvidia-device-plugin.yml
+   EOF
+   ```
+
+1. Restart the MicroShift service so that it creates the resources:
+
+   ```console
+   sudo systemctl restart microshift
+   ```
+
+1. After MicroShift restarts, verify that the pod is running in the `nvidia-device-plugin` namespace:
+
+   ```console
+   oc get pod -n nvidia-device-plugin
+   ```
+
+   **Example Output**
+
+   ```output
+   NAME                                                    READY   STATUS    RESTARTS   AGE
+   nvidia-device-plugin-daemonset-jx8s8                    1/1     Running   0          1m
+   ```
+
+1. Verify in the log that it has registered itself as a device plugin for the `nvidia.com/gpu` resources:
+
+   ```console
+   oc logs -n nvidia-device-plugin nvidia-device-plugin-daemonset-jx8s8
+   ```
+
+   **Example Output**
+
+   ```output
+   [...]
+   2023/06/22 14:25:38 Retreiving plugins.
+   2023/06/22 14:25:38 Detected NVML platform: found NVML library
+   2023/06/22 14:25:38 Detected non-Tegra platform: /sys/devices/soc0/family file not found
+   2023/06/22 14:25:38 Starting GRPC server for 'nvidia.com/gpu'
+   2023/06/22 14:25:38 Starting to serve 'nvidia.com/gpu' on /var/lib/kubelet/device-plugins/nvidia-gpu.sock
+   2023/06/22 14:25:38 Registered device plugin for 'nvidia.com/gpu' with Kubelet
+   ```
+
+1. You can also verify that the node exposes the `nvidia.com/gpu` resources in its capacity:
+
+   ```console
+   oc get node -o json | jq -r '.items[0].status.capacity'
+   ```
+
+   **Example Output**
+
+   ```output
+   {
+     "cpu": "48",
+     "ephemeral-storage": "142063152Ki",
+     "hugepages-1Gi": "0",
+     "hugepages-2Mi": "0",
+     "memory": "196686216Ki",
+     "nvidia.com/gpu": "1",
+     "pods": "250"
+   }
+   ```
+
+<Note>
+**See also**: For support information, see [Supportability and Compatibility](#edge-supportability-compatibility).
+
+</Note>
+
+<Anchor id="edge-verifying-gpu-workloads"></Anchor>
+
+## Verifying GPU workloads
+
+You can run a test workload to verify that the configuration is correct. A simple workload is the CUDA vectorAdd program that NVIDIA provides in a container image.
+
+1. Create a `test` namespace:
+
+   ```console
+   oc create namespace test
+   ```
+
+1. Create a file, such as `pod-cuda-vector-add.yaml`, with a pod specification. Note the `spec.containers[0].resources.limits` field where the `nvidia.com/gpu` resource specifies a value of `1`.
+
+   ```console
+   cat << EOF > pod-cuda-vector-add.yaml
+   ---
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: test-cuda-vector-add
+     namespace: test
+   spec:
+     restartPolicy: OnFailure
+     containers:
+     - name: cuda-vector-add
+       image: "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubi8"
+       resources:
+         limits:
+           nvidia.com/gpu: 1
+       securityContext:
+         allowPrivilegeEscalation: false
+         capabilities:
+           drop: ["ALL"]
+         runAsNonRoot: true
+         seccompProfile:
+           type: "RuntimeDefault"
+   EOF
+   ```
+
+1. Create the pod:
+
+   ```console
+   oc apply -f pod-cuda-vector-add.yaml
+   ```
+
+1. Verify the pod log has found a CUDA device:
+
+   ```console
+   oc logs -n test test-cuda-vector-add
+   ```
+
+   **Example Output**
+
+   ```output
+   [Vector addition of 50000 elements]
+   Copy input data from the host memory to the CUDA device
+   CUDA kernel launch with 196 blocks of 256 threads
+   Copy output data from the CUDA device to the host memory
+   Test PASSED
+   Done
+   ```
+
+1. Undeploy the pods in the `pod-cuda-vector-add.yaml` file:
+
+   ```console
+   oc delete -f pod-cuda-vector-add.yaml
+   ```
+
+1. Delete the `test` namespace:
+
+   ```console
+   oc delete ns test
+   ```
+
+<Anchor id="edge-supportability-compatibility"></Anchor>
+
+## Supportability and Compatibility
+
+**In this section**: This section covers support policies from NVIDIA and Red Hat, version compatibility requirements, driver lifecycle information, and additional resources for troubleshooting and further information.
+
+**NVIDIA support**
+
+The NVIDIA Device Plugin (see [NGC catalog](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/k8s-device-plugin?version=v0.18.1)<Anchor id="ngc-catalog"></Anchor>), Container Toolkit, and GPU drivers are supported by NVIDIA through their Enterprise Support program. For production deployments, ensure you have an active NVIDIA Enterprise Support agreement.
+
+**Red Hat support**
+
+Red Hat supports the integration of NVIDIA components with Red Hat Device Edge and MicroShift within the scope of [Red Hat’s third-party software support policies](https://access.redhat.com/articles/third-party-software-support)<Anchor id="red-hat-s-third-party-software-support-policies"></Anchor>. For issues related to NVIDIA components (drivers, container toolkit, device plugin), contact NVIDIA Enterprise Support. For Red Hat components (MicroShift, RHEL, CRI-O), contact Red Hat Support. For integration issues, Red Hat and NVIDIA can collaborate through [TSANet](https://www.tsanet.org/)<Anchor id="tsanet"></Anchor> when both support agreements are active.
+
+**Driver lifecycle**
+
+Always use supported Production Branch driver versions. End-of-Life (EOL) driver branches should not be used in production. For current Production Branch information, see the [Bill of Materials](#edge-bill-of-materials) section. Refer to [NVIDIA’s driver support matrix](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html)<Anchor id="nvidia-s-driver-support-matrix"></Anchor> for current supported versions.
+
+**Version compatibility**
+
+The NVIDIA Device Plugin has the following prerequisites, as documented in the [NVIDIA k8s-device-plugin repository](https://github.com/NVIDIA/k8s-device-plugin/tree/release-0.18#prerequisites)<Anchor id="nvidia-k8s-device-plugin-repository"></Anchor>:
+
+- **NVIDIA driver version**: NVIDIA drivers ~= 384.81 or newer. For production deployments, use a supported Production Branch driver (R580 recommended). See [NVIDIA’s driver support matrix](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html)<Anchor id="id2"></Anchor> for current supported versions and EOL information.
+
+- **NVIDIA Container Toolkit version**: NVIDIA Container Toolkit >= 1.7.0 is required (>= 1.11.0 for integrated GPUs on Tegra-based systems). Version 1.17.9+ is recommended for production use. The Container Toolkit must be installed and configured with nvidia-container-runtime as the default low-level runtime.
+
+- **NVIDIA Device Plugin version**: Version 0.18.0+ is recommended for Helm deployments. The Device Plugin is compatible with Kubernetes >= 1.10. See the [Device Plugin NGC catalog](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/k8s-device-plugin?version=v0.18.1)<Anchor id="device-plugin-ngc-catalog"></Anchor> for available versions and release notes.
+
+- **MicroShift version**: Use MicroShift 4.20 or 4.19 with RHEL 9.6 (recommended for new deployments). MicroShift is based on Kubernetes and meets the Device Plugin’s Kubernetes version requirement. See the [MicroShift system requirements](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.20/html/getting_ready_to_install_microshift/microshift-install-get-ready#microshift-install-system-requirements_microshift-install-get-ready)<Anchor id="microshift-system-requirements"></Anchor> for supported RHEL/MicroShift combinations.
+
+- **RHEL version**: Must align with MicroShift version requirements. RHEL 9.6 is recommended for MicroShift 4.20. See the [Bill of Materials](#edge-bill-of-materials) section for supported combinations.
+
+**Compatibility verification checklist:**
+
+Before deployment, verify:
+
+1. Your RHEL minor release matches your MicroShift version (see [Bill of Materials](#edge-bill-of-materials) section)
+
+2. Your NVIDIA driver version is >= 384.81 and a supported Production Branch (not EOL)
+
+3. Your Container Toolkit version is >= 1.7.0 (>= 1.11.0 for Tegra systems) and nvidia-container-runtime is configured as the default low-level runtime
+
+4. Your Device Plugin version is compatible with Kubernetes >= 1.10 (MicroShift meets this requirement)
+
+5. All components are within their support lifecycle
+
+**Additional resources**
+
+**Red Hat documentation**
+
+- [Red Hat Device Edge Overview](https://docs.redhat.com/en/documentation/red_hat_device_edge/4/html/overview/device-edge-overview)<Anchor id="red-hat-device-edge-overview"></Anchor>
+
+- [Red Hat Build of MicroShift Documentation](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/latest)<Anchor id="red-hat-build-of-microshift-documentation"></Anchor>
+
+- [Installing MicroShift with an RPM package](https://docs.redhat.com/en/documentation/red_hat_build_of_microshift/4.20/html/installing_with_an_rpm_package/index)<Anchor id="id3"></Anchor>
+
+**Red Hat support and knowledge base**
+
+- [Red Hat Device Edge Support Policy](https://access.redhat.com/product-life-cycles?product=Red%20Hat%20Device%20Edge,Red%20Hat%20build%20of%20Microshift)
+
+- [Red Hat Product Life Cycles](https://access.redhat.com/support/policy/updates/rhde)
+
+- [Red Hat Production Support Terms of Service](https://access.redhat.com/support/offerings/production/)<Anchor id="id4"></Anchor>
+
+- [Red Hat third-party software support policies](https://access.redhat.com/articles/third-party-software-support)<Anchor id="red-hat-third-party-software-support-policies"></Anchor>
+
+- [How to tie/untie a system to a specific update of Red Hat Enterprise Linux](https://access.redhat.com/solutions/238533)<Anchor id="how-to-tie-untie-a-system-to-a-specific-update-of-red-hat-enterprise-linux"></Anchor>
+
+- [RHEL Extended Update Support (EUS)](https://access.redhat.com/articles/rhel-eus)<Anchor id="id5"></Anchor>
+
+- [How to use Extra Packages for Enterprise Linux (EPEL)](https://access.redhat.com/solutions/3358)<Anchor id="id6"></Anchor>
+
+- [Is DKMS provided in Red Hat Enterprise Linux?](https://access.redhat.com/solutions/1132653)<Anchor id="is-dkms-provided-in-red-hat-enterprise-linux"></Anchor>
+
+**NVIDIA documentation and resources**
+
+- [NVIDIA Device Plugin GitHub Repository](https://github.com/NVIDIA/k8s-device-plugin)<Anchor id="nvidia-device-plugin-github-repository"></Anchor>
+
+- [NVIDIA Container Toolkit Documentation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/overview.html)<Anchor id="nvidia-container-toolkit-documentation"></Anchor>
+
+- [NVIDIA Container Toolkit Installation Guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html#installation-guide/)<Anchor id="nvidia-container-toolkit-installation-guide"></Anchor>
+
+- [NVIDIA Datacenter Drivers documentation](https://docs.nvidia.com/datacenter/tesla/drivers/supported-drivers-and-cuda-toolkit-versions.html)<Anchor id="id7"></Anchor>
+
+- [NVIDIA Enterprise Support](https://www.nvidia.com/en-us/data-center/products/ai-enterprise-suite/support/)<Anchor id="nvidia-enterprise-support"></Anchor>
+
+- [NVIDIA Open GPU Datacenter Drivers for RHEL9 signed by Red Hat](https://developer.nvidia.com/blog/nvidia-open-gpu-datacenter-drivers-for-rhel9-signed-by-red-hat)<Anchor id="id8"></Anchor>
+
+- [Streamlining NVIDIA Driver Deployment on RHEL 8 with Modularity Streams](https://developer.nvidia.com/blog/streamlining-nvidia-driver-deployment-on-rhel-8-with-modularity-streams/)<Anchor id="id9"></Anchor>
+
+**Support collaboration**
+
+- [TSANet](https://www.tsanet.org/)<Anchor id="id10"></Anchor>
