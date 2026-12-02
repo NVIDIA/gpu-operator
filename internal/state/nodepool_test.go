@@ -18,6 +18,7 @@ package state
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -355,4 +356,114 @@ func nodePoolsByName(nodePools []nodePool) map[string]nodePool {
 		poolsByName[pool.name] = pool
 	}
 	return poolsByName
+}
+
+// TestDriverNodeLabelKeysCoverNodePools fails when getNodePools reads a Node
+// label that is not in DriverNodeLabelKeys. The NVIDIADriver controller ignores
+// changes to labels that are not in that list. Every node pool selector key must
+// be in the list, and changing or removing any other label on the test node must
+// not change the node pools. The test finds a new label read only when the test
+// node has that label, so otherNodeLabels has labels that GPU nodes usually have.
+func TestDriverNodeLabelKeysCoverNodePools(t *testing.T) {
+	gpuNodeLabels := map[string]string{
+		"pool":                        "gold",
+		consts.GPUPresentLabel:        "true",
+		consts.NVIDIADriverOwnerLabel: "driver-a",
+		nfdKernelLabelKey:             "5.14.0-427.el9.x86_64",
+		nfdOSTreeVersionLabelKey:      "418.94.202501221327-0",
+	}
+	otherNodeLabels := map[string]string{
+		"kubernetes.io/arch":                                            "amd64",
+		"kubernetes.io/hostname":                                        "gpu-node",
+		"kubernetes.io/os":                                              "linux",
+		"node.kubernetes.io/instance-type":                              "p5.48xlarge",
+		"feature.node.kubernetes.io/pci-10de.present":                   "true",
+		"feature.node.kubernetes.io/kernel-version.major":               "5",
+		"feature.node.kubernetes.io/kernel-version.minor":               "14",
+		"feature.node.kubernetes.io/system-os_release.VERSION_ID.minor": "4",
+		"nvidia.com/gpu.product":                                        "NVIDIA-H100-80GB-HBM3",
+		"nvidia.com/cuda.driver.major":                                  "570",
+	}
+	tests := map[string]struct {
+		osRelease   string
+		osVersion   string
+		osMajor     string
+		precompiled bool
+		openshift   bool
+	}{
+		"OS version pool": {
+			osRelease: "ubuntu", osVersion: "22.04", osMajor: "22",
+			precompiled: false, openshift: false,
+		},
+		"OS major version pool": {
+			osRelease: "rhel", osVersion: "9.4", osMajor: "9",
+			precompiled: false, openshift: false,
+		},
+		"precompiled kernel pool": {
+			osRelease: "ubuntu", osVersion: "22.04", osMajor: "22",
+			precompiled: true, openshift: false,
+		},
+		"OpenShift RHCOS pool": {
+			osRelease: "rhcos", osVersion: "4.18", osMajor: "4",
+			precompiled: false, openshift: true,
+		},
+	}
+
+	knownKeys := map[string]bool{}
+	for _, key := range DriverNodeLabelKeys() {
+		knownKeys[key] = true
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			labels := map[string]string{
+				nfdOSReleaseIDLabelKey:      tc.osRelease,
+				nfdOSVersionIDLabelKey:      tc.osVersion,
+				nfdOSVersionIDMajorLabelKey: tc.osMajor,
+			}
+			maps.Copy(labels, gpuNodeLabels)
+			maps.Copy(labels, otherNodeLabels)
+			driver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "driver-a"},
+				Spec: nvidiav1alpha1.NVIDIADriverSpec{
+					NodeSelector:   map[string]string{"pool": "gold"},
+					UsePrecompiled: &tc.precompiled,
+				},
+			}
+
+			nodePools := nodePoolsForLabels(t, labels, driver, tc.openshift)
+			require.Len(t, nodePools, 1)
+			for key := range nodePools[0].nodeSelector {
+				if _, fromDriverSpec := driver.Spec.NodeSelector[key]; fromDriverSpec {
+					continue
+				}
+				require.Truef(t, knownKeys[key], "node pool selector key %q is not in DriverNodeLabelKeys", key)
+			}
+
+			for key := range labels {
+				if _, fromDriverSpec := driver.Spec.NodeSelector[key]; knownKeys[key] || fromDriverSpec {
+					continue
+				}
+				changed := maps.Clone(labels)
+				changed[key] = labels[key] + "-changed"
+				require.Equalf(t, nodePools, nodePoolsForLabels(t, changed, driver, tc.openshift),
+					"changing label %q changed the node pools, so it must be in DriverNodeLabelKeys", key)
+				delete(changed, key)
+				require.Equalf(t, nodePools, nodePoolsForLabels(t, changed, driver, tc.openshift),
+					"removing label %q changed the node pools, so it must be in DriverNodeLabelKeys", key)
+			}
+		})
+	}
+}
+
+// nodePoolsForLabels returns the node pools of the NVIDIADriver for one Node with the labels.
+func nodePoolsForLabels(t *testing.T, labels map[string]string, driver *nvidiav1alpha1.NVIDIADriver, openshift bool) []nodePool {
+	t.Helper()
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme.Scheme).
+		WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node", Labels: labels}}).
+		Build()
+	nodePools, err := getNodePools(context.Background(), k8sClient, driver, openshift)
+	require.NoError(t, err)
+	return nodePools
 }

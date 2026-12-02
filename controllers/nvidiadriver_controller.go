@@ -309,6 +309,76 @@ func (r *NVIDIADriverReconciler) enqueueNVIDIADriverReconcilers(ctx context.Cont
 	return dedupeReconcileRequests(requests)
 }
 
+// labelChanged reports whether the label was added, removed, or changed. An
+// empty value and a missing label are different.
+func labelChanged(oldLabels, newLabels map[string]string, key string) bool {
+	oldValue, oldPresent := oldLabels[key]
+	newValue, newPresent := newLabels[key]
+	return oldValue != newValue || oldPresent != newPresent
+}
+
+// nvidiaDriverSelectorLabelsChanged reports whether a label used in the node
+// selector of an NVIDIADriver changed. A node can enter another driver's pool
+// even when its current owner is the default driver or it has no owner, so every
+// selector is checked. includeDeleting selects whether NVIDIADrivers that are
+// being deleted count: owner assignment ignores them, but the node selector
+// conflict check does not.
+func nvidiaDriverSelectorLabelsChanged(ctx context.Context, reader client.Reader, oldLabels, newLabels map[string]string, includeDeleting bool) (bool, error) {
+	drivers := &nvidiav1alpha1.NVIDIADriverList{}
+	if err := reader.List(ctx, drivers); err != nil {
+		return false, err
+	}
+	for _, driver := range drivers.Items {
+		if driver.HasDeletionTimestamp() && !includeDeleting {
+			continue
+		}
+		for key := range driver.Spec.NodeSelector {
+			if labelChanged(oldLabels, newLabels, key) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// nodeUpdateRequiresReconcile reports whether a Node label change can affect
+// NVIDIADriver ownership, node pools, or node selector conflicts. Changes to
+// other labels are ignored. If the NVIDIADriver lookup fails, the update passes
+// the filter instead of being dropped here, and the event handler lists the
+// NVIDIADrivers again to enqueue them.
+func (r *NVIDIADriverReconciler) nodeUpdateRequiresReconcile(ctx context.Context, oldNode, newNode *corev1.Node) bool {
+	oldLabels := oldNode.GetLabels()
+	newLabels := newNode.GetLabels()
+	oldHasGPU := hasGPULabels(oldLabels)
+	newHasGPU := hasGPULabels(newLabels)
+	if (!oldHasGPU && !newHasGPU) || maps.Equal(oldLabels, newLabels) {
+		return false
+	}
+
+	logger := log.FromContext(ctx).WithValues("name", newNode.GetName())
+	debugLogger := logger.V(consts.LogLevelDebug)
+	if oldHasGPU != newHasGPU {
+		debugLogger.Info("Node GPU labels changed")
+		return true
+	}
+	for _, key := range state.DriverNodeLabelKeys() {
+		if labelChanged(oldLabels, newLabels, key) {
+			debugLogger.Info("Node label used by NVIDIADriver changed", "label", key)
+			return true
+		}
+	}
+
+	changed, err := nvidiaDriverSelectorLabelsChanged(ctx, r.Client, oldLabels, newLabels, true)
+	if err != nil {
+		logger.Error(err, "failed to list NVIDIADrivers for node label update")
+		return true
+	}
+	if changed {
+		debugLogger.Info("Node label used in an NVIDIADriver node selector changed")
+	}
+	return changed
+}
+
 func dedupeReconcileRequests(requests []reconcile.Request) []reconcile.Request {
 	seen := map[types.NamespacedName]struct{}{}
 	deduped := make([]reconcile.Request, 0, len(requests))
@@ -375,8 +445,10 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		return r.enqueueAllNVIDIADrivers(ctx)
 	}
 
-	// Watch for changes to the Nodes. Whenever an event is generated for a Node, enqueue
-	// a reconcile request for all NVIDIADriver instances.
+	// Watch for changes to the Nodes. When a GPU node is added or deleted, or a label that
+	// NVIDIADriver reconciliation reads changes, enqueue a reconcile request for all
+	// NVIDIADriver instances. A label change can affect drivers that do not own the node,
+	// for example when it creates or resolves a node selector conflict.
 	nodeMapFn := func(ctx context.Context, _ *corev1.Node) []reconcile.Request {
 		return r.enqueueAllNVIDIADrivers(ctx)
 	}
@@ -416,19 +488,7 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 			return hasGPULabels(labels)
 		},
 		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
-			logger := log.FromContext(ctx)
-			newLabels := e.ObjectNew.GetLabels()
-			oldLabels := e.ObjectOld.GetLabels()
-			nodeName := e.ObjectNew.GetName()
-
-			needsUpdate := hasGPULabels(newLabels) && !maps.Equal(newLabels, oldLabels)
-
-			if needsUpdate {
-				logger.Info("Node labels have been changed",
-					"name", nodeName,
-				)
-			}
-			return needsUpdate
+			return r.nodeUpdateRequiresReconcile(ctx, e.ObjectOld, e.ObjectNew)
 		},
 		DeleteFunc: func(e event.TypedDeleteEvent[*corev1.Node]) bool {
 			labels := e.Object.GetLabels()
