@@ -129,27 +129,12 @@ func (r *NodeLabelingReconciler) getNodeLabelUpdateReasons(ctx context.Context, 
 		return reasons, nil
 	}
 
-	// A node can enter another driver's pool even when its current owner is
-	// the default driver or it has no owner, so inspect every live selector.
-	drivers := &nvidiav1alpha1.NVIDIADriverList{}
-	if err := r.List(ctx, drivers); err != nil {
+	changed, err := nvidiaDriverSelectorLabelsChanged(ctx, r.Client, oldLabels, newLabels, false)
+	if err != nil {
 		r.Log.Error(err, "failed to list NVIDIADrivers for node label update", "node", nodeName)
 		return reasons, err
 	}
-	for _, driver := range drivers.Items {
-		if driver.HasDeletionTimestamp() {
-			continue
-		}
-		for key := range driver.Spec.NodeSelector {
-			oldValue, oldPresent := oldLabels[key]
-			newValue, newPresent := newLabels[key]
-			if oldValue != newValue || oldPresent != newPresent {
-				reasons.nvidiaDriverNodeSelectorLabelChanged = true
-				return reasons, nil
-			}
-		}
-	}
-
+	reasons.nvidiaDriverNodeSelectorLabelChanged = changed
 	return reasons, nil
 }
 
