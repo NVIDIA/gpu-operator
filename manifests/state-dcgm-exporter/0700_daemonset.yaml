@@ -51,6 +51,9 @@ spec:
       nodeSelector:
         nvidia.com/gpu.deploy.dcgm-exporter-dra: "true"
       affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            {{- clusterPolicyPodAntiAffinityTerms | yaml | nindent 12 }}
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:

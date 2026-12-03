@@ -20,6 +20,8 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -29,6 +31,52 @@ import (
 )
 
 // Helpers shared by the GPUCluster operand states (DRA driver, DCGM, ...).
+
+// clusterPolicyPodAntiAffinityTerms keeps GPUCluster DaemonSets pending on nodes
+// that still host ClusterPolicy operands. Match existing Pod labels so the
+// scheduler sees Pods created before the upgrade. Shared driver and short-lived
+// validation workload Pods are outside these selectors.
+func clusterPolicyPodAntiAffinityTerms() []corev1.PodAffinityTerm {
+	return []corev1.PodAffinityTerm{
+		{
+			TopologyKey: corev1.LabelHostname,
+			LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{
+					"gpu-feature-discovery",
+					"nvidia-container-toolkit-daemonset",
+					"nvidia-dcgm",
+					"nvidia-dcgm-exporter",
+					"nvidia-device-plugin-daemonset",
+					"nvidia-device-plugin-mps-control-daemon",
+					"nvidia-kata-sandbox-device-plugin-daemonset",
+					"nvidia-mig-manager",
+					"nvidia-node-status-exporter",
+					"nvidia-sandbox-device-plugin-daemonset",
+					"nvidia-sandbox-validator",
+					"nvidia-vgpu-device-manager",
+				}},
+			}},
+		},
+		{
+			TopologyKey: corev1.LabelHostname,
+			LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "name", Operator: metav1.LabelSelectorOpIn, Values: []string{
+					"nvidia-cc-manager",
+					"nvidia-kata-manager",
+					"nvidia-vfio-manager",
+				}},
+			}},
+		},
+		{
+			TopologyKey: corev1.LabelHostname,
+			// The DRA validator shares the app label for driver upgrade readiness.
+			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+				"app":                       "nvidia-operator-validator",
+				"app.kubernetes.io/part-of": "gpu-operator",
+			}},
+		},
+	}
+}
 
 // dcgmEnabled reports whether the standalone DCGM hostengine operand is enabled.
 // The DRA stack defaults it to disabled, so it does not use the reused v1

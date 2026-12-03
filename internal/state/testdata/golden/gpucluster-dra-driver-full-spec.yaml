@@ -428,6 +428,40 @@ spec:
                 operator: In
                 values:
                 - "true"
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - gpu-feature-discovery
+                - nvidia-container-toolkit-daemonset
+                - nvidia-dcgm
+                - nvidia-dcgm-exporter
+                - nvidia-device-plugin-daemonset
+                - nvidia-device-plugin-mps-control-daemon
+                - nvidia-kata-sandbox-device-plugin-daemonset
+                - nvidia-mig-manager
+                - nvidia-node-status-exporter
+                - nvidia-sandbox-device-plugin-daemonset
+                - nvidia-sandbox-validator
+                - nvidia-vgpu-device-manager
+            topologyKey: kubernetes.io/hostname
+          - labelSelector:
+              matchExpressions:
+              - key: name
+                operator: In
+                values:
+                - nvidia-cc-manager
+                - nvidia-kata-manager
+                - nvidia-vfio-manager
+            topologyKey: kubernetes.io/hostname
+          - labelSelector:
+              matchLabels:
+                app: nvidia-operator-validator
+                app.kubernetes.io/part-of: gpu-operator
+            topologyKey: kubernetes.io/hostname
       containers:
       - args:
         - |-

@@ -25,7 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
@@ -225,6 +227,40 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 			expected, err := os.ReadFile(filepath.Join(manifestResultDir, tc.name+".yaml"))
 			require.NoError(t, err)
 			require.Equal(t, string(expected), actual)
+		})
+	}
+}
+
+func TestClusterPolicyPodAntiAffinity(t *testing.T) {
+	terms := clusterPolicyPodAntiAffinityTerms()
+	selectors := make([]labels.Selector, 0, len(terms))
+	for _, term := range terms {
+		require.Equal(t, corev1.LabelHostname, term.TopologyKey)
+		selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
+		require.NoError(t, err)
+		selectors = append(selectors, selector)
+	}
+
+	for name, tc := range map[string]struct {
+		labels  labels.Set
+		matches bool
+	}{
+		"device plugin":             {labels.Set{"app": "nvidia-device-plugin-daemonset"}, true},
+		"MIG Manager":               {labels.Set{"app": "nvidia-mig-manager"}, true},
+		"VFIO Manager":              {labels.Set{"name": "nvidia-vfio-manager"}, true},
+		"ClusterPolicy validator":   {labels.Set{"app": "nvidia-operator-validator", "app.kubernetes.io/part-of": "gpu-operator"}, true},
+		"DRA validator":             {labels.Set{"app": "nvidia-operator-validator", "app.kubernetes.io/name": "nvidia-dra-validator"}, false},
+		"shared NVIDIA driver":      {labels.Set{"app": "nvidia-driver-daemonset"}, false},
+		"vGPU driver":               {labels.Set{"app": "nvidia-vgpu-manager-daemonset"}, false},
+		"standalone CUDA validator": {labels.Set{"app": "nvidia-cuda-validator"}, false},
+		"ComputeDomain controller":  {labels.Set{"app": "nvidia-dra-driver-controller"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			matches := false
+			for _, selector := range selectors {
+				matches = matches || selector.Matches(tc.labels)
+			}
+			require.Equal(t, tc.matches, matches)
 		})
 	}
 }
