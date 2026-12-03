@@ -189,7 +189,7 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 		ComputeDomainsHealthcheckPort: computeDomainsHealthcheckPort,
 	}
 
-	return s.renderObjects(ctx, renderData)
+	return s.renderGPUClusterObjects(ctx, cr, renderData)
 }
 
 // getDRADriverSpec builds the render-time DRA driver spec, resolving the DRA driver
