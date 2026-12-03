@@ -68,4 +68,3 @@ Please start [a discussion on the GitHub project](https://github.com/NVIDIA/gpu-
 - **Slack channel:** `#gpu-operator` in the DSX AI Factory workspace
 - **Mailing list:** [gpu-operator@dsxaifactory.com](https://groups.google.com/a/dsxaifactory.com/g/gpu-operator) for announcements and meeting invites
 - **Community meeting:** monthly, public and recorded. Time, notes and recordings: [DSX AI Factory communities](https://github.com/dsx-ai-factory/community/blob/main/communities/README.md#nvidia-gpu-operator)
-- **Meeting notes and recordings:** [meeting notes](https://docs.google.com/document/d/1rHtnDgfv1IRiFmGpOrc7v1MGVfeCo2ASzWZOmKscyyg/edit), [recordings](https://drive.google.com/drive/folders/1w1JYjq4u5csDa24IGCoZfIdgAFoREAKT)
