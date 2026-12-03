@@ -70,3 +70,7 @@ Contributions must adhere to the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Support and Getting Help
 Please start [a discussion on the GitHub project](https://github.com/NVIDIA/gpu-operator/discussions) for any questions. You can also join our [community Slack](https://inviter.co/dsx-ai-factory). Your feedback is appreciated.
+
+- **Slack channel:** `#gpu-operator` in the DSX AI Factory workspace
+- **Mailing list:** [gpu-operator@dsxaifactory.com](https://groups.google.com/a/dsxaifactory.com/g/gpu-operator) for announcements and meeting invites
+- **Community meeting:** monthly, public and recorded. Time, notes and recordings: [DSX AI Factory communities](https://github.com/dsx-ai-factory/community/blob/main/communities/README.md#nvidia-gpu-operator)
