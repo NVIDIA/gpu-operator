@@ -209,6 +209,7 @@ func main() {
 	clusterInfo, err := clusterinfo.New(
 		ctx,
 		clusterinfo.WithKubernetesConfig(mgr.GetConfig()),
+		clusterinfo.WithClient(mgr.GetClient()),
 		clusterinfo.WithOneShot(false),
 	)
 	if err != nil {

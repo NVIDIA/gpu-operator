@@ -769,7 +769,7 @@ func TestDriverAdditionalConfigsSubscriptionMounts(t *testing.T) {
 			configs, err := stateDriver.getDriverAdditionalConfigs(
 				context.Background(),
 				driver,
-				testClusterInfo{runtime: tc.runtime, openshiftVersion: tc.openshift},
+				&driverRuntimeSpec{ContainerRuntime: tc.runtime, OpenshiftVersion: tc.openshift},
 				nodePool{osRelease: tc.osRelease, osVersion: tc.osRelease},
 			)
 			require.NoError(t, err)
@@ -848,7 +848,7 @@ func TestDriverPrecompiledLibModules(t *testing.T) {
 	stateDriver, ok := state.(*stateDriver)
 	require.True(t, ok)
 
-	clusterInfo := testClusterInfo{runtime: consts.Containerd}
+	runtimeSpec := &driverRuntimeSpec{ContainerRuntime: consts.Containerd}
 
 	testCases := []struct {
 		description             string
@@ -895,7 +895,7 @@ func TestDriverPrecompiledLibModules(t *testing.T) {
 			additionalConfigs, err := stateDriver.getDriverAdditionalConfigs(
 				context.Background(),
 				driver,
-				clusterInfo,
+				runtimeSpec,
 				nodePool{osRelease: tc.osRelease, osVersion: tc.osVersion},
 			)
 			require.NoError(t, err)

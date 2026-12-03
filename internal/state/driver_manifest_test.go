@@ -373,6 +373,70 @@ func TestGetManifestObjectsRuntimeSpecError(t *testing.T) {
 	require.ErrorContains(t, err, errOpenshiftVersion.Error())
 }
 
+func TestGetManifestObjectsContainerRuntimeError(t *testing.T) {
+	scheme := driverTestScheme(t)
+	errRuntime := errors.New("injected container runtime error")
+	catalog := driverInfoCatalog(fakeClusterInfo{containerRuntimeErr: errRuntime})
+
+	t.Run("no node pools", func(t *testing.T) {
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme), scheme)
+
+		objects, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+
+		require.NoError(t, err)
+		assert.Empty(t, objects)
+	})
+
+	t.Run("one node pool", func(t *testing.T) {
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme, newGPUNode("gpu-node", "driver-a")), scheme)
+
+		_, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+
+		require.ErrorIs(t, err, errRuntime)
+		require.ErrorContains(t, err, "failed to retrieve container runtime")
+	})
+
+	t.Run("precompiled drivers", func(t *testing.T) {
+		node := newGPUNode("gpu-node", "driver-a")
+		node.Labels[nfdKernelLabelKey] = "5.14.0-427.el9.x86_64"
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme, node), scheme)
+		driverCR := newDriverCR("driver-a")
+		driverCR.Spec.UsePrecompiled = new(true)
+
+		_, err := driverState.getManifestObjects(context.Background(), driverCR, catalog)
+
+		require.NoError(t, err)
+	})
+}
+
+func TestGetManifestObjectsRHELSubscriptionByRuntime(t *testing.T) {
+	scheme := driverTestScheme(t)
+	testCases := []struct {
+		runtime            string
+		expectSubscription bool
+	}{
+		{runtime: consts.Containerd, expectSubscription: true},
+		{runtime: consts.CRIO, expectSubscription: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.runtime, func(t *testing.T) {
+			node := newGPUNodeOS("gpu-node", "driver-a", "rhel", "9.4")
+			node.Labels[nfdOSVersionIDMajorLabelKey] = "9"
+			driverState := newTestStateDriver(t, newDriverFakeClient(scheme, node), scheme)
+			catalog := driverInfoCatalog(fakeClusterInfo{containerRuntime: tc.runtime})
+
+			objects, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+			require.NoError(t, err)
+
+			daemonSet, err := getDaemonsetFromObjects(objects)
+			require.NoError(t, err)
+			driverContainer := containerByName(t, daemonSet, "nvidia-driver-ctr")
+			assert.Equal(t, tc.expectSubscription, hasSubscriptionVolumeMount(driverContainer.VolumeMounts))
+		})
+	}
+}
+
 func TestGetManifestObjectsNodeListError(t *testing.T) {
 	scheme := driverTestScheme(t)
 	errNodeList := errors.New("injected node list error")
