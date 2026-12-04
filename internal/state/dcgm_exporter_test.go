@@ -279,7 +279,7 @@ func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
 	assert.NotEqual(t, first, changed, "a config change changes the Pod template annotation and triggers rollout")
 }
 
-func TestDCGMExporterConfigMapNameCollisionSurvivesEnabledAndDisabledModes(t *testing.T) {
+func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
