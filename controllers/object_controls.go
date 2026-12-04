@@ -1831,7 +1831,9 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
-// renderClusterPolicyDCGMExporterConfig prepares the exporter settings for a ClusterPolicy Pod.
+// renderClusterPolicyDCGMExporterConfig builds the settings for the exporter Pod.
+// Exporters with a separate health endpoint get a config file. For older images, the
+// controller uses the returned settings to set environment variables.
 func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
@@ -1840,16 +1842,20 @@ func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, host
 
 	// Helm writes the ClusterPolicy. The controller picks the config after it resolves the image.
 	options := dcgmexporter.ConfigOptionsFromSpec(&config.DCGMExporter, hostEngine, hostNetwork, false)
+
 	if !dedicatedHealth {
 		return nil, options, nil
 	}
+
 	if err := dcgmexporter.ValidateUserOverrides(config.DCGMExporter.Args, config.DCGMExporter.Env); err != nil {
 		return nil, options, err
 	}
+
 	data, err := dcgmexporter.RenderConfig(options)
 	if err != nil {
 		return nil, options, err
 	}
+
 	return data, options, nil
 }
 
