@@ -69,7 +69,7 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	}
 
 	if options.HostEngine != "" {
-		defaults = append(defaults, gpuv1.EnvVar{Name: remoteHostEngineEnv, Value: options.HostEngine})
+		defaults = append(defaults, gpuv1.EnvVar{Name: remoteHostEngineEnvName, Value: options.HostEngine})
 	}
 
 	if options.PodUID {

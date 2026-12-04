@@ -93,7 +93,7 @@ func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
 		PodLabelAllowlistRegex: []string{"^app$"},
 		Args:                   []string{"-r", "localhost:5555"},
 		Env: []gpuv1.EnvVar{
-			{Name: remoteHostEngineEnv, Value: "nvidia-dcgm:5555"},
+			{Name: remoteHostEngineEnvName, Value: "nvidia-dcgm:5555"},
 		},
 	}
 
@@ -207,7 +207,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		{
 			name:    "remote shorthand equals",
 			args:    []string{"-r=localhost:5555"},
-			envName: remoteHostEngineEnv,
+			envName: remoteHostEngineEnvName,
 			flags:   []string{"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"},
 			want:    "localhost:5555",
 			set:     true,
@@ -215,7 +215,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		{
 			name:    "remote long single dash",
 			args:    []string{"-remote-hostengine-info", "localhost:5555"},
-			envName: remoteHostEngineEnv,
+			envName: remoteHostEngineEnvName,
 			flags:   []string{"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"},
 			want:    "localhost:5555",
 			set:     true,
@@ -240,7 +240,7 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 		{
 			name:    "stop at delimiter",
 			args:    []string{"--", "-r", "localhost:5555"},
-			envName: remoteHostEngineEnv,
+			envName: remoteHostEngineEnvName,
 			flags:   []string{"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"},
 		},
 	} {

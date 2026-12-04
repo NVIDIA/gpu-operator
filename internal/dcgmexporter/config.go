@@ -56,14 +56,14 @@ const (
 )
 
 const (
-	metricsListenAddress = ":9400"
-	metricsPort          = 9400
-	metricsType          = "prometheus"
-	metricsSchema        = "dcgm/v1"
-	oldMetricsFilePath   = "/etc/dcgm-exporter/dcgm-metrics.csv"
-	remoteHostEngineEnv  = "DCGM_REMOTE_HOSTENGINE_INFO"
-	podLabelsEnvName     = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
-	podUIDEnvName        = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	metricsListenAddress    = ":9400"
+	metricsPort             = 9400
+	metricsType             = "prometheus"
+	metricsSchema           = "dcgm/v1"
+	oldMetricsFilePath      = "/etc/dcgm-exporter/dcgm-metrics.csv"
+	remoteHostEngineEnvName = "DCGM_REMOTE_HOSTENGINE_INFO"
+	podLabelsEnvName        = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
+	podUIDEnvName           = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
 )
 
 // ConfigOptions contains settings that the Operator owns in exporter config.
@@ -208,7 +208,7 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	}
 
 	remoteHostEngine := hostEngine
-	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnv, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
+	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
 		remoteHostEngine = value
 	}
 	if isLoopbackHostEngine(remoteHostEngine) {
