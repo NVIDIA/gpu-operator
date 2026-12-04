@@ -2028,6 +2028,70 @@ func TestDCGMExporter(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterReconcileImageRollback checks both contracts on the same persisted DaemonSet.
+func TestDCGMExporterReconcileImageRollback(t *testing.T) {
+	const namespace = "operator"
+	const name = "nvidia-dcgm-exporter"
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	policy := getDCGMExporterTestInput("default")
+	client := fake.NewClientBuilder().WithScheme(scheme).Build()
+	asset := NewDaemonset().WithName(name).WithContainer(corev1.Container{Name: name}).DaemonSet
+	controller := ClusterPolicyController{
+		client:            client,
+		ctx:               t.Context(),
+		singleton:         policy,
+		scheme:            scheme,
+		operatorNamespace: namespace,
+		resources:         []Resources{{DaemonSet: *asset}},
+		stateNames:        []string{"state-dcgm-exporter"},
+		hasGPUNodes:       true,
+		runtime:           gpuv1.Containerd,
+		logger:            ctrl.Log.WithName("test"),
+	}
+
+	_, err := DaemonSet(controller)
+	require.NoError(t, err)
+	key := types.NamespacedName{Namespace: namespace, Name: name}
+	current := &appsv1.DaemonSet{}
+	require.NoError(t, client.Get(t.Context(), key, current))
+	pod := current.Spec.Template
+	container := pod.Spec.Containers[0]
+	require.Contains(t, pod.Annotations, dcgmexporter.ConfigAnnotation)
+	require.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0", container.Image)
+	require.Equal(t, "/healthz", container.StartupProbe.HTTPGet.Path)
+	require.Equal(t, "/healthz", container.LivenessProbe.HTTPGet.Path)
+	require.Equal(t, "/readyz", container.ReadinessProbe.HTTPGet.Path)
+	require.Equal(t, dcgmexporter.ConfigFilePath, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+
+	policy.Spec.DCGMExporter.Version = "4.9.0"
+	_, err = DaemonSet(controller)
+	require.NoError(t, err)
+	rolledBack := &appsv1.DaemonSet{}
+	require.NoError(t, client.Get(t.Context(), key, rolledBack))
+	pod = rolledBack.Spec.Template
+	container = pod.Spec.Containers[0]
+
+	require.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0", container.Image)
+	for _, probe := range []*corev1.Probe{container.StartupProbe, container.LivenessProbe, container.ReadinessProbe} {
+		require.Equal(t, "/health", probe.HTTPGet.Path)
+		require.Equal(t, 9400, probe.HTTPGet.Port.IntValue())
+	}
+	require.NotContains(t, pod.Annotations, dcgmexporter.ConfigAnnotation)
+	require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+	require.Equal(t, "true", getContainerEnv(&container, "DCGM_EXPORTER_KUBERNETES"))
+	for _, volume := range pod.Spec.Volumes {
+		require.NotEqual(t, dcgmexporter.ConfigVolumeName, volume.Name)
+	}
+	for _, mount := range container.VolumeMounts {
+		require.NotEqual(t, dcgmexporter.ConfigVolumeName, mount.Name)
+	}
+}
+
 func TestGetSanitizedKernelVersion(t *testing.T) {
 	tests := []struct {
 		input    string

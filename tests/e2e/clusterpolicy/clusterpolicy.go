@@ -49,7 +49,6 @@ const (
 
 	legacyDriverApp = "nvidia-driver-daemonset"
 
-	dcgmRemoteHostEngineEnvName  = "DCGM_REMOTE_HOSTENGINE_INFO"
 	dcgmRemoteHostEngineEnvValue = "nvidia-dcgm:5555"
 )
 
@@ -294,12 +293,18 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 		g.Expect(index).NotTo(gomega.Equal(-1), "daemonset %s has no %s container", ds.Name, app)
 
 		container := containers[index]
-		if _, projected := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]; !projected {
-			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
-				Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue,
-			}), "daemonset %s must select the standalone DCGM host engine", ds.Name)
-			return
-		}
+		configYAML := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]
+		g.Expect(configYAML).NotTo(gomega.BeEmpty(), "daemonset %s must provide the exporter config", ds.Name)
+		g.Expect(ds.Spec.Template.Spec.Volumes).To(gomega.ContainElement(gomega.WithTransform(func(volume corev1.Volume) bool {
+			return volume.Name == dcgmexporter.ConfigVolumeName && volume.DownwardAPI != nil &&
+				slices.ContainsFunc(volume.DownwardAPI.Items, func(item corev1.DownwardAPIVolumeFile) bool {
+					return item.Path == dcgmexporter.ConfigFileName && item.FieldRef != nil &&
+						item.FieldRef.FieldPath == "metadata.annotations['"+dcgmexporter.ConfigAnnotation+"']"
+				})
+		}, gomega.BeTrue())), "daemonset %s must project the exporter config", ds.Name)
+		g.Expect(container.VolumeMounts).To(gomega.ContainElement(corev1.VolumeMount{
+			Name: dcgmexporter.ConfigVolumeName, MountPath: dcgmexporter.ConfigFileDirectory, ReadOnly: true,
+		}), "daemonset %s must mount the projected exporter config", ds.Name)
 
 		var config struct {
 			Sources struct {
@@ -308,7 +313,7 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 				} `json:"dcgm"`
 			} `json:"sources"`
 		}
-		g.Expect(yaml.Unmarshal([]byte(ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]), &config)).
+		g.Expect(yaml.Unmarshal([]byte(configYAML), &config)).
 			To(gomega.Succeed(), "failed to decode the exporter config annotation on daemonset %s", ds.Name)
 		g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
 			Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath,

@@ -383,14 +383,15 @@ func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		spec *nvidiav1.DCGMExporterSpec
+		want string
 	}{
-		{name: "config selector env", spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}}},
-		{name: "listener conflict", spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--address", "127.0.0.1:9400"}}},
+		{name: "config selector env", spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}}, want: dcgmexporter.ConfigFileEnvName},
+		{name: "listener conflict", spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--address", "127.0.0.1:9400"}}, want: "conflicts with the Operator Service"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
 			_, err := s.getManifestObjects(context.Background(), exporterCR(test.spec), draSupportedCatalog())
-			require.Error(t, err)
+			require.ErrorContains(t, err, test.want)
 		})
 	}
 }

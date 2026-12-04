@@ -2273,7 +2273,12 @@ func TestTransformDCGMExporter410Config(t *testing.T) {
 	var rendered map[string]any
 	require.NoError(t, yaml.Unmarshal(configBytes, &rendered))
 	assert.Equal(t, "127.0.0.1:9401", rendered["server"].(map[string]any)["listen_health"])
-	assert.Equal(t, "nvidia-dcgm:5555", rendered["sources"].(map[string]any)["dcgm"].(map[string]any)["hostengine"])
+	sources := rendered["sources"].(map[string]any)
+	assert.Equal(t, "nvidia-dcgm:5555", sources["dcgm"].(map[string]any)["hostengine"])
+	assert.Equal(t, map[string]any{"mapping_dir": "/run/nvidia/dcgm-job-mapping"}, sources["hpc_jobs"])
+	kubernetes := sources["kubernetes"].(map[string]any)
+	assert.Equal(t, true, kubernetes["pod_uid"])
+	assert.Equal(t, map[string]any{"enabled": true, "allow": []any{"^app$"}}, kubernetes["pod_labels"])
 
 	for _, env := range main.Env {
 		assert.NotContains(t, env.Name, "KUBERNETES_ENABLE_POD")
