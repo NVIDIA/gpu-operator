@@ -188,6 +188,9 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 		GPUsHealthcheckPort:           gpusHealthcheckPort,
 		ComputeDomainsHealthcheckPort: computeDomainsHealthcheckPort,
 	}
+	if cr.Spec.GPUConfigManager != nil {
+		renderData.GPUConfigGateEnv = dedupeEnv(cr.Spec.GPUConfigManager.Env)
+	}
 
 	return s.renderObjects(ctx, renderData)
 }
