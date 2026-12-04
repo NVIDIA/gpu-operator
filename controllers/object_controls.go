@@ -1948,24 +1948,9 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 	}
 
-	if resolved.ConfigFilePath != "" {
-		configVolume := corev1.Volume{
-			Name: dcgmexporter.ConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
-				Items: []corev1.DownwardAPIVolumeFile{{
-					Path: dcgmexporter.ConfigFileName,
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: "metadata.annotations['" + dcgmexporter.ConfigAnnotation + "']",
-					},
-				}},
-			}},
-		}
-		upsertPodVolume(&obj.Spec.Template.Spec, configVolume)
-		upsertContainerVolumeMount(&obj.Spec.Template.Spec.Containers[0], corev1.VolumeMount{
-			Name:      dcgmexporter.ConfigVolumeName,
-			ReadOnly:  true,
-			MountPath: dcgmexporter.ConfigFileDirectory,
-		})
+	if resolved.ConfigVolume != nil {
+		upsertPodVolume(&obj.Spec.Template.Spec, *resolved.ConfigVolume)
+		upsertContainerVolumeMount(container, *resolved.ConfigVolumeMount)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1983,7 +1968,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	for _, variable := range resolved.Env {
 		setContainerEnv(container, variable.Name, variable.Value)
 	}
-	if resolved.ConfigFilePath == "" {
+	if resolved.ConfigVolume == nil {
 		return nil
 	}
 

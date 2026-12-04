@@ -294,7 +294,7 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 		g.Expect(index).NotTo(gomega.Equal(-1), "daemonset %s has no %s container", ds.Name, app)
 
 		container := containers[index]
-		if !dcgmexporter.UsesDedicatedHealth(container.Image) {
+		if _, projected := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]; !projected {
 			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
 				Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue,
 			}), "daemonset %s must select the standalone DCGM host engine", ds.Name)

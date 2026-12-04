@@ -2345,6 +2345,7 @@ func TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations(t *testin
 	}{
 		{name: "reserved config key", annotations: map[string]string{dcgmexporter.ConfigAnnotation: "user-value"}, want: "reserved"},
 		{name: "annotation size limit", annotations: map[string]string{"user.example/config": strings.Repeat("x", 300*1024)}, want: "reduce exporter settings or other Pod annotations"},
+		{name: "invalid annotation key", annotations: map[string]string{"invalid key": "value"}, want: "invalid key"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})

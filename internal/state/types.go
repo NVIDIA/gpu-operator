@@ -102,11 +102,8 @@ type dcgmExporterRenderData struct {
 
 	Env []nvidiav1.EnvVar
 
-	ConfigFileDirectory          string
-	ConfigFileName               string
-	ConfigFilePath               string
-	ConfigVolumeName             string
-	ConfigAnnotation             string
+	ConfigVolume                 *corev1.Volume
+	ConfigVolumeMount            *corev1.VolumeMount
 	PodAnnotations               map[string]string
 	HPCJobMappingDir             string
 	HostPID                      bool

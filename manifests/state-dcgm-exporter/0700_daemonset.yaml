@@ -106,10 +106,8 @@ spec:
           claims:
           - name: admin-gpus
         volumeMounts:
-        {{- if .ConfigFilePath }}
-        - name: {{ .ConfigVolumeName }}
-          readOnly: true
-          mountPath: {{ .ConfigFileDirectory }}
+        {{- with .ConfigVolumeMount }}
+        - {{ . | toJson }}
         {{- end }}
         - name: pod-gpu-resources
           readOnly: true
@@ -125,13 +123,8 @@ spec:
           mountPath: {{ .HPCJobMappingDir }}
         {{- end }}
       volumes:
-      {{- if .ConfigFilePath }}
-      - name: {{ .ConfigVolumeName }}
-        downwardAPI:
-          items:
-          - fieldRef:
-              fieldPath: {{ printf "metadata.annotations['%s']" .ConfigAnnotation | quote }}
-            path: {{ .ConfigFileName }}
+      {{- with .ConfigVolume }}
+      - {{ . | toJson }}
       {{- end }}
       - name: pod-gpu-resources
         hostPath:

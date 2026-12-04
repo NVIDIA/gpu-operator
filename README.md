@@ -54,7 +54,7 @@ GPU Operator selects the probes from the exporter image tag. Tags for exporter 4
 
 To use an older image, set `dcgmExporter.version` to its published tag. The Operator updates the image and probes together. NVIDIA paired tags such as `4.7.0-4.9.0-distroless` use the second version for probe selection. Keep the published exporter tag on mirrors of 4.10 and later images, for example `4.10.0` or `4.8.0-4.10.0-distroless`. A digest without a tag uses the older probes. If you enable a separate DCGM host engine, pin the DCGM version that matches the exporter release.
 
-The Operator cannot determine whether a Kubernetes-expanded `--remote-hostengine-info=$(VAR)` argument resolves to a loopback hostengine. Set `dcgmExporter.hostNetwork: true` when the expanded value points to loopback.
+The Operator cannot determine whether a Kubernetes-expanded `--remote-hostengine-info=$(VAR)` argument resolves to a loopback hostengine. Set `dcgmExporter.hostNetwork: true` when the expanded value points to loopback. If you override the metrics listener through `DCGM_EXPORTER_LISTEN`, set a literal wildcard address on port `9400`. Use `--address` for an address that Kubernetes expands at Pod startup.
 
 Custom metrics ConfigMaps continue to use the `dcgm-metrics.csv` key. The file is now mounted at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`; update any custom collector setting that refers to the former `/etc/dcgm-exporter/dcgm-metrics.csv` path.
 

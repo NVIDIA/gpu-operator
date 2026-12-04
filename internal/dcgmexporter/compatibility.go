@@ -18,7 +18,6 @@ package dcgmexporter
 
 import (
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -60,9 +59,9 @@ func usesDedicatedHealth(image string) bool {
 	return err == nil && !parsed.LessThan(dedicatedHealthVersion)
 }
 
-// LegacyEnv passes the Operator's settings as environment variables for older images.
+// legacyEnv passes the Operator's settings as environment variables for older images.
 // Explicit user variables replace the corresponding defaults.
-func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
+func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
 		{Name: "DCGM_EXPORTER_LISTEN", Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
@@ -104,50 +103,10 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	return env
 }
 
-// applyInitialDeploymentDefaults installs the ports and probes for the selected exporter.
-func applyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth, hostNetwork bool) {
-	port := intstr.FromInt32(legacyMetricsPort)
-	healthPath, readyPath, host := "/health", "/health", ""
-
-	setPort := func(name string, number int32) {
-		for i := range container.Ports {
-			if container.Ports[i].Name == name {
-				container.Ports[i].ContainerPort = number
-				return
-			}
-		}
-		container.Ports = append(container.Ports, corev1.ContainerPort{Name: name, ContainerPort: number})
-	}
-
-	setPort("metrics", legacyMetricsPort)
-	if dedicatedHealth {
-		setPort(HealthPortName, HealthPort)
-		port = intstr.FromString(HealthPortName)
-		healthPath, readyPath = "/healthz", "/readyz"
-		if hostNetwork {
-			host = "127.0.0.1"
-		}
-	} else {
-		container.Ports = slices.DeleteFunc(container.Ports, func(port corev1.ContainerPort) bool { return port.Name == HealthPortName })
-	}
-
-	probe := func(path string) *corev1.Probe {
-		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: port, Host: host},
-		}}
-	}
-
-	container.StartupProbe = probe(healthPath)
-	container.StartupProbe.PeriodSeconds = 5
-	container.StartupProbe.FailureThreshold = 60
-	container.LivenessProbe = probe(healthPath)
-	container.LivenessProbe.PeriodSeconds = 5
-	container.ReadinessProbe = probe(readyPath)
-}
-
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: LegacyEnv(options, overrides)}
-	applyInitialDeploymentDefaults(&resolved.ContainerDefaults, false, resolved.Options.HostNetwork)
+	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+	resolved.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
+	resolved.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
 	return resolved
 }
