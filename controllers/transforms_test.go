@@ -1435,6 +1435,7 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterCollectorOverrides checks that ClusterPolicy keeps user collector settings and still mounts the custom CSV.
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	spec := &gpuv1.ClusterPolicySpec{
 		DCGMExporter: gpuv1.DCGMExporterSpec{
@@ -1447,8 +1448,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 		},
 	}
 	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+
 	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
 	require.NoError(t, err)
+
 	container := ds.Spec.Template.Spec.Containers[0]
 	require.Equal(t, spec.DCGMExporter.Args, container.Args)
 	require.Contains(t, container.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"})

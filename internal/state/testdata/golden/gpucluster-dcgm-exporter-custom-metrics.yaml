@@ -3,7 +3,9 @@ kind: ServiceAccount
 metadata:
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
+
 ---
+
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -25,7 +27,9 @@ rules:
   verbs:
   - get
   - list
+
 ---
+
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -49,7 +53,9 @@ rules:
   - get
   - list
   - watch
+
 ---
+
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -63,7 +69,9 @@ subjects:
 - kind: ServiceAccount
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
+
 ---
+
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -78,7 +86,9 @@ subjects:
 - kind: ServiceAccount
   name: nvidia-dcgm-exporter-dra
   namespace: test-operator
+
 ---
+
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
@@ -93,7 +103,9 @@ spec:
           allocationMode: All
           deviceClassName: gpu.nvidia.com
         name: admin-gpus
+
 ---
+
 apiVersion: v1
 kind: Service
 metadata:
@@ -113,7 +125,9 @@ spec:
   selector:
     app: nvidia-dcgm-exporter-dra
   type: ClusterIP
+
 ---
+
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

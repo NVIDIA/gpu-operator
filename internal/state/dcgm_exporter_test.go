@@ -201,6 +201,7 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	}, "the ConfigMap key is projected into its parent directory without subPath")
 }
 
+// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps user collector settings and still mounts the custom CSV.
 func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	state := newTestDCGMExporterState(t, false)
 	spec := &nvidiav1.DCGMExporterSpec{
@@ -208,8 +209,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 		Args:          []string{"--collectors=/user/flags.csv"},
 		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
 	}
+
 	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
 	require.NoError(t, err)
+
 	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
 	assert.Equal(t, spec.Args, container.Args)
 	assert.Equal(t, "/user/env.csv", envMap(container.Env)["DCGM_EXPORTER_COLLECTORS"])
