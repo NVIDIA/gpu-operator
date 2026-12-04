@@ -1744,7 +1744,7 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 	// Set some default values
 	cp.Spec.DCGMExporter.Repository = "nvcr.io/nvidia/k8s"
 	cp.Spec.DCGMExporter.Image = "dcgm-exporter"
-	cp.Spec.DCGMExporter.Version = "3.3.0-3.2.0-ubuntu22.04"
+	cp.Spec.DCGMExporter.Version = "4.10.0"
 	cp.Spec.DCGMExporter.ImagePullSecrets = []string{"ngc-secret"}
 
 	cp.Spec.Validator.Repository = "nvcr.io/nvidia/cloud-native"
@@ -1804,7 +1804,7 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	// default output
 	output := map[string]any{
 		"numDaemonsets":     1,
-		"dcgmExporterImage": "nvcr.io/nvidia/k8s/dcgm-exporter:3.3.0-3.2.0-ubuntu22.04",
+		"dcgmExporterImage": "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0",
 		"imagePullSecret":   "ngc-secret",
 		"clusterRoleExists": false,
 		"automountToken":    false,

@@ -165,7 +165,7 @@ spec:
               fieldPath: spec.nodeName
         - name: DCGM_EXPORTER_CONFIG_FILE
           value: /etc/dcgm-exporter/operator/config/dcgm-exporter.yaml
-        image: nvcr.io/nvidia/k8s/dcgm-exporter:test
+        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0
         livenessProbe:
           httpGet:
             path: /healthz

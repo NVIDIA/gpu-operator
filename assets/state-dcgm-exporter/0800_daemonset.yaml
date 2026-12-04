@@ -68,9 +68,6 @@ spec:
             port: health
             path: /readyz
         volumeMounts:
-        - name: dcgm-exporter-config
-          readOnly: true
-          mountPath: /etc/dcgm-exporter/operator/config
         - name: "pod-gpu-resources"
           readOnly: true
           mountPath: "/var/lib/kubelet/pod-resources"

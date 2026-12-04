@@ -70,9 +70,7 @@ func NewStateDCGMExporter(
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
-	if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
-		return nil, err
-	}
+	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(imagePath)
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
@@ -101,18 +99,25 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	configOptions := dcgmexporter.ConfigOptionsFromSpec(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
-	exporterConfig, err := dcgmexporter.RenderConfig(configOptions)
-	if err != nil {
-		return nil, err
-	}
-
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	if err := dcgmexporter.ValidateConfigAnnotation(exporterConfig, podAnnotations); err != nil {
-		return nil, err
+	env := spec.Env
+	if dedicatedHealth {
+		if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
+			return nil, err
+		}
+		exporterConfig, err := dcgmexporter.RenderConfig(configOptions)
+		if err != nil {
+			return nil, err
+		}
+		if err := dcgmexporter.ValidateConfigAnnotation(exporterConfig, podAnnotations); err != nil {
+			return nil, err
+		}
+		podAnnotations[dcgmexporter.ConfigAnnotation] = string(exporterConfig)
+	} else {
+		env = dcgmexporter.LegacyEnv(configOptions, env)
 	}
-	podAnnotations[dcgmexporter.ConfigAnnotation] = string(exporterConfig)
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
@@ -129,6 +134,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
+		DedicatedHealth:              dedicatedHealth,
+		Env:                          env,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
