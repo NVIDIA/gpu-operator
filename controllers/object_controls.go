@@ -52,6 +52,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -347,9 +348,9 @@ func ServiceAccount(n ClusterPolicyController) (gpuv1.State, error) {
 	obj := n.resources[state].ServiceAccount.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	return n.syncObjectState(obj, &corev1.ServiceAccount{}, utils.SyncOptions{
-		EnsureAbsent:       !n.isStateEnabled(n.stateNames[n.idx]),
-		SkipUpdateIfExists: true,
+	return n.syncObjectState(obj, &corev1.ServiceAccount{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.Exists,
 	})
 }
 
@@ -359,7 +360,10 @@ func Role(n ClusterPolicyController) (gpuv1.State, error) {
 	obj := n.resources[state].Role.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	return n.syncObjectState(obj, &rbacv1.Role{}, utils.SyncOptions{EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx])})
+	return n.syncObjectState(obj, &rbacv1.Role{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.ContentEqual,
+	})
 }
 
 // RoleBinding creates RoleBinding resource
@@ -378,7 +382,10 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
 
-	return n.syncObjectState(obj, &rbacv1.RoleBinding{}, utils.SyncOptions{EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx])})
+	return n.syncObjectState(obj, &rbacv1.RoleBinding{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.ContentEqual,
+	})
 }
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
@@ -403,7 +410,7 @@ func ClusterRole(n ClusterPolicyController) (gpuv1.State, error) {
 	obj.Namespace = n.operatorNamespace
 
 	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx]) || !isRBACEnabled(obj.Name, &n.singleton.Spec)
-	return n.syncObjectState(obj, &rbacv1.ClusterRole{}, utils.SyncOptions{EnsureAbsent: ensureAbsent})
+	return n.syncObjectState(obj, &rbacv1.ClusterRole{}, objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.ContentEqual})
 }
 
 // ClusterRoleBinding creates ClusterRoleBinding resource
@@ -417,7 +424,7 @@ func ClusterRoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 	}
 
 	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx]) || !isRBACEnabled(obj.Name, &n.singleton.Spec)
-	return n.syncObjectState(obj, &rbacv1.ClusterRoleBinding{}, utils.SyncOptions{EnsureAbsent: ensureAbsent})
+	return n.syncObjectState(obj, &rbacv1.ClusterRoleBinding{}, objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.ContentEqual})
 }
 
 // createConfigMap creates a ConfigMap resource
@@ -431,7 +438,7 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		return n.syncObjectState(obj, &corev1.ConfigMap{}, utils.SyncOptions{EnsureAbsent: true})
+		return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	// avoid creating default 'mig-parted-config' ConfigMap if custom one is provided
@@ -458,7 +465,7 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 		}
 	}
 
-	return n.syncObjectState(obj, &corev1.ConfigMap{}, utils.SyncOptions{})
+	return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 // ConfigMaps creates ConfigMap resource(s)
@@ -4028,7 +4035,9 @@ func Deployment(n ClusterPolicyController) (gpuv1.State, error) {
 	obj.Namespace = n.operatorNamespace
 
 	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx])
-	if syncState, err := n.syncObjectState(obj, &appsv1.Deployment{}, utils.SyncOptions{EnsureAbsent: ensureAbsent}); err != nil || ensureAbsent {
+	// The API server fills in Deployment defaults, so compare by hash.
+	opts := objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.HashEqual}
+	if syncState, err := n.syncObjectState(obj, &appsv1.Deployment{}, opts); err != nil || ensureAbsent {
 		return syncState, err
 	}
 
@@ -4498,7 +4507,7 @@ func DaemonSet(n ClusterPolicyController) (gpuv1.State, error) {
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		return n.syncObjectState(obj, &appsv1.DaemonSet{}, utils.SyncOptions{EnsureAbsent: true})
+		return n.syncObjectState(obj, &appsv1.DaemonSet{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	if !n.hasGPUNodes {
@@ -4694,7 +4703,11 @@ func SecurityContextConstraints(n ClusterPolicyController) (gpuv1.State, error) 
 		obj.Users[idx] = fmt.Sprintf("system:serviceaccount:%s:%s", obj.Namespace, obj.Name)
 	}
 
-	return n.syncObjectState(obj, &secv1.SecurityContextConstraints{}, utils.SyncOptions{EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx])})
+	// OpenShift fills in SCC fields that the manifest leaves empty, so compare by hash.
+	return n.syncObjectState(obj, &secv1.SecurityContextConstraints{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.HashEqual,
+	})
 }
 
 // Service creates Service object
@@ -4708,7 +4721,7 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		return n.syncObjectState(obj, &corev1.Service{}, utils.SyncOptions{EnsureAbsent: true})
+		return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	err := preprocessService(obj, n)
@@ -4717,7 +4730,8 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 		return gpuv1.NotReady, err
 	}
 
-	return n.syncObjectState(obj, &corev1.Service{}, utils.SyncOptions{})
+	// The API server fills in Service fields such as clusterIP and ipFamilies, so compare by hash.
+	return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{UpToDate: objsync.HashEqual})
 }
 
 func crdExists(n ClusterPolicyController, name string) (bool, error) {
@@ -4800,7 +4814,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		if !serviceMonitorCRDExists {
 			return gpuv1.Ready, nil
 		}
-		return n.syncObjectState(obj, &promv1.ServiceMonitor{}, utils.SyncOptions{EnsureAbsent: true})
+		return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	if n.stateNames[state] == "state-dcgm-exporter" {
@@ -4810,7 +4824,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 			if !serviceMonitorCRDExists {
 				return gpuv1.Ready, nil
 			}
-			return n.syncObjectState(obj, &promv1.ServiceMonitor{}, utils.SyncOptions{EnsureAbsent: true})
+			return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{EnsureAbsent: true})
 		}
 
 		// If Prometheus CRD is missing, skip gracefully
@@ -4855,7 +4869,9 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		obj.Spec.NamespaceSelector.MatchNames[idx] = obj.Namespace
 	}
 
-	return n.syncObjectState(obj, &promv1.ServiceMonitor{}, utils.SyncOptions{})
+	// The ServiceMonitor CRD comes from the Prometheus installation, so the live object can have
+	// fields and defaults that the vendored type does not. Compare by hash.
+	return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{UpToDate: objsync.HashEqual})
 }
 
 func transformRuntimeClassLegacy(n ClusterPolicyController, spec nodev1.RuntimeClass) (gpuv1.State, error) {
@@ -4873,7 +4889,7 @@ func transformRuntimeClassLegacy(n ClusterPolicyController, spec nodev1.RuntimeC
 
 	obj.Labels = spec.Labels
 
-	return n.syncObjectState(obj, &nodev1beta1.RuntimeClass{}, utils.SyncOptions{})
+	return n.syncObjectState(obj, &nodev1beta1.RuntimeClass{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 func transformRuntimeClass(n ClusterPolicyController, spec nodev1.RuntimeClass) (gpuv1.State, error) {
@@ -4891,7 +4907,7 @@ func transformRuntimeClass(n ClusterPolicyController, spec nodev1.RuntimeClass) 
 
 	obj.Labels = spec.Labels
 
-	return n.syncObjectState(obj, &nodev1.RuntimeClass{}, utils.SyncOptions{})
+	return n.syncObjectState(obj, &nodev1.RuntimeClass{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 func transformKataRuntimeClasses(n ClusterPolicyController) (gpuv1.State, error) {
@@ -4950,7 +4966,7 @@ func RuntimeClasses(n ClusterPolicyController) (gpuv1.State, error) {
 		// 'nvidia-legacy' runtime classes. Delete these objects if they were
 		// previously created.
 		if !n.singleton.Spec.CDI.IsEnabled() && (obj.Name == "nvidia-cdi" || obj.Name == "nvidia-legacy") {
-			if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, utils.SyncOptions{EnsureAbsent: true}); err != nil {
+			if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, objsync.Options{EnsureAbsent: true}); err != nil {
 				return gpuv1.NotReady, err
 			}
 			continue
@@ -4972,7 +4988,9 @@ func PrometheusRule(n ClusterPolicyController) (gpuv1.State, error) {
 	obj := n.resources[state].PrometheusRule.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	return n.syncObjectState(obj, &promv1.PrometheusRule{}, utils.SyncOptions{})
+	// The PrometheusRule CRD comes from the Prometheus installation, so the live object can have
+	// fields and defaults that the vendored type does not. Compare by hash.
+	return n.syncObjectState(obj, &promv1.PrometheusRule{}, objsync.Options{UpToDate: objsync.HashEqual})
 }
 
 func clearRuntimeClasses(n ClusterPolicyController, runtimeClasses []nodev1.RuntimeClass) error {
@@ -4981,7 +4999,7 @@ func clearRuntimeClasses(n ClusterPolicyController, runtimeClasses []nodev1.Runt
 		if obj.Name == "FILLED_BY_OPERATOR" {
 			obj.Name = getRuntimeClassName(&n.singleton.Spec)
 		}
-		if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, utils.SyncOptions{EnsureAbsent: true}); err != nil {
+		if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, objsync.Options{EnsureAbsent: true}); err != nil {
 			return err
 		}
 	}
@@ -5002,10 +5020,10 @@ func validateCDIDeviceListStrategy(container *corev1.Container) error {
 		DeviceListStrategyEnvName, value)
 }
 
-// syncObjectState calls utils.SyncObject with the ClusterPolicy as the owner of desired,
+// syncObjectState calls objsync.Sync with the ClusterPolicy as the owner of desired,
 // for an object that is ready as soon as it is written.
-func (n ClusterPolicyController) syncObjectState(desired, live client.Object, opts utils.SyncOptions) (gpuv1.State, error) {
-	if err := utils.SyncObject(n.ctx, n.client, n.singleton, desired, live, opts); err != nil {
+func (n ClusterPolicyController) syncObjectState(desired, live client.Object, opts objsync.Options) (gpuv1.State, error) {
+	if err := objsync.Sync(n.ctx, n.client, n.singleton, desired, live, opts); err != nil {
 		return gpuv1.NotReady, err
 	}
 	if opts.EnsureAbsent {

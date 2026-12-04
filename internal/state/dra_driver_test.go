@@ -616,12 +616,13 @@ func TestDRADriverSecondSyncSkipsUnchangedObjects(t *testing.T) {
 	cluster.UID = "cluster-uid"
 	cluster.Spec.DRADriver.ComputeDomains.Enabled = new(true)
 
-	// Only these kinds skip an unchanged object; the other kinds are still updated on
-	// every sync, so their writes are not counted.
+	// Count the writes to every kind that createOrUpdateObjs syncs, so that writes from
+	// other parts of the sync do not count.
 	countedKinds := map[string]bool{
 		"Role": true, "RoleBinding": true, "ClusterRole": true, "ClusterRoleBinding": true,
 		"ConfigMap": true, "RuntimeClass": true, "ServiceAccount": true, "DeviceClass": true,
-		"DaemonSet": true,
+		"DaemonSet": true, "Deployment": true, "Service": true, "ResourceClaimTemplate": true,
+		"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
 	}
 	var writes []string
 	recordWrite := func(verb string, object client.Object) {

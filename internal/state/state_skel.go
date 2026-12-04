@@ -23,6 +23,9 @@ import (
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/render"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -349,7 +353,7 @@ func (s *stateSkel) createOrUpdateObjs(
 		}
 
 		s.addStateSpecificLabels(desiredObj)
-		utils.SetHashAnnotation(s.client.Scheme(), desiredObj)
+		objsync.SetHashAnnotation(desiredObj)
 
 		currentObj := desiredObj.DeepCopy()
 		err := s.getObj(ctx, currentObj)
@@ -372,7 +376,11 @@ func (s *stateSkel) createOrUpdateObjs(
 			return nil, err
 		}
 
-		if utils.ContentEqual(s.client.Scheme(), desiredObj, currentObj) {
+		upToDate := objsync.HashEqual
+		if contentComparedKinds[desiredObj.GroupVersionKind().GroupKind()] {
+			upToDate = objsync.ContentEqual
+		}
+		if upToDate(s.client.Scheme(), desiredObj, currentObj) {
 			reqLogger.V(consts.LogLevelDebug).Info("Object is unchanged, so skipping update",
 				"Kind", desiredObj.GetKind(), "Name", desiredObj.GetName())
 			latest[i] = currentObj
@@ -465,17 +473,6 @@ func (s *stateSkel) mergeObjects(updated, current *unstructured.Unstructured) er
 	// when two PUT requests are specifying the resourceVersion, one of the PUTs will fail.
 	updated.SetResourceVersion(current.GetResourceVersion())
 
-	// API server bumps the generation of a Deployment whose annotations change, so dropping it would leave the
-	// Deployment not ready after every update.
-	if revision, ok := current.GetAnnotations()[deploymentRevisionAnnotation]; ok {
-		annotations := updated.GetAnnotations()
-		if annotations == nil {
-			annotations = make(map[string]string)
-		}
-		annotations[deploymentRevisionAnnotation] = revision
-		updated.SetAnnotations(annotations)
-	}
-
 	gvk := updated.GroupVersionKind()
 	if gvk.Group == "" && gvk.Kind == "ServiceAccount" {
 		return s.mergeServiceAccount(updated, current)
@@ -483,8 +480,22 @@ func (s *stateSkel) mergeObjects(updated, current *unstructured.Unstructured) er
 	return nil
 }
 
-// deploymentRevisionAnnotation is set on a Deployment by the Deployment controller.
-const deploymentRevisionAnnotation = "deployment.kubernetes.io/revision"
+// contentComparedKinds lists the kinds whose content the API server stores exactly as sent.
+// createOrUpdateObjs compares an object of these kinds with the live object, so that it also
+// reverts edits made directly to the live object. It compares every other kind by hash,
+// because the API server or an installed CRD fills in fields that the manifests leave empty.
+var contentComparedKinds = map[schema.GroupKind]bool{
+	{Group: rbacv1.GroupName, Kind: "Role"}:               true,
+	{Group: rbacv1.GroupName, Kind: "ClusterRole"}:        true,
+	{Group: rbacv1.GroupName, Kind: "RoleBinding"}:        true,
+	{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}: true,
+	{Group: corev1.GroupName, Kind: "ConfigMap"}:          true,
+	// ServiceAccount matches only because mergeObjects copies the live secrets first.
+	{Group: corev1.GroupName, Kind: "ServiceAccount"}: true,
+	// The DRA API is still gaining fields: a DeviceClass field newer than the vendored
+	// k8s.io/api is dropped before comparison.
+	{Group: resourcev1.GroupName, Kind: "DeviceClass"}: true,
+}
 
 // For Service Account, keep secrets if exists
 func (s *stateSkel) mergeServiceAccount(updated, current *unstructured.Unstructured) error {

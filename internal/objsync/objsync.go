@@ -14,19 +14,14 @@
 # limitations under the License.
 **/
 
-package utils
+// Package objsync creates, updates, and deletes the objects that the operator manages, and
+// skips an update when the live object already matches the desired object.
+package objsync
 
 import (
 	"context"
 	"fmt"
 
-	secv1 "github.com/openshift/api/security/v1"
-	"github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring"
-	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
-	nodev1 "k8s.io/api/node/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -38,23 +33,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
-// SyncOptions controls how SyncObject reconciles an object.
-type SyncOptions struct {
-	// EnsureAbsent deletes the object if it exists. By default, SyncObject ensures it is present.
+// UpToDateFunc reports whether live already matches desired, so that no update is necessary.
+type UpToDateFunc func(scheme *runtime.Scheme, desired, live client.Object) bool
+
+// Options controls how Sync reconciles an object.
+type Options struct {
+	// EnsureAbsent deletes the object if it exists. By default, Sync ensures it is present.
 	EnsureAbsent bool
 
-	// SkipUpdateIfExists leaves an existing object untouched on the create-or-update path.
-	SkipUpdateIfExists bool
+	// UpToDate decides whether Sync updates an existing object. Sync skips the update when
+	// UpToDate returns true. If UpToDate is nil, Sync updates the object on every call.
+	UpToDate UpToDateFunc
 }
 
-// SyncObject makes the cluster match desired. If EnsureAbsent is true, SyncObject deletes
-// the object. Otherwise, it adds a controlling owner reference from desired to owner, so
-// that deleting owner deletes desired. Then it creates the object, or updates it unless
-// SkipUpdateIfExists is true or ContentEqual reports no change. live must be an empty
-// object of the same type as desired.
-func SyncObject(ctx context.Context, c client.Client, owner, desired, live client.Object, opts SyncOptions) error {
+// Sync makes the cluster match desired. If EnsureAbsent is true, Sync deletes the object.
+// Otherwise, it adds a controlling owner reference from desired to owner, so that deleting
+// owner deletes desired, and stores a hash of desired in its annotations. Then it creates the
+// object, or updates it unless UpToDate reports that live already matches desired. live must
+// be an empty object of the same type as desired.
+func Sync(ctx context.Context, c client.Client, owner, desired, live client.Object, opts Options) error {
 	gvk, kindErr := apiutil.GVKForObject(desired, c.Scheme())
 	kind := gvk.Kind
 	if kindErr != nil {
@@ -80,7 +80,7 @@ func SyncObject(ctx context.Context, c client.Client, owner, desired, live clien
 	if err := controllerutil.SetControllerReference(owner, desired, c.Scheme()); err != nil {
 		return err
 	}
-	SetHashAnnotation(c.Scheme(), desired)
+	SetHashAnnotation(desired)
 
 	// Read from cache
 	err := c.Get(ctx, key, live)
@@ -96,11 +96,7 @@ func SyncObject(ctx context.Context, c client.Client, owner, desired, live clien
 		return err
 	}
 
-	if opts.SkipUpdateIfExists {
-		return nil
-	}
-
-	if ContentEqual(c.Scheme(), desired, live) {
+	if opts.UpToDate != nil && opts.UpToDate(c.Scheme(), desired, live) {
 		logger.V(consts.LogLevelDebug).Info("Identical, skipping update")
 		return nil
 	}
@@ -115,43 +111,11 @@ func SyncObject(ctx context.Context, c client.Client, owner, desired, live clien
 	return nil
 }
 
-// contentEqualKinds lists the kinds that ContentEqual compares. It holds only kinds whose
-// content the API server stores exactly as sent, so a live object matches the desired
-// object when nothing has changed.
-var contentEqualKinds = map[schema.GroupKind]bool{
-	{Group: rbacv1.GroupName, Kind: "Role"}:               true,
-	{Group: rbacv1.GroupName, Kind: "ClusterRole"}:        true,
-	{Group: rbacv1.GroupName, Kind: "RoleBinding"}:        true,
-	{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}: true,
-	{Group: corev1.GroupName, Kind: "ConfigMap"}:          true,
-	// ServiceAccount matches only because createOrUpdateObjs merges the live secrets first.
-	{Group: corev1.GroupName, Kind: "ServiceAccount"}: true,
-	{Group: nodev1.GroupName, Kind: "RuntimeClass"}:   true,
-	// Note: DRA API is still gaining fields: a DeviceClass field newer than the vendored
-	// k8s.io/api is dropped before comparison.
-	{Group: resourcev1.GroupName, Kind: "DeviceClass"}: true,
-}
-
-// hashComparedKinds lists the kinds whose live object never matches the manifest, so
-// ContentEqual compares them by a hash of the desired object instead. The API server fills
-// in DaemonSet defaults. The CRDs of ServiceMonitor and PrometheusRule come from the
-// Prometheus installation, so live objects can have fields and defaults that the vendored
-// types do not. OpenShift fills in SCC fields that the manifests leave empty.
-var hashComparedKinds = map[schema.GroupKind]bool{
-	{Group: appsv1.GroupName, Kind: "DaemonSet"}:                 true,
-	{Group: monitoring.GroupName, Kind: "ServiceMonitor"}:        true,
-	{Group: monitoring.GroupName, Kind: "PrometheusRule"}:        true,
-	{Group: secv1.GroupName, Kind: "SecurityContextConstraints"}: true,
-}
-
-// SetHashAnnotation stores a hash of obj in its annotations when ContentEqual compares its
-// kind by hash. Call it after obj is fully rendered and before it is created or updated.
-func SetHashAnnotation(scheme *runtime.Scheme, obj client.Object) {
-	gvk, err := apiutil.GVKForObject(obj, scheme)
-	if err != nil || !hashComparedKinds[gvk.GroupKind()] {
-		return
-	}
-	hash := GetObjectHash(obj)
+// SetHashAnnotation stores a hash of obj in its annotations, so that HashEqual can compare a
+// later desired object with the live object. Call it after obj is fully rendered and before
+// it is created or updated.
+func SetHashAnnotation(obj client.Object) {
+	hash := utils.GetObjectHash(obj)
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
 		annotations = make(map[string]string)
@@ -160,21 +124,28 @@ func SetHashAnnotation(scheme *runtime.Scheme, obj client.Object) {
 	obj.SetAnnotations(annotations)
 }
 
-// ContentEqual reports whether live matches desired. For a kind in contentEqualKinds, it
-// compares labels, annotations, owner references, and content. For a kind in
-// hashComparedKinds, it compares only the hash annotations. For any other kind, it returns
-// false, because the API server adds defaults that desired does not have. desired and live
-// can be typed or unstructured.
+// Exists treats every existing object as up to date, so that Sync only creates a missing
+// object and never updates it.
+func Exists(*runtime.Scheme, client.Object, client.Object) bool {
+	return true
+}
+
+// HashEqual reports whether live has the same hash annotation as desired. Use it for a kind
+// whose live object never matches the manifest, because the API server or another component
+// fills in fields. HashEqual does not detect a change that is made directly to the live object.
+// If desired has no hash, HashEqual returns false.
+func HashEqual(_ *runtime.Scheme, desired, live client.Object) bool {
+	hash := desired.GetAnnotations()[consts.NvidiaAnnotationHashKey]
+	return hash != "" && hash == live.GetAnnotations()[consts.NvidiaAnnotationHashKey]
+}
+
+// ContentEqual reports whether live matches desired in labels, annotations, owner references,
+// and content. Use it only for a kind whose content the API server stores exactly as sent. For
+// a kind that the API server fills in defaults for, ContentEqual returns false on every call.
+// desired and live can be typed or unstructured.
 func ContentEqual(scheme *runtime.Scheme, desired, live client.Object) bool {
 	gvk, err := apiutil.GVKForObject(desired, scheme)
 	if err != nil {
-		return false
-	}
-	if hashComparedKinds[gvk.GroupKind()] {
-		hash := desired.GetAnnotations()[consts.NvidiaAnnotationHashKey]
-		return hash != "" && hash == live.GetAnnotations()[consts.NvidiaAnnotationHashKey]
-	}
-	if !contentEqualKinds[gvk.GroupKind()] {
 		return false
 	}
 	if !equality.Semantic.DeepEqual(desired.GetLabels(), live.GetLabels()) ||

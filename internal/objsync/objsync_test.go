@@ -14,7 +14,7 @@
 # limitations under the License.
 **/
 
-package utils
+package objsync
 
 import (
 	"context"
@@ -89,7 +89,6 @@ func TestContentEqual(t *testing.T) {
 	annotatedRole.Annotations = map[string]string{"example.com/note": "added"}
 	ownedRole := newLiveRole("get")
 	ownedRole.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "owner", UID: "uid-owner"}}
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "svc-a", Namespace: "test-ns"}}
 	newRuntimeClass := func(handler string) *nodev1.RuntimeClass {
 		return &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "nvidia", Labels: map[string]string{"app": "test"}}, Handler: handler}
 	}
@@ -138,19 +137,6 @@ func TestContentEqual(t *testing.T) {
 	}
 	liveV1beta1DeviceClass := newV1beta1DeviceClass()
 	liveV1beta1DeviceClass.ResourceVersion = "3"
-	sccGVK := secv1.GroupVersion.WithKind("SecurityContextConstraints")
-	serviceMonitorGVK := schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor"}
-	newHashedObject := func(gvk schema.GroupVersionKind, hash string) *unstructured.Unstructured {
-		object := &unstructured.Unstructured{}
-		object.SetGroupVersionKind(gvk)
-		object.SetName("object-a")
-		if hash != "" {
-			object.SetAnnotations(map[string]string{consts.NvidiaAnnotationHashKey: hash})
-		}
-		return object
-	}
-	liveSCCWithDefaults := newHashedObject(sccGVK, "123")
-	liveSCCWithDefaults.Object["priority"] = int64(10)
 
 	testCases := map[string]struct {
 		// scheme defaults to the client-go scheme.
@@ -249,31 +235,6 @@ func TestContentEqual(t *testing.T) {
 			live:    liveV1beta1DeviceClass,
 			want:    true,
 		},
-		"SCC with the same hash and fields that OpenShift filled in": {
-			desired: newHashedObject(sccGVK, "123"),
-			live:    liveSCCWithDefaults,
-			want:    true,
-		},
-		"SCC with a different hash": {
-			desired: newHashedObject(sccGVK, "123"),
-			live:    newHashedObject(sccGVK, "456"),
-			want:    false,
-		},
-		"SCC without a hash on live": {
-			desired: newHashedObject(sccGVK, "123"),
-			live:    newHashedObject(sccGVK, ""),
-			want:    false,
-		},
-		"ServiceMonitor with the same hash": {
-			desired: newHashedObject(serviceMonitorGVK, "123"),
-			live:    newHashedObject(serviceMonitorGVK, "123"),
-			want:    true,
-		},
-		"kind that the API server defaults": {
-			desired: service,
-			live:    service.DeepCopy(),
-			want:    false,
-		},
 		"data that cannot be converted": {
 			desired: newRenderedConfigMap("not-a-map"),
 			live:    liveConfigMap,
@@ -303,25 +264,83 @@ func TestContentEqual(t *testing.T) {
 	}
 }
 
+func TestHashEqual(t *testing.T) {
+	sccGVK := secv1.GroupVersion.WithKind("SecurityContextConstraints")
+	newHashedObject := func(hash string) *unstructured.Unstructured {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(sccGVK)
+		object.SetName("object-a")
+		if hash != "" {
+			object.SetAnnotations(map[string]string{consts.NvidiaAnnotationHashKey: hash})
+		}
+		return object
+	}
+	liveWithDefaults := newHashedObject("123")
+	liveWithDefaults.Object["priority"] = int64(10)
+
+	testCases := map[string]struct {
+		desired client.Object
+		live    client.Object
+		want    bool
+	}{
+		"same hash and fields that the API server filled in": {
+			desired: newHashedObject("123"),
+			live:    liveWithDefaults,
+			want:    true,
+		},
+		"different hash": {
+			desired: newHashedObject("123"),
+			live:    newHashedObject("456"),
+			want:    false,
+		},
+		"no hash on live": {
+			desired: newHashedObject("123"),
+			live:    newHashedObject(""),
+			want:    false,
+		},
+		"no hash on desired or live": {
+			desired: newHashedObject(""),
+			live:    newHashedObject(""),
+			want:    false,
+		},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, testCase.want, HashEqual(scheme.Scheme, testCase.desired, testCase.live))
+		})
+	}
+}
+
 type syncCalls struct {
 	creates, updates, deletes int
 }
 
-func TestSyncObject(t *testing.T) {
+func TestSync(t *testing.T) {
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "test-ns", UID: "uid-owner"}}
 	owned := func(obj client.Object) client.Object {
 		require.NoError(t, controllerutil.SetControllerReference(owner, obj, scheme.Scheme))
 		return obj
 	}
+	// synced returns obj as an earlier Sync stored it.
+	synced := func(obj client.Object) client.Object {
+		owned(obj)
+		SetHashAnnotation(obj)
+		return obj
+	}
 	newServiceAccount := func(labels map[string]string) *corev1.ServiceAccount {
 		return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa-a", Namespace: "test-ns", Labels: labels}}
+	}
+	getStoredRole := func(t *testing.T, c client.Client) *rbacv1.Role {
+		stored := &rbacv1.Role{}
+		require.NoError(t, c.Get(context.Background(), client.ObjectKey{Name: "role-a", Namespace: "test-ns"}, stored))
+		return stored
 	}
 
 	testCases := map[string]struct {
 		existing  []client.Object
 		desired   client.Object
 		live      client.Object
-		opts      SyncOptions
+		opts      Options
 		failOn    string
 		wantErr   bool
 		wantCalls syncCalls
@@ -331,54 +350,71 @@ func TestSyncObject(t *testing.T) {
 		"object that should not exist and is missing": {
 			desired:   newTestRole("get"),
 			live:      &rbacv1.Role{},
-			opts:      SyncOptions{EnsureAbsent: true},
+			opts:      Options{EnsureAbsent: true},
 			wantCalls: syncCalls{},
 		},
 		"object that should not exist and is present is deleted": {
 			existing:  []client.Object{newTestRole("get")},
 			desired:   newTestRole("get"),
 			live:      &rbacv1.Role{},
-			opts:      SyncOptions{EnsureAbsent: true},
+			opts:      Options{EnsureAbsent: true},
 			wantCalls: syncCalls{deletes: 1},
 			check: func(t *testing.T, c client.Client, _ client.Object) {
 				err := c.Get(context.Background(), client.ObjectKey{Name: "role-a", Namespace: "test-ns"}, &rbacv1.Role{})
 				assert.True(t, apierrors.IsNotFound(err))
 			},
 		},
-		"missing object is created with an owner reference": {
+		"missing object is created with an owner reference and a hash": {
 			desired:   newTestRole("get"),
 			live:      &rbacv1.Role{},
+			opts:      Options{UpToDate: ContentEqual},
 			wantCalls: syncCalls{creates: 1},
 			check: func(t *testing.T, c client.Client, _ client.Object) {
-				stored := &rbacv1.Role{}
-				require.NoError(t, c.Get(context.Background(), client.ObjectKey{Name: "role-a", Namespace: "test-ns"}, stored))
+				stored := getStoredRole(t, c)
 				require.NotNil(t, metav1.GetControllerOf(stored))
 				assert.Equal(t, owner.UID, metav1.GetControllerOf(stored).UID)
+				assert.NotEmpty(t, stored.Annotations[consts.NvidiaAnnotationHashKey])
 			},
 		},
-		"SkipUpdateIfExists keeps an existing object": {
+		"Exists keeps an existing object": {
 			existing:  []client.Object{newServiceAccount(map[string]string{"version": "old"})},
 			desired:   newServiceAccount(map[string]string{"version": "new"}),
 			live:      &corev1.ServiceAccount{},
-			opts:      SyncOptions{SkipUpdateIfExists: true},
+			opts:      Options{UpToDate: Exists},
 			wantCalls: syncCalls{},
 		},
 		"unchanged object is not updated": {
+			existing:  []client.Object{synced(newTestRole("get"))},
+			desired:   newTestRole("get"),
+			live:      &rbacv1.Role{},
+			opts:      Options{UpToDate: ContentEqual},
+			wantCalls: syncCalls{},
+		},
+		"unchanged object without a hash is updated to add the hash": {
 			existing:  []client.Object{owned(newTestRole("get"))},
 			desired:   newTestRole("get"),
 			live:      &rbacv1.Role{},
-			wantCalls: syncCalls{},
+			opts:      Options{UpToDate: ContentEqual},
+			wantCalls: syncCalls{updates: 1},
+			check: func(t *testing.T, c client.Client, _ client.Object) {
+				assert.NotEmpty(t, getStoredRole(t, c).Annotations[consts.NvidiaAnnotationHashKey])
+			},
+		},
+		"unchanged object is updated when UpToDate is nil": {
+			existing:  []client.Object{synced(newTestRole("get"))},
+			desired:   newTestRole("get"),
+			live:      &rbacv1.Role{},
+			wantCalls: syncCalls{updates: 1},
 		},
 		"changed object is updated with the live resource version": {
-			existing:  []client.Object{owned(newTestRole("get"))},
+			existing:  []client.Object{synced(newTestRole("get"))},
 			desired:   newTestRole("get", "list"),
 			live:      &rbacv1.Role{},
+			opts:      Options{UpToDate: ContentEqual},
 			wantCalls: syncCalls{updates: 1},
 			check: func(t *testing.T, c client.Client, updated client.Object) {
 				assert.Equal(t, "999", updated.GetResourceVersion())
-				stored := &rbacv1.Role{}
-				require.NoError(t, c.Get(context.Background(), client.ObjectKey{Name: "role-a", Namespace: "test-ns"}, stored))
-				assert.Equal(t, []string{"get", "list"}, stored.Rules[0].Verbs)
+				assert.Equal(t, []string{"get", "list"}, getStoredRole(t, c).Rules[0].Verbs)
 			},
 		},
 		"read error is returned": {
@@ -396,9 +432,10 @@ func TestSyncObject(t *testing.T) {
 			wantCalls: syncCalls{creates: 1},
 		},
 		"update error is returned": {
-			existing:  []client.Object{owned(newTestRole("get"))},
+			existing:  []client.Object{synced(newTestRole("get"))},
 			desired:   newTestRole("get", "list"),
 			live:      &rbacv1.Role{},
+			opts:      Options{UpToDate: ContentEqual},
 			failOn:    "update",
 			wantErr:   true,
 			wantCalls: syncCalls{updates: 1},
@@ -407,7 +444,7 @@ func TestSyncObject(t *testing.T) {
 			existing:  []client.Object{newTestRole("get")},
 			desired:   newTestRole("get"),
 			live:      &rbacv1.Role{},
-			opts:      SyncOptions{EnsureAbsent: true},
+			opts:      Options{EnsureAbsent: true},
 			failOn:    "delete",
 			wantErr:   true,
 			wantCalls: syncCalls{deletes: 1},
@@ -455,7 +492,7 @@ func TestSyncObject(t *testing.T) {
 					},
 				}).Build()
 
-			err := SyncObject(context.Background(), fakeClient, owner, testCase.desired, testCase.live, testCase.opts)
+			err := Sync(context.Background(), fakeClient, owner, testCase.desired, testCase.live, testCase.opts)
 			if testCase.wantErr {
 				require.Error(t, err)
 			} else {
@@ -469,7 +506,7 @@ func TestSyncObject(t *testing.T) {
 	}
 }
 
-func TestSyncObjectComparesSCCByHash(t *testing.T) {
+func TestSyncComparesSCCByHash(t *testing.T) {
 	testScheme := runtime.NewScheme()
 	require.NoError(t, secv1.Install(testScheme))
 	owner := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "owner", UID: "uid-owner"}}
@@ -486,7 +523,7 @@ func TestSyncObjectComparesSCCByHash(t *testing.T) {
 		}).Build()
 	sync := func(desired *secv1.SecurityContextConstraints) {
 		t.Helper()
-		require.NoError(t, SyncObject(t.Context(), fakeClient, owner, desired, &secv1.SecurityContextConstraints{}, SyncOptions{}))
+		require.NoError(t, Sync(t.Context(), fakeClient, owner, desired, &secv1.SecurityContextConstraints{}, Options{UpToDate: HashEqual}))
 	}
 
 	sync(newSCC(false))
@@ -507,7 +544,7 @@ func TestSyncObjectComparesSCCByHash(t *testing.T) {
 	assert.Equal(t, 1, updates, "an SCC whose manifest changed must be updated")
 }
 
-func TestSyncObjectIgnoresAlreadyExistsAfterStaleRead(t *testing.T) {
+func TestSyncIgnoresAlreadyExistsAfterStaleRead(t *testing.T) {
 	// The read reports the object missing while the create reports it present, as when the
 	// cache has not yet seen an object that an earlier reconcile created.
 	updates := 0
@@ -526,7 +563,7 @@ func TestSyncObjectIgnoresAlreadyExistsAfterStaleRead(t *testing.T) {
 		}).Build()
 	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "test-ns", UID: "uid-owner"}}
 
-	err := SyncObject(context.Background(), fakeClient, owner, newTestRole("get"), &rbacv1.Role{}, SyncOptions{})
+	err := Sync(context.Background(), fakeClient, owner, newTestRole("get"), &rbacv1.Role{}, Options{UpToDate: ContentEqual})
 	require.NoError(t, err)
 	assert.Zero(t, updates)
 }

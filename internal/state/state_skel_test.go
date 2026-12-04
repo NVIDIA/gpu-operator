@@ -19,7 +19,6 @@ package state
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 	"testing"
 
@@ -648,45 +647,38 @@ func TestSyncObjects(t *testing.T) {
 		assert.Equal(t, 1, reads, "readiness should reuse the update response")
 	})
 
-	t.Run("keeps the Deployment revision so a ready Deployment stays ready", func(t *testing.T) {
+	t.Run("does not update an unchanged Deployment, so a ready Deployment stays ready", func(t *testing.T) {
 		scheme := driverTestScheme(t)
-		live := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "dep-a", Namespace: "test-ns", Generation: 3,
-				Annotations: map[string]string{deploymentRevisionAnnotation: "2"},
-			},
-			Status: appsv1.DeploymentStatus{ObservedGeneration: 3, UpdatedReplicas: 1, AvailableReplicas: 1},
-		}
 		updates := 0
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(&appsv1.Deployment{}).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Update: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
 					updates++
-					// The API server keeps a Deployment's generation and bumps it when its annotations change.
-					stored := &appsv1.Deployment{}
-					if err := wrappedClient.Get(ctx, client.ObjectKeyFromObject(object), stored); err != nil {
-						return err
-					}
-					generation := stored.Generation
-					if !maps.Equal(stored.Annotations, object.GetAnnotations()) {
-						generation++
-					}
-					object.SetGeneration(generation)
 					return wrappedClient.Update(ctx, object, opts...)
 				},
 			}).Build()
 		skel := &stateSkel{name: "state-driver", namespace: "test-ns", client: fakeClient, scheme: scheme}
+		desiredObjects := func() []*unstructured.Unstructured {
+			return []*unstructured.Unstructured{newDeploymentUnstructured("dep-a", "test-ns")}
+		}
 
-		syncState, err := skel.syncObjects(t.Context(), ownerDriverCR,
-			[]*unstructured.Unstructured{newDeploymentUnstructured(live.Name, live.Namespace)})
+		_, err := skel.syncObjects(t.Context(), ownerDriverCR, desiredObjects())
 		require.NoError(t, err)
-		assert.Equal(t, 1, updates, "the Deployment must be updated, so the merge runs")
-		assert.Equal(t, SyncState(SyncStateReady), syncState)
+
+		// The Deployment controller adds the revision annotation and reports a finished rollout.
 		stored := &appsv1.Deployment{}
-		require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(live), stored))
-		assert.Equal(t, "2", stored.Annotations[deploymentRevisionAnnotation])
-		assert.Equal(t, int64(3), stored.Generation, "keeping the annotation must not bump the generation")
+		require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKey{Name: "dep-a", Namespace: "test-ns"}, stored))
+		stored.Annotations["deployment.kubernetes.io/revision"] = "1"
+		require.NoError(t, fakeClient.Update(t.Context(), stored))
+		stored.Status = appsv1.DeploymentStatus{ObservedGeneration: stored.Generation, UpdatedReplicas: 1, AvailableReplicas: 1}
+		require.NoError(t, fakeClient.Status().Update(t.Context(), stored))
+		updates = 0
+
+		syncState, err := skel.syncObjects(t.Context(), ownerDriverCR, desiredObjects())
+		require.NoError(t, err)
+		assert.Zero(t, updates, "a Deployment whose manifest did not change must not be updated")
+		assert.Equal(t, SyncState(SyncStateReady), syncState)
 	})
 
 	t.Run("set controller reference error", func(t *testing.T) {
