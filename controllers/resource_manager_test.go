@@ -118,22 +118,29 @@ func TestAllAssetsHaveManifestKind(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestDCGMExporterDoesNotManageLegacyConfigMapName checks that an exporter state does not delete
-// a user ConfigMap with the old name.
+// TestDCGMExporterDoesNotManageLegacyConfigMapName checks that reconciliation leaves a
+// user-owned ConfigMap with the old exporter name alone, even when the exporter is disabled.
 func TestDCGMExporterDoesNotManageLegacyConfigMapName(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		name := "disabled"
 		if enabled {
 			name = "enabled"
 		}
+
 		t.Run(name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, corev1.AddToScheme(scheme))
+
 			userConfigMap := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter-config", Namespace: "gpu-operator", Labels: map[string]string{"owner": "user"}},
-				Data:       map[string]string{"user-data": "preserve-me"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "nvidia-dcgm-exporter-config",
+					Namespace: "gpu-operator",
+					Labels:    map[string]string{"owner": "user"},
+				},
+				Data: map[string]string{"user-data": "preserve-me"},
 			}
 			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(userConfigMap.DeepCopy()).Build()
+
 			controller := &ClusterPolicyController{
 				client: k8sClient,
 				ctx:    context.Background(),
@@ -143,16 +150,21 @@ func TestDCGMExporterDoesNotManageLegacyConfigMapName(t *testing.T) {
 				}},
 			}
 
+			// Load the exporter assets and confirm the old ConfigMap is absent from them.
 			resources, _ := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
 			require.Empty(t, resources.ConfigMaps)
+
 			controller.resources = []Resources{resources}
 			controller.stateNames = []string{"state-dcgm-exporter"}
 			controller.idx = 0
+
 			_, err := ConfigMaps(*controller)
 			require.NoError(t, err)
 
+			// Reconciliation should preserve both the labels and the contents.
+			key := types.NamespacedName{Namespace: userConfigMap.Namespace, Name: userConfigMap.Name}
 			actual := &corev1.ConfigMap{}
-			require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: userConfigMap.Namespace, Name: userConfigMap.Name}, actual))
+			require.NoError(t, k8sClient.Get(context.Background(), key, actual))
 			require.Equal(t, userConfigMap.Labels, actual.Labels)
 			require.Equal(t, userConfigMap.Data, actual.Data)
 		})
