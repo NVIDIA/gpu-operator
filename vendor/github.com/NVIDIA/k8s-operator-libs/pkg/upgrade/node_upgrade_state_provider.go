@@ -28,6 +28,12 @@ import (
 	"github.com/NVIDIA/k8s-operator-libs/pkg/consts"
 )
 
+// Interval and timeout for reading a Node until a patch shows in the cache.
+const (
+	pollInterval = 10 * time.Millisecond
+	pollTimeout  = 10 * time.Second
+)
+
 // NodeUpgradeStateProvider allows for synchronized operations on node objects and ensures that the node,
 // got from the provider, always has the up-to-date upgrade state
 type NodeUpgradeStateProvider interface {
@@ -71,7 +77,7 @@ func (p *NodeUpgradeStateProviderImpl) GetNode(ctx context.Context, nodeName str
 // The function then waits for the operator cache to get updated
 func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeState(
 	ctx context.Context, node *corev1.Node, newNodeState string) error {
-	p.Log.V(consts.LogLevelInfo).Info("Updating node upgrade state",
+	p.Log.V(consts.LogLevelDebug).Info("Updating node upgrade state",
 		"node", node.Name,
 		"new state", newNodeState)
 
@@ -82,7 +88,7 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeState(
 	err := p.K8sClient.Patch(ctx, node, patch)
 	if err != nil {
 		p.Log.V(consts.LogLevelError).Error(err, "Failed to patch node state label on a node object",
-			"node", node,
+			"node", node.Name,
 			"state", newNodeState)
 		logEventf(p.eventRecorder, node, corev1.EventTypeWarning, GetEventReason(),
 			"Failed to update node state label to %s, %s", newNodeState, err.Error())
@@ -97,13 +103,10 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeState(
 	// so we wait until it's synced.
 	// That way, since only one call to reconcile at a time is allowed for upgrade controller, each new update
 	// will have the updated node object in the cache.
-	timeoutCtx, cancel := context.WithTimeout(ctx, time.Second*10)
-	defer cancel()
-	//nolint:staticcheck
-	err = wait.PollImmediateUntil(time.Second, func() (bool, error) {
-		p.Log.V(consts.LogLevelDebug).Info("Requesting node object to see if operator cache has updated",
-			"node", node.Name)
-		err := p.K8sClient.Get(timeoutCtx, types.NamespacedName{Name: node.Name}, node)
+	p.Log.V(consts.LogLevelDebug).Info("Waiting until the operator cache shows the node update",
+		"node", node.Name)
+	err = wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool, error) {
+		err := p.K8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, node)
 		if err != nil {
 			return false, err
 		}
@@ -114,11 +117,14 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeState(
 			return false, nil
 		}
 		return true, nil
-	}, timeoutCtx.Done())
+	})
+	if wait.Interrupted(err) {
+		err = fmt.Errorf("client did not show the update of node %s within %s: %w", node.Name, pollTimeout, err)
+	}
 
 	if err != nil {
 		p.Log.V(consts.LogLevelError).Error(err, "Error while waiting on node label update",
-			"node", node,
+			"node", node.Name,
 			"state", newNodeState)
 		logEventf(p.eventRecorder, node, corev1.EventTypeWarning, GetEventReason(),
 			"Failed to update node state label to %s, %s", newNodeState, err.Error())
@@ -137,7 +143,7 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeState(
 // The function then waits for the operator cache to get updated
 func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeAnnotation(
 	ctx context.Context, node *corev1.Node, key string, value string) error {
-	p.Log.V(consts.LogLevelInfo).Info("Updating node upgrade annotation",
+	p.Log.V(consts.LogLevelDebug).Info("Updating node upgrade annotation",
 		"node", node.Name,
 		"annotationKey", key,
 		"annotationValue", value)
@@ -152,7 +158,7 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeAnnotation(
 	err := p.K8sClient.Patch(ctx, node, patch)
 	if err != nil {
 		p.Log.V(consts.LogLevelError).Error(err, "Failed to patch node state annotation on a node object",
-			"node", node,
+			"node", node.Name,
 			"annotationKey", key,
 			"annotationValue", value)
 		logEventf(p.eventRecorder, node, corev1.EventTypeWarning, GetEventReason(),
@@ -168,13 +174,10 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeAnnotation(
 	// so we wait until it's synced.
 	// That way, since only one call to reconcile at a time is allowed for upgrade controller, each new update
 	// will have the updated node object in the cache.
-	timeoutCtx, cancel := context.WithTimeout(ctx, time.Second*10)
-	defer cancel()
-	//nolint:staticcheck
-	err = wait.PollImmediateUntil(time.Second, func() (bool, error) {
-		p.Log.V(consts.LogLevelDebug).Info("Requesting node object to see if operator cache has updated",
-			"node", node.Name)
-		err := p.K8sClient.Get(timeoutCtx, types.NamespacedName{Name: node.Name}, node)
+	p.Log.V(consts.LogLevelDebug).Info("Waiting until the operator cache shows the node update",
+		"node", node.Name)
+	err = wait.PollUntilContextTimeout(ctx, pollInterval, pollTimeout, true, func(ctx context.Context) (bool, error) {
+		err := p.K8sClient.Get(ctx, types.NamespacedName{Name: node.Name}, node)
 		if err != nil {
 			return false, err
 		}
@@ -194,17 +197,20 @@ func (p *NodeUpgradeStateProviderImpl) ChangeNodeUpgradeAnnotation(
 			return false, nil
 		}
 		return true, nil
-	}, timeoutCtx.Done())
+	})
+	if wait.Interrupted(err) {
+		err = fmt.Errorf("client did not show the update of node %s within %s: %w", node.Name, pollTimeout, err)
+	}
 
 	if err != nil {
 		p.Log.V(consts.LogLevelError).Error(err, "Error while waiting on node annotation update",
-			"node", node,
+			"node", node.Name,
 			"annotationKey", key,
 			"annotationValue", value)
 		logEventf(p.eventRecorder, node, corev1.EventTypeWarning, GetEventReason(),
 			"Failed to update node annotation to %s=%s: %s", key, value, err.Error())
 	} else {
-		p.Log.V(consts.LogLevelInfo).Info("Successfully changed node upgrade state annotation",
+		p.Log.V(consts.LogLevelDebug).Info("Successfully changed node upgrade state annotation",
 			"node", node.Name,
 			"annotationKey", key,
 			"annotationValue", value)
