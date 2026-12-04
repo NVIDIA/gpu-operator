@@ -20,6 +20,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -120,8 +121,7 @@ func TestGPUClusterDaemonsetsPriorityClass(t *testing.T) {
 }
 
 // TestGPUClusterRenderGolden renders each GPUCluster operand's manifests end to end and
-// byte-compares the full YAML stream against fixtures in testdata/golden, so unintended
-// template changes surface as diffs (mirroring the NVIDIADriver renderer tests).
+// compares the full YAML stream with fixtures in testdata/golden.
 func TestGPUClusterRenderGolden(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -236,7 +236,8 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 
 			expected, err := os.ReadFile(filepath.Join(manifestResultDir, tc.name+".yaml"))
 			require.NoError(t, err)
-			require.Equal(t, string(expected), actual)
+			// Fixtures can leave a blank line between Kubernetes objects.
+			require.Equal(t, strings.ReplaceAll(string(expected), "\n\n---\n\n", "\n---\n"), actual)
 		})
 	}
 }

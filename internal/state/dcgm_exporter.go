@@ -79,6 +79,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		remoteHostEngine = dcgmRemoteHostEngine
 	}
 
+	// Use the image's default CSV unless the user selects a custom ConfigMap.
 	collectors := dcgmExporterDefaultCollectors
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
