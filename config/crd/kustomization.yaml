@@ -5,6 +5,9 @@ resources:
 - bases/nvidia.com_clusterpolicies.yaml
 - bases/nvidia.com_nvidiadrivers.yaml
 - bases/nvidia.com_gpuclusters.yaml
+- external/resource.nvidia.com_computedomains.yaml
+- external/resource.nvidia.com_computedomaincliques.yaml
+- external/resource.nvidia.com_computedomaindaemonsets.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patchesStrategicMerge:

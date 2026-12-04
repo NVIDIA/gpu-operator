@@ -98,6 +98,8 @@ operator:
   cleanupCRD: false
   # upgrade CRD on chart upgrade, requires --disable-openapi-validation flag
   # to be passed during helm upgrade.
+  # The hook upgrades external DRA CRDs only when gpuCluster.deployCR=true.
+  # When managing GPUCluster outside Helm, apply the DRA CRDs separately.
   upgradeCRD: true
   tolerations:
   - key: "node-role.kubernetes.io/control-plane"
@@ -623,13 +625,15 @@ gpuCluster:
 # is managed by the GPUCluster CR (rendered only when
 # gpuCluster.deployCR=true).
 draDriver:
-  repository: nvcr.io/nvidia
+  repository: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia
   image: dra-driver-nvidia-gpu
-  version: v0.5.1
+  version: v0.6.0-dev-5da6f625
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   # featureGates toggles DRA driver feature gates; rendered as FEATURE_GATES.
   # e.g. featureGates: {MPSSupport: true, NVMLDeviceHealthCheck: true}
+  # Enable the gates you need individually. AllAlpha=true enables conflicting
+  # gates unless you explicitly disable them.
   featureGates: {}
   # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com
   # capability (the gpus container of the kubelet-plugin DaemonSet). It is
@@ -646,6 +650,31 @@ draDriver:
   # container.
   computeDomains:
     enabled: true
+    # These settings follow the DRA v0.6.0 development image above.
+    # Static IMEX is alpha and disabled unless its feature gates are enabled.
+    # Drain workloads and remove existing ComputeDomains before changing lifecycle.
+    imex:
+      # Empty uses IMEX_DAEMON_LIFECYCLE from the operand environment, then falls
+      # back to legacy IMEX_MODE=hostManaged or perComputeDomain.
+      # Other values: static, hostManaged.
+      # When upgrading, replace imex.mode: hostManaged with daemonLifecycle: hostManaged.
+      # static requires ComputeDomainDaemonSet and ComputeDomainChannelReservations;
+      # hostManaged requires HostManagedIMEXDaemon in draDriver.featureGates.
+      # To leave static mode, first drain ComputeDomain workloads and remove their
+      # ComputeDomains. Run kubectl delete computedomaindaemonset default and wait
+      # for the static daemons to terminate before changing daemonLifecycle or
+      # disabling ComputeDomainDaemonSet. Otherwise the static daemons keep running.
+      daemonLifecycle: ""
+      # Relative to the driver root; used only for hostManaged readiness checks.
+      hostSocketPath: /etc/nvidia-imex/imex_ctrl.sock
+      # Per-clique channel limit (1-2048). Channel reservations require at least
+      # two channels because channel 0 is reserved for legacy claims.
+      # Before disabling ComputeDomainChannelReservations, drain ComputeDomain
+      # workloads and remove their shared-channel ResourceClaims.
+      maxChannels: 2048
+      # nvidia-imex settings for perComputeDomain daemons. For static daemons,
+      # configure the administrator-managed ComputeDomainDaemonSet instead.
+      config: {}
     # controller overrides env/resources for the compute-domain controller Deployment.
     # Scheduling is opinionated and not configurable here. All fields are optional:
     controller: {}
