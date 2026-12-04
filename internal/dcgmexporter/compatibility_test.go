@@ -37,7 +37,7 @@ func TestUsesDedicatedHealth(t *testing.T) {
 		"dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed": false,
 	} {
 		t.Run(image, func(t *testing.T) {
-			require.Equal(t, want, UsesDedicatedHealth(image))
+			require.Equal(t, want, usesDedicatedHealth(image))
 		})
 	}
 }

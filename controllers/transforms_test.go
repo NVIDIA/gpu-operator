@@ -17,6 +17,7 @@
 package controllers
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -2171,13 +2172,16 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	config, options, err := renderClusterPolicyDCGMExporterConfig(spec, spec.DCGMExporter.IsHostNetworkEnabled(), true)
-	dcgmexporter.ApplyInitialDeploymentDefaults(container, true, options.HostNetwork)
+	hostEngine := ""
+	if spec.DCGM.IsEnabled() {
+		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
+	}
+	resolved, err := dcgmexporter.ResolveExporterConfig("dcgm-exporter:4.10.0", &spec.DCGMExporter, hostEngine, false)
 	require.NoError(t, err)
 	if expected.Spec.Template.Annotations == nil {
 		expected.Spec.Template.Annotations = make(map[string]string)
 	}
-	expected.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(config)
+	expected.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
 	expected.Spec.Template.Spec.Volumes = append(expected.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: dcgmexporter.ConfigVolumeName,
 		VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
@@ -2189,6 +2193,7 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 			}},
 		}},
 	})
+	resolved.ApplyContainerDefaults(container)
 	return expected
 }
 

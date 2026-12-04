@@ -21,7 +21,6 @@ import (
 	"maps"
 	"path/filepath"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,7 +70,6 @@ func NewStateDCGMExporter(
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
-	dedicatedHealth := dcgmexporter.UsesDedicatedHealth(imagePath)
 
 	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
@@ -100,27 +98,19 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		serviceMonitorEnabled = false
 	}
 
-	configOptions := dcgmexporter.ConfigOptionsFromSpec(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
-	defaults := &corev1.Container{}
-	dcgmexporter.ApplyInitialDeploymentDefaults(defaults, dedicatedHealth, configOptions.HostNetwork)
+	resolved, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	if err != nil {
+		return nil, err
+	}
+
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	env := spec.Env
-	if dedicatedHealth {
-		if err := dcgmexporter.ValidateUserOverrides(spec.Args, spec.Env); err != nil {
+	if resolved.ConfigFilePath != "" {
+		if err := dcgmexporter.ValidateConfigAnnotation(resolved.ConfigYAML, podAnnotations); err != nil {
 			return nil, err
 		}
-		exporterConfig, err := dcgmexporter.RenderConfig(configOptions)
-		if err != nil {
-			return nil, err
-		}
-		if err := dcgmexporter.ValidateConfigAnnotation(exporterConfig, podAnnotations); err != nil {
-			return nil, err
-		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(exporterConfig)
-	} else {
-		env = dcgmexporter.LegacyEnv(configOptions, env)
+		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
 	}
 
 	serviceType := "ClusterIP"
@@ -136,26 +126,26 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
-		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
-		Daemonsets:                   &daemonsets,
-		DedicatedHealth:              dedicatedHealth,
-		Env:                          env,
-		Namespace:                    s.namespace,
-		OpenshiftVersion:             openshiftVersion,
-		ResourceClaimAPIVersion:      apiVersion,
-		ConfigFileEnvName:            dcgmexporter.ConfigFileEnvName,
+		DCGMExporter: &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
+		Daemonsets:   &daemonsets,
+
+		Env:                     resolved.Env,
+		Namespace:               s.namespace,
+		OpenshiftVersion:        openshiftVersion,
+		ResourceClaimAPIVersion: apiVersion,
+
 		ConfigFileDirectory:          dcgmexporter.ConfigFileDirectory,
 		ConfigFileName:               dcgmexporter.ConfigFileName,
-		ConfigFilePath:               dcgmexporter.ConfigFilePath,
+		ConfigFilePath:               resolved.ConfigFilePath,
 		ConfigVolumeName:             dcgmexporter.ConfigVolumeName,
 		ConfigAnnotation:             dcgmexporter.ConfigAnnotation,
 		PodAnnotations:               podAnnotations,
-		HPCJobMappingDir:             configOptions.HPCJobMappingDir,
+		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  configOptions.HostNetwork,
+		HostNetwork:                  resolved.Options.HostNetwork,
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
-		ContainerDefaults:            defaults,
+		ContainerDefaults:            &resolved.ContainerDefaults,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

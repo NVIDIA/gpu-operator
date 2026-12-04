@@ -98,10 +98,10 @@ type dcgmExporterRenderData struct {
 	// on vanilla Kubernetes.
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
-	ResourceClaimAPIVersion      string
-	DedicatedHealth              bool
-	Env                          []nvidiav1.EnvVar
-	ConfigFileEnvName            string
+	ResourceClaimAPIVersion string
+
+	Env []nvidiav1.EnvVar
+
 	ConfigFileDirectory          string
 	ConfigFileName               string
 	ConfigFilePath               string

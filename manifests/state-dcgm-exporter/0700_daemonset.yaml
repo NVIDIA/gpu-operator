@@ -88,10 +88,6 @@ spec:
         - name: {{ .Name }}
           value: {{ .Value | quote }}
         {{- end }}
-        {{- if .DedicatedHealth }}
-        - name: {{ .ConfigFileEnvName }}
-          value: {{ .ConfigFilePath | quote }}
-        {{- end }}
         securityContext:
           privileged: true
         ports: {{ .ContainerDefaults.Ports | toJson }}
@@ -110,7 +106,7 @@ spec:
           claims:
           - name: admin-gpus
         volumeMounts:
-        {{- if .DedicatedHealth }}
+        {{- if .ConfigFilePath }}
         - name: {{ .ConfigVolumeName }}
           readOnly: true
           mountPath: {{ .ConfigFileDirectory }}
@@ -129,7 +125,7 @@ spec:
           mountPath: {{ .HPCJobMappingDir }}
         {{- end }}
       volumes:
-      {{- if .DedicatedHealth }}
+      {{- if .ConfigFilePath }}
       - name: {{ .ConfigVolumeName }}
         downwardAPI:
           items:

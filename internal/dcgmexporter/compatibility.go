@@ -38,9 +38,9 @@ var (
 	dedicatedHealthVersion = semver.MustParse("4.10.0")
 )
 
-// UsesDedicatedHealth reports whether the image tag selects the exporter health listener.
+// usesDedicatedHealth reports whether the image tag selects the exporter health listener.
 // Untagged digests and opaque tags retain the existing metrics listener probes.
-func UsesDedicatedHealth(image string) bool {
+func usesDedicatedHealth(image string) bool {
 	reference, err := ref.New(image)
 	if err != nil {
 		return false
@@ -104,8 +104,8 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	return env
 }
 
-// ApplyInitialDeploymentDefaults installs the ports and probes for the selected exporter.
-func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth, hostNetwork bool) {
+// applyInitialDeploymentDefaults installs the ports and probes for the selected exporter.
+func applyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth, hostNetwork bool) {
 	port := intstr.FromInt32(legacyMetricsPort)
 	healthPath, readyPath, host := "/health", "/health", ""
 
@@ -143,4 +143,11 @@ func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth
 	container.LivenessProbe = probe(healthPath)
 	container.LivenessProbe.PeriodSeconds = 5
 	container.ReadinessProbe = probe(readyPath)
+}
+
+// resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
+func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
+	resolved := ResolvedConfig{Options: options, Env: LegacyEnv(options, overrides)}
+	applyInitialDeploymentDefaults(&resolved.ContainerDefaults, false, resolved.Options.HostNetwork)
+	return resolved
 }
