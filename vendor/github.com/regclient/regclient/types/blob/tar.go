@@ -22,9 +22,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/opencontainers/go-digest"
-
-	"github.com/regclient/regclient/internal/limitread"
 	"github.com/regclient/regclient/pkg/archive"
 	"github.com/regclient/regclient/types/errs"
 )
@@ -35,59 +32,35 @@ type TarReader = *BTarReader
 // BTarReader is used to read individual files from an image layer.
 type BTarReader struct {
 	BCommon
-	origRdr  io.Reader
-	reader   io.Reader
-	digester digest.Digester
-	tr       *tar.Reader
+	br *BReader
+	tr *tar.Reader
 }
 
 // NewTarReader creates a BTarReader.
 // Typically a BTarReader will be created using BReader.ToTarReader().
 func NewTarReader(opts ...Opts) *BTarReader {
-	bc := blobConfig{}
-	for _, opt := range opts {
-		opt(&bc)
+	blobRdr := NewReader(opts...)
+	return &BTarReader{
+		BCommon: blobRdr.BCommon,
+		br:      blobRdr,
 	}
-	tr := BTarReader{
-		BCommon: BCommon{
-			desc:      bc.desc,
-			r:         bc.r,
-			rawHeader: bc.header,
-			resp:      bc.resp,
-		},
-		origRdr: bc.rdr,
-	}
-	if bc.rdr != nil {
-		tr.blobSet = true
-		tr.digester = tr.desc.DigestAlgo().Digester()
-		rdr := bc.rdr
-		if tr.desc.Size > 0 {
-			rdr = &limitread.LimitRead{
-				Reader: rdr,
-				Limit:  tr.desc.Size,
-			}
-		}
-		tr.reader = io.TeeReader(rdr, tr.digester.Hash())
-	}
-	return &tr
 }
 
 // Close attempts to close the reader and populates/validates the digest.
 func (tr *BTarReader) Close() error {
-	// attempt to close if available in original reader
-	if trc, ok := tr.origRdr.(io.Closer); ok && trc != nil {
-		return trc.Close()
-	}
-	return nil
+	err := tr.br.Close()
+	// populate digest and other common fields from the blob reader
+	tr.BCommon = tr.br.BCommon
+	return err
 }
 
 // GetTarReader returns the tar.Reader for the blob.
 func (tr *BTarReader) GetTarReader() (*tar.Reader, error) {
-	if tr.reader == nil {
+	if tr.br == nil {
 		return nil, fmt.Errorf("blob has no reader defined")
 	}
 	if tr.tr == nil {
-		dr, err := archive.Decompress(tr.reader)
+		dr, err := archive.Decompress(tr.br)
 		if err != nil {
 			return nil, err
 		}
@@ -104,17 +77,9 @@ func (tr *BTarReader) RawBody() ([]byte, error) {
 	if tr.tr != nil {
 		return []byte{}, fmt.Errorf("RawBody cannot be returned after TarReader returned")
 	}
-	b, err := io.ReadAll(tr.reader)
+	b, err := io.ReadAll(tr.br)
 	if err != nil {
 		return b, err
-	}
-	if tr.digester != nil {
-		dig := tr.digester.Digest()
-		tr.digester = nil
-		if tr.desc.Digest.String() != "" && dig != tr.desc.Digest {
-			return b, fmt.Errorf("%w, expected %s, received %s", errs.ErrDigestMismatch, tr.desc.Digest.String(), dig.String())
-		}
-		tr.desc.Digest = dig
 	}
 	err = tr.Close()
 	return b, err
@@ -165,15 +130,6 @@ func (tr *BTarReader) ReadFile(filename string) (*tar.Header, io.Reader, error) 
 	// EOF encountered
 	if whiteout {
 		return nil, nil, errs.ErrFileDeleted
-	}
-	if tr.digester != nil {
-		_, _ = io.Copy(io.Discard, tr.reader) // process/digest any trailing bytes from reader
-		dig := tr.digester.Digest()
-		tr.digester = nil
-		if tr.desc.Digest.String() != "" && dig != tr.desc.Digest {
-			return nil, nil, fmt.Errorf("%w, expected %s, received %s", errs.ErrDigestMismatch, tr.desc.Digest.String(), dig.String())
-		}
-		tr.desc.Digest = dig
 	}
 	return nil, nil, errs.ErrFileNotFound
 }
