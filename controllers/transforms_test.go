@@ -2114,7 +2114,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
-			input := tc.ds.DaemonSet.DeepCopy()
+			input := tc.ds.DeepCopy()
 			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
 			require.NoError(t, err)
 			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec)
