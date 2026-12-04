@@ -36,6 +36,26 @@ const (
 	nfdOSTreeVersionLabelKey = "feature.node.kubernetes.io/system-os_release.OSTREE_VERSION"
 )
 
+// DriverNodeLabelKeys returns the Node labels that NVIDIADriver reconciliation
+// reads, other than the NVIDIADriver node selector keys. The NVIDIADriver
+// controller ignores changes to all other Node labels. A Node label that
+// getNodePools or the driver DaemonSet nodeSelector reads must be in this list,
+// or changes to that label do not trigger reconciliation.
+func DriverNodeLabelKeys() []string {
+	return []string{
+		consts.GPUPresentLabel,
+		consts.NVIDIADriverOwnerLabel,
+		// Set in the driver DaemonSet nodeSelector (manifests/state-driver/0500_daemonset.yaml).
+		"nvidia.com/gpu.deploy.driver",
+		"nvidia.com/gpu.deploy.vgpu-manager",
+		nfdOSReleaseIDLabelKey,
+		nfdOSVersionIDLabelKey,
+		nfdOSVersionIDMajorLabelKey,
+		nfdKernelLabelKey,
+		nfdOSTreeVersionLabelKey,
+	}
+}
+
 // TODO: move this code to it's own module?
 type nodePool struct {
 	name         string
@@ -57,6 +77,9 @@ type nodePool struct {
 //
 // Each nodePool object contains information needed to identify the corresonding node pool.
 // Most importantly, it contains a nodeSelector used to identify the node pool.
+//
+// A Node label read here must be in DriverNodeLabelKeys, or changes to that
+// label do not trigger NVIDIADriver reconciliation.
 func getNodePools(ctx context.Context, k8sClient client.Client, cr *nvidiav1alpha1.NVIDIADriver, openshift bool) ([]nodePool, error) {
 	nodePoolMap := make(map[string]nodePool)
 

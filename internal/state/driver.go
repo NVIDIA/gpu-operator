@@ -72,6 +72,7 @@ type driverRuntimeSpec struct {
 	OpenshiftVersion              string
 	OpenshiftDriverToolkitEnabled bool
 	OpenshiftProxySpec            *configv1.ProxySpec
+	ContainerRuntime              string
 }
 
 type openshiftSpec struct {
@@ -345,6 +346,13 @@ func (s *stateDriver) getManifestObjects(ctx context.Context, cr *nvidiav1alpha1
 
 	openshiftDTKMap := clusterInfo.GetOpenshiftDriverToolkitImages()
 
+	if !cr.Spec.UsePrecompiledDrivers() {
+		runtimeSpec.ContainerRuntime, err = clusterInfo.GetContainerRuntime()
+		if err != nil {
+			return nil, fmt.Errorf("failed to retrieve container runtime: %w", err)
+		}
+	}
+
 	// Render kubernetes objects for each node pool.
 	// We deploy one DaemonSet per node pool.
 	var objs []*unstructured.Unstructured
@@ -383,7 +391,7 @@ func (s *stateDriver) getManifestObjects(ctx context.Context, cr *nvidiav1alpha1
 			}
 		}
 
-		renderData.AdditionalConfigs, err = s.getDriverAdditionalConfigs(ctx, cr, clusterInfo, nodePool)
+		renderData.AdditionalConfigs, err = s.getDriverAdditionalConfigs(ctx, cr, runtimeSpec, nodePool)
 		if err != nil {
 			return nil, fmt.Errorf("failed to construct additional configs for node pool %q: %w", nodePool.name, err)
 		}

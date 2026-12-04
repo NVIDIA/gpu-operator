@@ -17,6 +17,7 @@
 package controllers
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -1455,6 +1456,68 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
+	cases := map[string]struct {
+		existing    map[string]string
+		annotations map[string]string
+		expected    map[string]string
+	}{
+		"no annotations": {},
+		"preserve defaults without custom annotations": {
+			existing: map[string]string{"prometheus.io/scrape": "true"},
+			expected: map[string]string{"prometheus.io/scrape": "true"},
+		},
+		"initialize annotations": {
+			annotations: map[string]string{"prometheus.io/port": "9400"},
+			expected:    map[string]string{"prometheus.io/port": "9400"},
+		},
+		"merge custom annotations with defaults": {
+			existing: map[string]string{"prometheus.io/scrape": "true"},
+			annotations: map[string]string{
+				"prometheus.io/port": "9400",
+				"prometheus.io/path": "/metrics",
+			},
+			expected: map[string]string{
+				"prometheus.io/scrape": "true",
+				"prometheus.io/port":   "9400",
+				"prometheus.io/path":   "/metrics",
+			},
+		},
+		"custom annotations override defaults": {
+			existing:    map[string]string{"prometheus.io/scrape": "true"},
+			annotations: map[string]string{"prometheus.io/scrape": "false"},
+			expected:    map[string]string{"prometheus.io/scrape": "false"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, serviceSpec := range []*gpuv1.DCGMExporterServiceConfig{nil, {
+				Type:                  corev1.ServiceTypeClusterIP,
+				InternalTrafficPolicy: ptr.To(corev1.ServiceInternalTrafficPolicyLocal),
+			}} {
+				service := &corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+				}
+				service = service.DeepCopy()
+				config := &gpuv1.ClusterPolicySpec{
+					DCGMExporter: gpuv1.DCGMExporterSpec{
+						Annotations: tc.annotations,
+						ServiceSpec: serviceSpec,
+					},
+				}
+				for range 2 {
+					require.NoError(t, TransformDCGMExporterService(service, config))
+					assert.Equal(t, tc.expected, service.Annotations)
+					if serviceSpec != nil {
+						assert.Equal(t, serviceSpec.Type, service.Spec.Type)
+						assert.Equal(t, serviceSpec.InternalTrafficPolicy, service.Spec.InternalTrafficPolicy)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestTransformDCGMExporter(t *testing.T) {
 	testCases := []struct {
 		description      string
@@ -2466,12 +2529,6 @@ func TestTransformCCManager(t *testing.T) {
 }
 
 func TestTransformVGPUDeviceManager(t *testing.T) {
-	originalDefaultWorkload := defaultGPUWorkloadConfig
-	defaultGPUWorkloadConfig = "container"
-	t.Cleanup(func() {
-		defaultGPUWorkloadConfig = originalDefaultWorkload
-	})
-
 	resources := corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("100m"),
@@ -3149,7 +3206,7 @@ func TestTransformValidatorComponent(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: defaultGPUWorkloadConfig},
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: "container"},
 					{Name: "foo", Value: "bar"},
 				},
 				SecurityContext: &corev1.SecurityContext{
@@ -3205,8 +3262,36 @@ func TestTransformValidatorComponent(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: defaultGPUWorkloadConfig},
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: "container"},
 					{Name: "foo", Value: "bar"},
+				},
+				SecurityContext: &corev1.SecurityContext{
+					RunAsUser: rootUID,
+				},
+			}),
+		},
+		{
+			description: "vfio-pci validation with sandbox defaultWorkload override",
+			pod:         NewPod().WithInitContainer(corev1.Container{Name: "vfio-pci-validation"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+					Enabled:         new(true),
+					DefaultWorkload: gpuWorkloadConfigVMPassthrough,
+				},
+				Validator: gpuv1.ValidatorSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "gpu-operator-validator",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+				},
+			},
+			component: "vfio-pci",
+			expectedPod: NewPod().WithInitContainer(corev1.Container{
+				Name:            "vfio-pci-validation",
+				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: []corev1.EnvVar{
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: gpuWorkloadConfigVMPassthrough},
 				},
 				SecurityContext: &corev1.SecurityContext{
 					RunAsUser: rootUID,
@@ -5501,4 +5586,31 @@ func TestApplyCommonDaemonsetMetadataLogging(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The upgrade controller selects ClusterPolicy driver pods by the component label, so DTK must
+// keep it even though it renames the app label per RHCOS version.
+func TestTransformOpenShiftDriverToolkitKeepsComponentLabel(t *testing.T) {
+	driverLabels := map[string]string{
+		DriverLabelKey:       DriverLabelValue,
+		AppComponentLabelKey: DriverAppComponentLabelValue,
+	}
+	ds := NewDaemonset().
+		WithName(commonDriverDaemonsetName).
+		WithContainer(corev1.Container{Name: "nvidia-driver-ctr"}).
+		WithContainer(corev1.Container{Name: "openshift-driver-toolkit-ctr"})
+	ds.Labels = maps.Clone(driverLabels)
+	ds.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{DriverLabelKey: DriverLabelValue}}
+	ds.Spec.Template.Labels = maps.Clone(driverLabels)
+	ds.Spec.Template.Spec.NodeSelector = map[string]string{}
+
+	n := ClusterPolicyController{}
+	n.ocpDriverToolkit.enabled = true
+	n.ocpDriverToolkit.currentRhcosVersion = "413.92.202304252344-0"
+
+	require.NoError(t, transformOpenShiftDriverToolkitContainer(ds.DaemonSet, &gpuv1.ClusterPolicySpec{}, n, "nvidia-driver-ctr"))
+
+	require.NotEqual(t, DriverLabelValue, ds.Spec.Template.Labels[DriverLabelKey])
+	require.Equal(t, DriverAppComponentLabelValue, ds.Labels[AppComponentLabelKey])
+	require.Equal(t, DriverAppComponentLabelValue, ds.Spec.Template.Labels[AppComponentLabelKey])
 }
