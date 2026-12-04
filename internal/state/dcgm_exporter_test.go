@@ -493,7 +493,10 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 				svc := findByKind(objs, "Service")
 				require.NotNil(t, svc)
 				assert.Equal(t, tc.expected, svc.GetAnnotations())
-				assert.Equal(t, tc.annotations, findDaemonSet(t, objs).Spec.Template.Annotations)
+				podAnnotations := findDaemonSet(t, objs).Spec.Template.Annotations
+				require.NotEmpty(t, podAnnotations[dcgmexporter.ConfigAnnotation])
+				delete(podAnnotations, dcgmexporter.ConfigAnnotation)
+				assert.Equal(t, tc.annotations, podAnnotations)
 			}
 		})
 	}
