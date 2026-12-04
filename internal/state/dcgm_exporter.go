@@ -40,7 +40,6 @@ const (
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
 	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
-	dcgmExporterCustomCollectorsDir   = "/etc/dcgm-exporter/operator/metrics"
 	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
@@ -84,7 +83,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsConfigName = spec.MetricsConfig.Name
-		collectors = filepath.Join(dcgmExporterCustomCollectorsDir, dcgmExporterCustomCollectorsKey)
+		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
 	}
 
 	hpcJobMappingDir := ""
@@ -137,6 +136,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
+		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

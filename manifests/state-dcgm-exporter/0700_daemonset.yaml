@@ -166,7 +166,7 @@ spec:
         {{- if .MetricsConfigName }}
         - name: metrics-config
           readOnly: true
-          mountPath: /etc/dcgm-exporter/operator/metrics
+          mountPath: {{ .MetricsConfigMountDirectory }}
         {{- end }}
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
