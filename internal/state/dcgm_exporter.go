@@ -21,6 +21,7 @@ import (
 	"maps"
 	"path/filepath"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -99,6 +100,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}
 
 	configOptions := dcgmexporter.ConfigOptionsFromSpec(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
+	defaults := &corev1.Container{}
+	dcgmexporter.ApplyInitialDeploymentDefaults(defaults, dedicatedHealth, configOptions.HostNetwork)
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
@@ -151,8 +154,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostNetwork:                  configOptions.HostNetwork,
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
-		HealthPort:                   dcgmexporter.HealthPort,
-		HealthPortName:               dcgmexporter.HealthPortName,
+		ContainerDefaults:            defaults,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

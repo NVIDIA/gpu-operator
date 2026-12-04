@@ -1850,19 +1850,6 @@ func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, host
 	return data, options, nil
 }
 
-func setDCGMExporterHealthProbes(container *corev1.Container, hostNetwork bool) {
-	for _, probe := range []*corev1.Probe{container.StartupProbe, container.LivenessProbe, container.ReadinessProbe} {
-		if probe == nil || probe.HTTPGet == nil {
-			continue
-		}
-		probe.HTTPGet.Port = intstr.FromString(dcgmexporter.HealthPortName)
-		probe.HTTPGet.Host = ""
-		if hostNetwork {
-			probe.HTTPGet.Host = "127.0.0.1"
-		}
-	}
-}
-
 // TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
 func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
 	image, err := gpuv1.ImagePath(&config.DCGMExporter)
@@ -1918,16 +1905,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 	container := &obj.Spec.Template.Spec.Containers[0]
-	if dedicatedHealth {
-		setDCGMExporterHealthProbes(container, exporterOptions.HostNetwork)
-		for i := range container.Ports {
-			if container.Ports[i].Name == dcgmexporter.HealthPortName {
-				container.Ports[i].ContainerPort = dcgmexporter.HealthPort
-			}
-		}
-	} else {
-		dcgmexporter.UseLegacyProbes(container)
-	}
+	dcgmexporter.ApplyInitialDeploymentDefaults(container, dedicatedHealth, exporterOptions.HostNetwork)
 
 	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)

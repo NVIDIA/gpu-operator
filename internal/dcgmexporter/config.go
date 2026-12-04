@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 const (
@@ -46,7 +47,7 @@ const (
 	// DefaultMetricsFilePath is the default metrics list included in the exporter image.
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
-	CustomMetricsFilePath = "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"
+	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
 	// HealthPortName is the named port used by the exporter HTTP probes.
 	HealthPortName = "health"
 	// HealthPort is the dedicated health listener port.
