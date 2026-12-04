@@ -14,16 +14,13 @@
 # limitations under the License.
 **/
 
-// Package dcgmexporter renders the configuration shared by both GPU Operator
-// deployment paths.
 package dcgmexporter
 
 import (
 	"slices"
 
-	"k8s.io/apimachinery/pkg/util/intstr"
-
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
