@@ -32,7 +32,7 @@ import (
 const legacyMetricsPort int32 = 9400
 
 var (
-	// Paired NVIDIA tags start with the DCGM version, followed by the exporter version.
+	// Paired NVIDIA tags start with the DCGM version, followed by the exporter version - e.g. 4.7.0-4.9.0-distroless.
 	releaseTag             = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+\.[0-9]+\.[0-9]+))?(?:-(?:distroless|ubuntu[0-9]+\.[0-9]+|ubi[0-9]+))?$`)
 	dedicatedHealthVersion = semver.MustParse("4.10.0")
 )
