@@ -19,6 +19,7 @@ package dcgmexporter
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -28,6 +29,8 @@ import (
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
+
+const legacyMetricsPort int32 = 9400
 
 var (
 	// Paired NVIDIA tags start with the DCGM version, followed by the exporter version.
@@ -58,7 +61,7 @@ func UsesDedicatedHealth(image string) bool {
 // Explicit user variables replace the corresponding defaults.
 func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
-		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
 		{Name: "DCGM_EXPORTER_COLLECTORS", Value: options.MetricsFilePath},
 	}
@@ -96,7 +99,7 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 
 // ApplyInitialDeploymentDefaults installs the ports and probes for the selected exporter.
 func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth, hostNetwork bool) {
-	port := intstr.FromInt32(9400)
+	port := intstr.FromInt32(legacyMetricsPort)
 	healthPath, readyPath, host := "/health", "/health", ""
 	setPort := func(name string, number int32) {
 		for i := range container.Ports {
@@ -107,7 +110,7 @@ func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth
 		}
 		container.Ports = append(container.Ports, corev1.ContainerPort{Name: name, ContainerPort: number})
 	}
-	setPort("metrics", 9400)
+	setPort("metrics", legacyMetricsPort)
 	if dedicatedHealth {
 		setPort(HealthPortName, HealthPort)
 		port = intstr.FromString(HealthPortName)
