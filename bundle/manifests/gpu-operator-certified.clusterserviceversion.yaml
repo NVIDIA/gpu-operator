@@ -247,7 +247,7 @@ spec:
     - name: nvidia-dra-driver-image
       image: nvcr.io/nvidia/dra-driver-nvidia-gpu:v0.5.1@sha256:ae591dbc8e630b49181b40dfddf8f0a3f0890b883acb7b2b420f5b207fda253e
     - name: dcgm-exporter-image
-      image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0
+      image: nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed
     - name: dcgm-image
       image: nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubi10@sha256:406be0769e624e61054ade4d6a61d49abb28773d825909bdacf7cc95fcb476a5
     - name: container-toolkit-image
@@ -1122,7 +1122,7 @@ spec:
                   - name: "DCGM_IMAGE"
                     value: "nvcr.io/nvidia/cloud-native/dcgm:4.8.0-ubi10@sha256:406be0769e624e61054ade4d6a61d49abb28773d825909bdacf7cc95fcb476a5"
                   - name: "DCGM_EXPORTER_IMAGE"
-                    value: "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0"
+                    value: "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed"
                   - name: "DEVICE_PLUGIN_IMAGE"
                     value: "nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463"
                   - name: "DRIVER_IMAGE"

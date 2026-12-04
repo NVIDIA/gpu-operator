@@ -496,7 +496,11 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 				podAnnotations := findDaemonSet(t, objs).Spec.Template.Annotations
 				require.NotEmpty(t, podAnnotations[dcgmexporter.ConfigAnnotation])
 				delete(podAnnotations, dcgmexporter.ConfigAnnotation)
-				assert.Equal(t, tc.annotations, podAnnotations)
+				assert.Len(t, podAnnotations, len(tc.annotations))
+				for key, value := range tc.annotations {
+					assert.Contains(t, podAnnotations, key)
+					assert.Equal(t, value, podAnnotations[key])
+				}
 			}
 		})
 	}

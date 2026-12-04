@@ -30,9 +30,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/tests/e2e/framework"
 	e2eoperands "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operands"
 	e2eoperator "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operator"
@@ -112,7 +114,25 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 			framework.ExpectNoError(install.ClusterPolicies.EnableDCGM(ctx, e2eoperator.ClusterPolicyName), "failed to enable standalone DCGM")
 
 			e2eoperands.WaitForPodsReady(ctx, install.Clients, e2eoperands.AppSelector("nvidia-dcgm"))
-			e2eoperands.WaitForDaemonSetEnv(ctx, install.Clients, "nvidia-dcgm-exporter", dcgmRemoteHostEngineEnvName, dcgmRemoteHostEngineEnvValue)
+			gomega.Eventually(ctx, func(g gomega.Gomega) {
+				ds, err := install.Kube.AppsV1().DaemonSets(e2eoperator.TestContext.OperatorNamespace).Get(ctx, "nvidia-dcgm-exporter", metav1.GetOptions{})
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				container := ds.Spec.Template.Spec.Containers[0]
+				if !dcgmexporter.UsesDedicatedHealth(container.Image) {
+					g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmRemoteHostEngineEnvName, Value: dcgmRemoteHostEngineEnvValue}))
+					return
+				}
+				var config struct {
+					Sources struct {
+						DCGM struct {
+							HostEngine string `json:"hostengine"`
+						} `json:"dcgm"`
+					} `json:"sources"`
+				}
+				g.Expect(yaml.Unmarshal([]byte(ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]), &config)).To(gomega.Succeed())
+				g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath}))
+				g.Expect(config.Sources.DCGM.HostEngine).To(gomega.Equal(dcgmRemoteHostEngineEnvValue))
+			}).WithTimeout(2 * time.Minute).WithPolling(time.Second).Should(gomega.Succeed())
 			e2eoperands.WaitForDaemonSetRolledOut(ctx, install.Clients, "nvidia-dcgm-exporter")
 			e2eoperands.WaitForPodsReady(ctx, install.Clients, e2eoperands.AppSelector("nvidia-dcgm-exporter"))
 
