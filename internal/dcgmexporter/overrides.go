@@ -69,7 +69,7 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 }
 
 // effectiveStringOption reads an exporter setting from the environment and then applies matching
-// flags.
+// flags. The source is the environment variable name or the original flag token.
 func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, flags ...string) (string, string, bool) {
 	value, source, explicit := "", "", false
 	for _, variable := range env {
