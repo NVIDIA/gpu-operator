@@ -36,10 +36,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/conditions"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/state"
 	"github.com/NVIDIA/gpu-operator/internal/validator"
 )
@@ -677,4 +679,162 @@ func TestEnqueueNVIDIADriverReconcilersDedupesEventDriver(t *testing.T) {
 
 	require.Len(t, requests, 1)
 	require.Equal(t, "default/driver-a", requests[0].String())
+}
+
+func TestNVIDIADriverNodeUpdateRequiresReconcile(t *testing.T) {
+	const gpuLabel = "feature.node.kubernetes.io/pci-10de.present"
+	const selectorLabel = "example.com/pool"
+	base := map[string]string{gpuLabel: "true", consts.NVIDIADriverOwnerLabel: "default"}
+
+	tests := map[string]struct {
+		oldLabels      map[string]string
+		newLabels      map[string]string
+		deletingDriver bool
+		listError      bool
+		wantReconcile  bool
+		wantList       bool
+	}{
+		"unrelated label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "1"}),
+			newLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "2"}),
+			wantReconcile: false,
+			wantList:      true,
+		},
+		"labels unchanged": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base),
+			wantReconcile: false,
+			wantList:      false,
+		},
+		"non-GPU node label changed": {
+			oldLabels:     map[string]string{selectorLabel: "a"},
+			newLabels:     map[string]string{selectorLabel: "b"},
+			wantReconcile: false,
+			wantList:      false,
+		},
+		"GPU label removed": {
+			oldLabels:     base,
+			newLabels:     map[string]string{consts.NVIDIADriverOwnerLabel: "default"},
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"owner label changed": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{consts.NVIDIADriverOwnerLabel: "pool-driver"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"gpu.present label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{consts.GPUPresentLabel: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{consts.GPUPresentLabel: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"driver deploy label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{driverDeployLabelKey: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{driverDeployLabelKey: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"vGPU manager deploy label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{vgpuManagerDeployLabelKey: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{vgpuManagerDeployLabelKey: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS version label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{nfdOSVersionIDLabelKey: "22.04"}),
+			newLabels:     mergeLabels(base, map[string]string{nfdOSVersionIDLabelKey: "24.04"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS major version label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{"feature.node.kubernetes.io/system-os_release.VERSION_ID.major": "9"}),
+			newLabels:     mergeLabels(base, map[string]string{"feature.node.kubernetes.io/system-os_release.VERSION_ID.major": "10"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD kernel label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{nfdKernelLabelKey: "6.8.0-1"}),
+			newLabels:     mergeLabels(base, map[string]string{nfdKernelLabelKey: "6.8.0-2"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS label added with an empty value": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{nfdOSReleaseIDLabelKey: ""}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"selector label of a driver that does not own the node added": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label removed": {
+			oldLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			newLabels:     base,
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label value changed": {
+			oldLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			newLabels:     mergeLabels(base, map[string]string{selectorLabel: "b"}),
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label of a deleting driver added": {
+			oldLabels:      base,
+			newLabels:      mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			deletingDriver: true,
+			wantReconcile:  true,
+			wantList:       true,
+		},
+		"list failure passes the update on": {
+			oldLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "1"}),
+			newLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "2"}),
+			listError:     true,
+			wantReconcile: true,
+			wantList:      true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+			defaultDriver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{Default: true},
+			}
+			poolDriver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "pool-driver"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{selectorLabel: "a"}},
+			}
+			if tc.deletingDriver {
+				now := metav1.Now()
+				poolDriver.DeletionTimestamp = &now
+				poolDriver.Finalizers = []string{"test-finalizer"}
+			}
+			listCalls := 0
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(defaultDriver, poolDriver).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						listCalls++
+						if tc.listError {
+							return errors.New("list failed")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).Build()
+			r := &NVIDIADriverReconciler{Client: fakeClient}
+			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node", Labels: tc.oldLabels}}
+			newNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node", Labels: tc.newLabels}}
+
+			require.Equal(t, tc.wantReconcile, r.nodeUpdateRequiresReconcile(context.Background(), oldNode, newNode))
+			require.Equal(t, tc.wantList, listCalls > 0)
+		})
+	}
 }
