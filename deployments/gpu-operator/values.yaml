@@ -388,7 +388,7 @@ dcgmExporter:
   # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
   # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`.
   # If `DCGM_EXPORTER_COLLECTORS`, `--collectors`, or `-f` explicitly uses the former
-  # `/etc/dcgm-exporter/dcgm-metrics.csv` path, update the override to this path.
+  # `/etc/dcgm-exporter/dcgm-metrics.csv` path, update the override to the new mount path above.
   # Use "data" to build an integrated ConfigMap from a set of custom metrics as
   # part of the chart. An example of some custom metrics are shown below. Note that
   # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
