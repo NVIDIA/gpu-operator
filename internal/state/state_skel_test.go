@@ -19,6 +19,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -43,6 +44,7 @@ import (
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -229,6 +231,23 @@ func TestMergeObjectsResourceVersion(t *testing.T) {
 	assert.Equal(t, "1234", updatedConfigMap.GetResourceVersion())
 }
 
+func TestMergeObjectsIgnoresRevisionForOtherGroupKinds(t *testing.T) {
+	skel := newTestSkel(t, nil)
+	for _, gvk := range []schema.GroupVersionKind{
+		appsv1.SchemeGroupVersion.WithKind("DaemonSet"),
+		{Group: "example.com", Version: "v1", Kind: "Deployment"},
+	} {
+		t.Run(gvk.String(), func(t *testing.T) {
+			desired := &unstructured.Unstructured{}
+			desired.SetGroupVersionKind(gvk)
+			live := desired.DeepCopy()
+			live.SetAnnotations(map[string]string{deploymentRevisionAnnotation: "1"})
+			require.NoError(t, skel.mergeObjects(desired, live))
+			assert.NotContains(t, desired.GetAnnotations(), deploymentRevisionAnnotation)
+		})
+	}
+}
+
 func TestMergeServiceAccount(t *testing.T) {
 	skel := newTestSkel(t, fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build())
 
@@ -384,8 +403,9 @@ func TestCreateOrUpdateObjsIgnoresAlreadyExistsAfterStaleRead(t *testing.T) {
 
 func TestCreateOrUpdateObjsUpdatesOnlyChangedObject(t *testing.T) {
 	testCases := map[string]struct {
-		desiredData map[string]string
-		wantUpdates int
+		desiredData  map[string]string
+		liveRevision string
+		wantUpdates  int
 	}{
 		"unchanged object is not updated": {
 			desiredData: map[string]string{"key": "value"},
@@ -395,11 +415,22 @@ func TestCreateOrUpdateObjsUpdatesOnlyChangedObject(t *testing.T) {
 			desiredData: map[string]string{"key": "new"},
 			wantUpdates: 1,
 		},
+		"live-only Deployment revision is removed from the ConfigMap": {
+			desiredData:  map[string]string{"key": "value"},
+			liveRevision: "1",
+			wantUpdates:  1,
+		},
 	}
 	for name, testCase := range testCases {
 		t.Run(name, func(t *testing.T) {
 			existingConfigMap := newConfigMapUnstructured("cm-a", "test-ns")
 			existingConfigMap.SetLabels(map[string]string{consts.StateLabel: "test-state"})
+			// The ConfigMap has already been synced before the live edit.
+			objsync.SetHashAnnotation(existingConfigMap)
+			if testCase.liveRevision != "" {
+				require.NoError(t, unstructured.SetNestedField(existingConfigMap.Object, testCase.liveRevision,
+					"metadata", "annotations", deploymentRevisionAnnotation))
+			}
 			updates := 0
 			fakeClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).WithObjects(existingConfigMap).
 				WithInterceptorFuncs(interceptor.Funcs{
@@ -415,6 +446,9 @@ func TestCreateOrUpdateObjsUpdatesOnlyChangedObject(t *testing.T) {
 				[]*unstructured.Unstructured{desiredConfigMap})
 			require.NoError(t, err)
 			assert.Equal(t, testCase.wantUpdates, updates)
+			stored := &corev1.ConfigMap{}
+			require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(desiredConfigMap), stored))
+			assert.NotContains(t, stored.Annotations, deploymentRevisionAnnotation)
 		})
 	}
 }
@@ -424,6 +458,7 @@ func TestCreateOrUpdateObjsSkipsServiceAccountWithLiveSecrets(t *testing.T) {
 	// none. The merge copies them into the desired object, so the two still compare equal.
 	existingServiceAccount := newServiceAccountUnstructured("sa-a", "test-ns")
 	existingServiceAccount.SetLabels(map[string]string{consts.StateLabel: "test-state"})
+	objsync.SetHashAnnotation(existingServiceAccount)
 	require.NoError(t, unstructured.SetNestedSlice(existingServiceAccount.Object,
 		[]any{map[string]any{"name": "sa-token"}}, "secrets"))
 	require.NoError(t, unstructured.SetNestedSlice(existingServiceAccount.Object,
@@ -647,7 +682,7 @@ func TestSyncObjects(t *testing.T) {
 		assert.Equal(t, 1, reads, "readiness should reuse the update response")
 	})
 
-	t.Run("does not update an unchanged Deployment, so a ready Deployment stays ready", func(t *testing.T) {
+	t.Run("keeps the Deployment revision so a ready Deployment stays ready", func(t *testing.T) {
 		scheme := driverTestScheme(t)
 		updates := 0
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).
@@ -655,6 +690,16 @@ func TestSyncObjects(t *testing.T) {
 			WithInterceptorFuncs(interceptor.Funcs{
 				Update: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
 					updates++
+					// The API server keeps a Deployment's generation and bumps it when its annotations change.
+					stored := &appsv1.Deployment{}
+					if err := wrappedClient.Get(ctx, client.ObjectKeyFromObject(object), stored); err != nil {
+						return err
+					}
+					generation := stored.Generation
+					if !maps.Equal(stored.Annotations, object.GetAnnotations()) {
+						generation++
+					}
+					object.SetGeneration(generation)
 					return wrappedClient.Update(ctx, object, opts...)
 				},
 			}).Build()
@@ -669,7 +714,7 @@ func TestSyncObjects(t *testing.T) {
 		// The Deployment controller adds the revision annotation and reports a finished rollout.
 		stored := &appsv1.Deployment{}
 		require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKey{Name: "dep-a", Namespace: "test-ns"}, stored))
-		stored.Annotations["deployment.kubernetes.io/revision"] = "1"
+		stored.Annotations[deploymentRevisionAnnotation] = "1"
 		require.NoError(t, fakeClient.Update(t.Context(), stored))
 		stored.Status = appsv1.DeploymentStatus{ObservedGeneration: stored.Generation, UpdatedReplicas: 1, AvailableReplicas: 1}
 		require.NoError(t, fakeClient.Status().Update(t.Context(), stored))
@@ -677,8 +722,12 @@ func TestSyncObjects(t *testing.T) {
 
 		syncState, err := skel.syncObjects(t.Context(), ownerDriverCR, desiredObjects())
 		require.NoError(t, err)
-		assert.Zero(t, updates, "a Deployment whose manifest did not change must not be updated")
+		assert.Equal(t, 1, updates, "the Deployment must be updated, so the merge runs")
 		assert.Equal(t, SyncState(SyncStateReady), syncState)
+		after := &appsv1.Deployment{}
+		require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(stored), after))
+		assert.Equal(t, "1", after.Annotations[deploymentRevisionAnnotation])
+		assert.Equal(t, stored.Generation, after.Generation, "keeping the annotation must not bump the generation")
 	})
 
 	t.Run("set controller reference error", func(t *testing.T) {

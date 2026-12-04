@@ -4035,8 +4035,7 @@ func Deployment(n ClusterPolicyController) (gpuv1.State, error) {
 	obj.Namespace = n.operatorNamespace
 
 	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx])
-	// The API server fills in Deployment defaults, so compare by hash.
-	opts := objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.HashEqual}
+	opts := objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: nil}
 	if syncState, err := n.syncObjectState(obj, &appsv1.Deployment{}, opts); err != nil || ensureAbsent {
 		return syncState, err
 	}
@@ -4730,8 +4729,7 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 		return gpuv1.NotReady, err
 	}
 
-	// The API server fills in Service fields such as clusterIP and ipFamilies, so compare by hash.
-	return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{UpToDate: objsync.HashEqual})
+	return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{UpToDate: nil})
 }
 
 func crdExists(n ClusterPolicyController, name string) (bool, error) {

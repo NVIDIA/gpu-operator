@@ -616,13 +616,12 @@ func TestDRADriverSecondSyncSkipsUnchangedObjects(t *testing.T) {
 	cluster.UID = "cluster-uid"
 	cluster.Spec.DRADriver.ComputeDomains.Enabled = new(true)
 
-	// Count the writes to every kind that createOrUpdateObjs syncs, so that writes from
-	// other parts of the sync do not count.
+	// Only these kinds skip an unchanged object; the other kinds are still updated on
+	// every sync, so their writes are not counted.
 	countedKinds := map[string]bool{
 		"Role": true, "RoleBinding": true, "ClusterRole": true, "ClusterRoleBinding": true,
 		"ConfigMap": true, "RuntimeClass": true, "ServiceAccount": true, "DeviceClass": true,
-		"DaemonSet": true, "Deployment": true, "Service": true, "ResourceClaimTemplate": true,
-		"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
+		"DaemonSet": true,
 	}
 	var writes []string
 	recordWrite := func(verb string, object client.Object) {
@@ -660,6 +659,56 @@ func TestDRADriverSecondSyncSkipsUnchangedObjects(t *testing.T) {
 	_, err = state.Sync(t.Context(), cluster, draSupportedCatalog())
 	require.NoError(t, err)
 	assert.Empty(t, writes, "the second sync must not write objects that did not change")
+}
+
+func TestGPUClusterSecondSyncUpdatesUnconditionalKinds(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	cluster.Spec.DRADriver.ComputeDomains.Enabled = new(true)
+	cluster.Spec.DCGMExporter = &nvidiav1.DCGMExporterSpec{}
+
+	createAttempts := map[string]int{}
+	updates := map[string]int{}
+	fakeClient := newDriverClientWithInterceptors(scheme, interceptor.Funcs{
+		Create: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+			kind := object.GetObjectKind().GroupVersionKind().Kind
+			createAttempts[kind+"/"+object.GetName()]++
+			return wrappedClient.Create(ctx, object, opts...)
+		},
+		Update: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+			kind := object.GetObjectKind().GroupVersionKind().Kind
+			updates[kind+"/"+object.GetName()]++
+			return wrappedClient.Update(ctx, object, opts...)
+		},
+	}, cluster, newGPUNode("node", ""))
+	driver := newTestDRAState(t)
+	driver.client, driver.scheme = fakeClient, scheme
+	exporter := newTestDCGMExporterState(t, false)
+	exporter.client, exporter.scheme = fakeClient, scheme
+
+	catalog := draSupportedCatalog()
+	for range 2 {
+		clear(createAttempts)
+		clear(updates)
+		_, err := driver.Sync(t.Context(), cluster, catalog)
+		require.NoError(t, err)
+		_, err = exporter.Sync(t.Context(), cluster, catalog)
+		require.NoError(t, err)
+	}
+
+	for _, object := range []string{
+		"Deployment/nvidia-dra-driver-controller",
+		"ValidatingAdmissionPolicy/resourceslices-policy-nvidia-dra-driver",
+		"ValidatingAdmissionPolicyBinding/resourceslices-policy-nvidia-dra-driver",
+		"Service/nvidia-dcgm-exporter-dra",
+		"ResourceClaimTemplate/nvidia-dcgm-exporter-admin",
+	} {
+		assert.Zero(t, createAttempts[object], "create attempts for %s on the second sync", object)
+		assert.Equal(t, 1, updates[object], "updates to %s on the second sync", object)
+	}
 }
 
 func TestDRADriverComputeDomainsContainerAndController(t *testing.T) {
