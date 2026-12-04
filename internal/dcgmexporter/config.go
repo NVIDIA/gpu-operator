@@ -239,6 +239,8 @@ func PodMetadataEnabled(spec *gpuv1.DCGMExporterSpec) bool {
 	return PodUIDEnabled(spec) || PodLabelsEnabled(spec)
 }
 
+// isLoopbackHostEngine checks whether reaching a host engine requires access to the node's
+// loopback network.
 func isLoopbackHostEngine(address string) bool {
 	if scheme, rest, ok := strings.Cut(address, "://"); ok {
 		if scheme != "tcp" {

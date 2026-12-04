@@ -68,6 +68,8 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 	return nil
 }
 
+// effectiveStringOption reads an exporter setting from the environment and then applies matching
+// flags.
 func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, flags ...string) (string, string, bool) {
 	value, source, explicit := "", "", false
 	for _, variable := range env {
@@ -75,6 +77,7 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 			value, source, explicit = variable.Value, variable.Name, true
 		}
 	}
+
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -96,9 +99,12 @@ func effectiveStringOption(args []string, env []gpuv1.EnvVar, envName string, fl
 			}
 		}
 	}
+
 	return value, source, explicit
 }
 
+// effectiveBoolOption reads the pod metadata setting the exporter will use after applying flags
+// and environment variables.
 func effectiveBoolOption(defaultValue bool, args []string, env []gpuv1.EnvVar, envName string, flags ...string) bool {
 	value := defaultValue
 	for _, variable := range env {
@@ -108,6 +114,7 @@ func effectiveBoolOption(defaultValue bool, args []string, env []gpuv1.EnvVar, e
 			}
 		}
 	}
+
 	for _, arg := range args {
 		if arg == "--" {
 			break
@@ -125,9 +132,11 @@ func effectiveBoolOption(defaultValue bool, args []string, env []gpuv1.EnvVar, e
 			}
 		}
 	}
+
 	return value
 }
 
+// serviceAddress checks that Prometheus can reach the exporter through the metrics Service.
 func serviceAddress(address string) bool {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -140,6 +149,8 @@ func serviceAddress(address string) bool {
 	return wildcardHost(host)
 }
 
+// serviceAddressOverride also accepts command arguments whose address Kubernetes fills in when
+// the Pod starts.
 func serviceAddressOverride(address string, allowKubernetesExpansion bool) bool {
 	if !allowKubernetesExpansion || !kubernetesEnvExpansion.MatchString(address) {
 		return serviceAddress(address)
@@ -162,6 +173,7 @@ func serviceAddressOverride(address string, allowKubernetesExpansion bool) bool 
 	return err == nil && portNumber == metricsPort
 }
 
+// wildcardHost reports whether an address listens on all network interfaces.
 func wildcardHost(host string) bool {
 	return host == "" || net.ParseIP(host).IsUnspecified()
 }

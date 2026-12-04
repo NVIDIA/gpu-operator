@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestUsesDedicatedHealth checks which release tags select the health listener, including
+// mirrored tags and digest pins.
 func TestUsesDedicatedHealth(t *testing.T) {
 	for image, want := range map[string]bool{
 		"dcgm-exporter:4.4.2-4.7.0-ubuntu22.04":           false,

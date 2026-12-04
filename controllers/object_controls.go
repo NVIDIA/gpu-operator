@@ -1831,11 +1831,14 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 	return nil
 }
 
+// renderClusterPolicyDCGMExporterConfig prepares the exporter settings for a ClusterPolicy Pod.
 func renderClusterPolicyDCGMExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork, dedicatedHealth bool) ([]byte, dcgmexporter.ConfigOptions, error) {
 	hostEngine := ""
 	if config.DCGM.IsEnabled() {
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
+
+	// Helm writes the ClusterPolicy. The controller picks the config after it resolves the image.
 	options := dcgmexporter.ConfigOptionsFromSpec(&config.DCGMExporter, hostEngine, hostNetwork, false)
 	if !dedicatedHealth {
 		return nil, options, nil
@@ -2021,6 +2024,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	return nil
 }
 
+// upsertPodVolume replaces a volume by name or adds it to the Pod.
 func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
 	for i := range podSpec.Volumes {
 		if podSpec.Volumes[i].Name == volume.Name {
@@ -2031,6 +2035,7 @@ func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
 	podSpec.Volumes = append(podSpec.Volumes, volume)
 }
 
+// upsertContainerVolumeMount replaces a mount by name or adds it to the container.
 func upsertContainerVolumeMount(container *corev1.Container, mount corev1.VolumeMount) {
 	for i := range container.VolumeMounts {
 		if container.VolumeMounts[i].Name == mount.Name {

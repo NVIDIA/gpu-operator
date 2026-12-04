@@ -279,6 +279,8 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 	})
 })
 
+// waitForDCGMExporterHostEngine waits for the exporter DaemonSet to select the standalone DCGM
+// Service.
 func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clients) {
 	ginkgo.GinkgoHelper()
 	const app = "nvidia-dcgm-exporter"

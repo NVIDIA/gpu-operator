@@ -118,6 +118,8 @@ func TestAllAssetsHaveManifestKind(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestDCGMExporterDoesNotManageLegacyConfigMapName checks that an exporter state does not delete
+// a user ConfigMap with the old name.
 func TestDCGMExporterDoesNotManageLegacyConfigMapName(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		name := "disabled"

@@ -45,14 +45,17 @@ func UsesDedicatedHealth(image string) bool {
 	if err != nil {
 		return false
 	}
+
 	match := releaseTag.FindStringSubmatch(reference.Tag)
 	if match == nil {
 		return false
 	}
+
 	version := match[1]
 	if match[2] != "" {
 		version = match[2]
 	}
+
 	parsed, err := semver.StrictNewVersion(version)
 	return err == nil && !parsed.LessThan(dedicatedHealthVersion)
 }
@@ -65,9 +68,11 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
 		{Name: "DCGM_EXPORTER_COLLECTORS", Value: options.MetricsFilePath},
 	}
+
 	if options.HostEngine != "" {
 		defaults = append(defaults, gpuv1.EnvVar{Name: remoteHostEngineEnv, Value: options.HostEngine})
 	}
+
 	if options.PodUID {
 		defaults = append(defaults, gpuv1.EnvVar{Name: podUIDEnvName, Value: "true"})
 	}
@@ -77,6 +82,7 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	if len(options.PodLabelAllow) > 0 {
 		defaults = append(defaults, gpuv1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: strings.Join(options.PodLabelAllow, ",")})
 	}
+
 	if options.DRA {
 		defaults = append(defaults, gpuv1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
 	}
@@ -89,6 +95,7 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	for _, item := range overrides {
 		seen[item.Name] = true
 	}
+
 	for _, item := range defaults {
 		if !seen[item.Name] {
 			env = append(env, item)
@@ -101,6 +108,7 @@ func LegacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth, hostNetwork bool) {
 	port := intstr.FromInt32(legacyMetricsPort)
 	healthPath, readyPath, host := "/health", "/health", ""
+
 	setPort := func(name string, number int32) {
 		for i := range container.Ports {
 			if container.Ports[i].Name == name {
@@ -110,6 +118,7 @@ func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth
 		}
 		container.Ports = append(container.Ports, corev1.ContainerPort{Name: name, ContainerPort: number})
 	}
+
 	setPort("metrics", legacyMetricsPort)
 	if dedicatedHealth {
 		setPort(HealthPortName, HealthPort)
@@ -121,11 +130,13 @@ func ApplyInitialDeploymentDefaults(container *corev1.Container, dedicatedHealth
 	} else {
 		container.Ports = slices.DeleteFunc(container.Ports, func(port corev1.ContainerPort) bool { return port.Name == HealthPortName })
 	}
+
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: port, Host: host},
 		}}
 	}
+
 	container.StartupProbe = probe(healthPath)
 	container.StartupProbe.PeriodSeconds = 5
 	container.StartupProbe.FailureThreshold = 60

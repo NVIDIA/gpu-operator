@@ -28,6 +28,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
+// TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
 	configYAML, err := RenderConfig(ConfigOptions{})
 	require.NoError(t, err)
@@ -53,6 +54,8 @@ func TestRenderConfigDefaults(t *testing.T) {
 	assert.Equal(t, ":9401", config["server"].(map[string]any)["listen_health"])
 }
 
+// TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
+// selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
 	configYAML, err := RenderConfig(ConfigOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
@@ -82,6 +85,8 @@ func TestRenderConfigUsesOperatorInputs(t *testing.T) {
 	assert.Equal(t, "127.0.0.1:9401", config["server"].(map[string]any)["listen_health"])
 }
 
+// TestConfigOptionsFromSpecPreservesOverrides checks how exporter flags and environment variables
+// affect the rendered workload.
 func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		EnablePodLabels:        new(true),
@@ -100,6 +105,8 @@ func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
 	assert.Equal(t, "nvidia-dcgm:5555", options.HostEngine, "user hostengine settings remain exporter-owned")
 }
 
+// TestConfigOptionsRecognizeSingleDashLongHostEngineFlag checks a host engine flag spelling
+// accepted by the exporter.
 func TestConfigOptionsRecognizeSingleDashLongHostEngineFlag(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		Args: []string{"-remote-hostengine-info", "localhost:5555"},
@@ -108,6 +115,8 @@ func TestConfigOptionsRecognizeSingleDashLongHostEngineFlag(t *testing.T) {
 	assert.True(t, options.HostNetwork, "the released CLI accepts the single-dash long flag")
 }
 
+// TestConfigOptionsRecognizeDoubleDashRemoteAlias checks the short host engine flag with two
+// dashes.
 func TestConfigOptionsRecognizeDoubleDashRemoteAlias(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		Args: []string{"--r", "localhost:5555"},
@@ -116,6 +125,8 @@ func TestConfigOptionsRecognizeDoubleDashRemoteAlias(t *testing.T) {
 	assert.True(t, options.HostNetwork, "a loopback hostengine passed with --r needs host networking")
 }
 
+// TestPodMetadataOptionsUseExporterPrecedence checks which setting controls pod metadata
+// permissions when inputs conflict.
 func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -181,6 +192,8 @@ func TestPodMetadataOptionsUseExporterPrecedence(t *testing.T) {
 	}
 }
 
+// TestEffectiveStringOptionAliasesAndPrecedence checks that the final exporter flag takes
+// precedence over its environment variable.
 func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -241,6 +254,8 @@ func TestEffectiveStringOptionAliasesAndPrecedence(t *testing.T) {
 	}
 }
 
+// TestValidateConfigAnnotationSize checks that large generated files are rejected before
+// Kubernetes rejects the Pod.
 func TestValidateConfigAnnotationSize(t *testing.T) {
 	maxConfigBytes := apivalidation.TotalAnnotationSizeLimitB - len(ConfigAnnotation)
 	config := []byte(strings.Repeat("x", maxConfigBytes))
@@ -252,12 +267,16 @@ func TestValidateConfigAnnotationSize(t *testing.T) {
 	assert.NotContains(t, err.Error(), "config-marker", "errors must not include generated config contents")
 }
 
+// TestValidateConfigAnnotationReservesItsKey checks that users cannot replace the annotation used
+// for the exporter file.
 func TestValidateConfigAnnotationReservesItsKey(t *testing.T) {
 	err := ValidateConfigAnnotation([]byte("version: 2\n"), map[string]string{ConfigAnnotation: "user-value"})
 	require.ErrorContains(t, err, "reserved")
 	assert.NotContains(t, err.Error(), "user-value")
 }
 
+// TestValidateUserOverrides checks which settings would break the metrics Service, probes, or
+// collector mount.
 func TestValidateUserOverrides(t *testing.T) {
 	tests := map[string]struct {
 		args []string
@@ -323,6 +342,8 @@ func TestValidateUserOverrides(t *testing.T) {
 	}
 }
 
+// TestValidateUserOverridesAllowsCompatibleOptions checks that supported settings pass through to
+// the exporter.
 func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -346,6 +367,8 @@ func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
 	}
 }
 
+// TestServiceAddressRequiresLiteralWildcardAndPort checks that a literal metrics address is
+// reachable through the Service.
 func TestServiceAddressRequiresLiteralWildcardAndPort(t *testing.T) {
 	for _, address := range []string{"$(EXPORTER_LISTEN_ADDRESS)", "$(EXPORTER_HOST):9400"} {
 		assert.False(t, serviceAddress(address), "serviceAddress must only validate literal listeners")
@@ -353,6 +376,7 @@ func TestServiceAddressRequiresLiteralWildcardAndPort(t *testing.T) {
 	assert.True(t, serviceAddress(":9400"))
 }
 
+// parseConfig reads the generated YAML so tests can check its individual settings.
 func parseConfig(t *testing.T, content []byte) map[string]any {
 	t.Helper()
 	var config map[string]any
@@ -360,6 +384,7 @@ func parseConfig(t *testing.T, content []byte) map[string]any {
 	return config
 }
 
+// firstMetric returns the rendered metrics entry so tests can check which collector is used.
 func firstMetric(t *testing.T, config map[string]any) map[string]any {
 	t.Helper()
 	metrics, ok := config["metrics"].([]any)
