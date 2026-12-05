@@ -52,6 +52,12 @@ spec:
                 operator: In
                 values:
                 - "true"
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                nvidia.com/gpu-operator.operand-stack: device-plugin
+            topologyKey: kubernetes.io/hostname
       containers:
       - command:
         - sh

@@ -26,12 +26,14 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -55,6 +57,7 @@ const podNodeNameIndexKey = "spec.nodeName"
 // All node label write operations for the GPU Operator are centralized here.
 type NodeLabelingReconciler struct {
 	client.Client
+	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Namespace string
 	Log       logr.Logger
@@ -65,11 +68,12 @@ type NodeLabelingReconciler struct {
 // or gpuCluster (DRA stack) is non-nil per reconcile; Reconcile returns an error if both
 // exist simultaneously.
 type nodeLabelingController struct {
-	client        client.Client
-	namespace     string
-	clusterPolicy *gpuv1.ClusterPolicy
-	gpuCluster    *nvidiav1alpha1.GPUCluster
-	logger        logr.Logger
+	client            client.Client
+	namespace         string
+	clusterPolicy     *gpuv1.ClusterPolicy
+	gpuCluster        *nvidiav1alpha1.GPUCluster
+	logger            logr.Logger
+	skipStackLabeling bool
 
 	// draPluginRemovalDeferred records that gpu.deploy.dra-driver removal was skipped on
 	// at least one node because pods holding gpu.nvidia.com claims are still present; the
@@ -180,21 +184,26 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	cleanupPending, cleanupErr := r.reconcileDeletedStackCleanup(ctx)
+	skipStackLabeling := cleanupPending || cleanupErr != nil ||
+		(clusterPolicy != nil && !clusterPolicy.DeletionTimestamp.IsZero()) ||
+		(gpuCluster != nil && !gpuCluster.DeletionTimestamp.IsZero())
 	if clusterPolicy == nil && gpuCluster == nil {
 		logger.Info("No ClusterPolicy or GPUCluster CR exists, skipping node labeling")
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, cleanupErr
 	}
 	// TODO: allow both CRs to co-exist
-	if clusterPolicy != nil && gpuCluster != nil {
+	if !skipStackLabeling && clusterPolicy != nil && gpuCluster != nil {
 		return reconcile.Result{}, fmt.Errorf("both ClusterPolicy and GPUCluster CRs exist; only one may be present at a time")
 	}
 
 	nlc := &nodeLabelingController{
-		client:        r.Client,
-		namespace:     r.Namespace,
-		clusterPolicy: clusterPolicy,
-		gpuCluster:    gpuCluster,
-		logger:        logger,
+		client:            r.Client,
+		namespace:         r.Namespace,
+		clusterPolicy:     clusterPolicy,
+		gpuCluster:        gpuCluster,
+		logger:            logger,
+		skipStackLabeling: skipStackLabeling,
 	}
 
 	gpuLabelUpdateResult, err := nlc.labelGPUNodes(ctx)
@@ -212,7 +221,7 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			"totalPatchedNodeCount", gpuLabelUpdateResult.totalPatchedNodeCount,
 			"gpuDiscoveryStateChangedNodeCount", gpuLabelUpdateResult.gpuDiscoveryStateChangedNodeCount,
 		)
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, cleanupErr
 	}
 
 	// Route each GPU node to its NVIDIADriver CR. Skipping this leaves the NVIDIADriver controller owning no nodes, and it
@@ -232,6 +241,12 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := nlc.applyDriverAutoUpgradeAnnotation(ctx); err != nil {
 		return reconcile.Result{}, err
 	}
+	if cleanupErr != nil {
+		return reconcile.Result{}, cleanupErr
+	}
+	if cleanupPending {
+		return reconcile.Result{RequeueAfter: lifecycleRetry}, nil
+	}
 
 	if nlc.draPluginRemovalDeferred {
 		// Pod deletion events also retrigger reconciliation; the requeue is a backstop so
@@ -239,6 +254,100 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return reconcile.Result{}, nil
+}
+
+// reconcileDeletedStackCleanup clears node placement metadata for deleting ClusterPolicy
+// and GPUCluster resources after their teardown checks pass. It reports whether another
+// reconcile is needed to observe node cleanup or resource deletion.
+func (r *NodeLabelingReconciler) reconcileDeletedStackCleanup(ctx context.Context) (bool, error) {
+	cps := &gpuv1.ClusterPolicyList{}
+	gcs := &nvidiav1alpha1.GPUClusterList{}
+	if err := r.List(ctx, cps); err != nil {
+		return false, err
+	}
+	if err := r.List(ctx, gcs); err != nil {
+		return false, err
+	}
+	sources := []client.Object{}
+	for i := range cps.Items {
+		sources = append(sources, &cps.Items[i])
+	}
+	for i := range gcs.Items {
+		sources = append(sources, &gcs.Items[i])
+	}
+	var sourcesReadyForCleanup []client.Object
+	cleanupPending := false
+	keepDriverLabels := false
+	for _, source := range sources {
+		if source.GetDeletionTimestamp().IsZero() {
+			keepDriverLabels = true
+			continue
+		}
+		needsNodeCleanup := controllerutil.ContainsFinalizer(source, nodeCleanupFinalizer)
+		cleanupPending = cleanupPending || needsNodeCleanup
+		if _, isGPUCluster := source.(*nvidiav1alpha1.GPUCluster); isGPUCluster && controllerutil.ContainsFinalizer(source, gpuClusterFinalizer) {
+			// Keep shared driver placement until claim consumers have drained.
+			keepDriverLabels = true
+			continue
+		}
+		if needsNodeCleanup {
+			sourcesReadyForCleanup = append(sourcesReadyForCleanup, source)
+		}
+	}
+	if len(sourcesReadyForCleanup) == 0 {
+		return cleanupPending, nil
+	}
+	if !keepDriverLabels {
+		drivers := &nvidiav1alpha1.NVIDIADriverList{}
+		if err := r.List(ctx, drivers); err != nil {
+			return true, err
+		}
+		keepDriverLabels = len(drivers.Items) > 0
+	}
+	// A stale Node can look clean and cause early finalizer removal.
+	nodes := &corev1.NodeList{}
+	if err := r.APIReader.List(ctx, nodes); err != nil {
+		return true, err
+	}
+	for _, source := range sourcesReadyForCleanup {
+		cleanupObserved, err := r.cleanupSourceNodes(ctx, source, nodes.Items, keepDriverLabels)
+		if err != nil {
+			return true, err
+		}
+		if !cleanupObserved {
+			continue
+		}
+		original := source.DeepCopyObject().(client.Object)
+		controllerutil.RemoveFinalizer(source, nodeCleanupFinalizer)
+		if err := r.Patch(ctx, source, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})); err != nil && !apierrors.IsNotFound(err) {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// cleanupSourceNodes reports whether the Node snapshot already reflects cleanup for this source.
+func (r *NodeLabelingReconciler) cleanupSourceNodes(ctx context.Context, source client.Object, nodes []corev1.Node, keepDriverLabels bool) (bool, error) {
+	cleanupObserved := true
+	for i := range nodes {
+		// Each source must patch against the resourceVersion in the shared snapshot.
+		node := nodes[i].DeepCopy()
+		original := node.DeepCopy()
+		if modified := cleanSourceNode(node, source, keepDriverLabels); !modified {
+			continue
+		}
+		err := r.Patch(ctx, node, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}))
+		switch {
+		case err == nil, apierrors.IsConflict(err):
+			// Wait for a later reconcile to observe the cleaned-up labels.
+			cleanupObserved = false
+		case apierrors.IsNotFound(err):
+			// The Node disappeared and requires no cleanup.
+		default:
+			return false, fmt.Errorf("clean stack labels on node %q: %w", node.Name, err)
+		}
+	}
+	return cleanupObserved, nil
 }
 
 // labelGPUNodes reconciles GPU-related labels and reports which node labels were patched.
@@ -260,7 +369,7 @@ func (nlc *nodeLabelingController) labelGPUNodes(ctx context.Context) (gpuNodeLa
 			gpuDiscoveryStateChanged = true
 		}
 
-		if nlc.updateGPUStateLabels(ctx, labels, node.Name) {
+		if !nlc.skipStackLabeling && nlc.updateGPUStateLabels(ctx, labels, node.Name) {
 			node.SetLabels(labels)
 			stateLabelsModified = true
 		}
@@ -660,6 +769,19 @@ func singletonCRPredicate[T interface {
 	}
 }
 
+func nodeLabelingSourcePredicate[T client.Object]() predicate.TypedFuncs[T] {
+	p := singletonCRPredicate[T]()
+	update := p.Update
+	p.UpdateFunc = func(e event.TypedUpdateEvent[T]) bool {
+		deleting := !e.ObjectNew.GetDeletionTimestamp().IsZero()
+		deletionStarted := deleting && e.ObjectOld.GetDeletionTimestamp().IsZero()
+		claimDrainComplete := deleting && controllerutil.ContainsFinalizer(e.ObjectOld, gpuClusterFinalizer) &&
+			!controllerutil.ContainsFinalizer(e.ObjectNew, gpuClusterFinalizer)
+		return update(e) || deletionStarted || claimDrainComplete
+	}
+	return p
+}
+
 // SetupWithManager registers the NodeLabelingReconciler with the controller-runtime manager.
 func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	mapToSingleton := func(_ context.Context, _ client.Object) []reconcile.Request {
@@ -693,7 +815,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		mgr.GetCache(),
 		&gpuv1.ClusterPolicy{},
 		handler.TypedEnqueueRequestsFromMapFunc(clusterPolicyMapFn),
-		singletonCRPredicate[*gpuv1.ClusterPolicy](),
+		nodeLabelingSourcePredicate[*gpuv1.ClusterPolicy](),
 	)); err != nil {
 		return fmt.Errorf("error watching ClusterPolicy: %w", err)
 	}
@@ -707,7 +829,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		mgr.GetCache(),
 		&nvidiav1alpha1.GPUCluster{},
 		handler.TypedEnqueueRequestsFromMapFunc(gpuClusterMapFn),
-		singletonCRPredicate[*nvidiav1alpha1.GPUCluster](),
+		nodeLabelingSourcePredicate[*nvidiav1alpha1.GPUCluster](),
 	)); err != nil {
 		return fmt.Errorf("error watching GPUCluster: %w", err)
 	}

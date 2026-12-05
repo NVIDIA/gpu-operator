@@ -230,6 +230,7 @@ func main() {
 	if err = (&controllers.NodeLabelingReconciler{
 		Namespace: operatorNamespace,
 		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Log:       ctrl.Log.WithName("controllers").WithName("NodeLabeling"),
 	}).SetupWithManager(ctx, mgr); err != nil {
