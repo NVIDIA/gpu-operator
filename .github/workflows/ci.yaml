@@ -88,6 +88,7 @@ jobs:
     with:
       operator_image: ${{ needs.variables.outputs.operator_image }}
       operator_version: ${{ needs.variables.outputs.operator_version }}
+      use_ginkgo: true
     secrets:
       AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
       AWS_SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
