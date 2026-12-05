@@ -39,33 +39,12 @@ func annotationChanged(a, b client.Object, key string) bool {
 }
 
 func allocationEligibility(cp *gpuv1.ClusterPolicy, gc *gpu.GPUCluster) (bool, bool) {
-	// Each source registers for ordered teardown before placing operands.
 	dp := cp != nil && cp.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(cp, nodeCleanupFinalizer)
 	dra := gc != nil && gc.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(gc, nodeCleanupFinalizer)
-
-	// A single source only needs to pass its lifecycle checks.
-	if cp == nil || gc == nil {
-		return dp, dra
+	if clusterPolicyCreatedAfterGPUCluster(cp, gc) {
+		return false, dra
 	}
-	// Coexistence assumes ClusterPolicy was created first.
-	if !cp.CreationTimestamp.Before(&gc.CreationTimestamp) {
-		return false, false
-	}
-	// Teardown reserves the deleting ClusterPolicy's nodes separately.
-	if !cp.DeletionTimestamp.IsZero() {
-		return dp, dra
-	}
-
-	// DRA needs a driver lifecycle independent of ClusterPolicy.
-	independentDriver := !cp.Spec.Driver.IsEnabled() || cp.Spec.Driver.UseNvidiaDriverCRDType()
-	if !independentDriver {
-		return dp, false
-	}
-	// Let ClusterPolicy establish its node placement before DRA starts.
-	if !nodeSelectionInitializedTrue(cp) {
-		return dp, false
-	}
-	return dp, dra
+	return dp, dra && clusterPolicyCoexistenceBlocker(cp, gc) == ""
 }
 
 // desiredStackForNode uses source presence to resolve the node's requested stack.
@@ -182,14 +161,20 @@ func sourceAdoptionPending(ctx context.Context, c client.Client, source client.O
 		return false, err
 	}
 
+	stack := sourceStack(source)
+	dpEligible, draEligible := allocationEligibility(cp, gc)
+	stackEligible := (stack == coexistence.DP && dpEligible) || (stack == coexistence.DRA && draEligible)
+	// A prerequisite can change after GPUCluster reconciliation checks it.
+	// Keep adoption pending even if no nodes are eligible for DRA placement.
+	if stack == coexistence.DRA && !stackEligible {
+		return true, nil
+	}
+
 	nodes := &corev1.NodeList{}
 	if err := c.List(ctx, nodes); err != nil {
 		return false, err
 	}
 
-	stack := sourceStack(source)
-	dpEligible, draEligible := allocationEligibility(cp, gc)
-	stackEligible := (stack == coexistence.DP && dpEligible) || (stack == coexistence.DRA && draEligible)
 	cpPresent := cp != nil && cp.DeletionTimestamp.IsZero()
 	gcPresent := gc != nil && gc.DeletionTimestamp.IsZero()
 
