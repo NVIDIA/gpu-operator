@@ -75,3 +75,6 @@ const (
 	// MinimumGDSVersionForOpenRM indicates the minimum GDS version that is supported only with OpenRM driver
 	MinimumGDSVersionForOpenRM = "v2.17.5"
 )
+
+// DCGMExporterMetricsConfigDir is the directory where the exporter reads custom collector CSVs.
+const DCGMExporterMetricsConfigDir = "/etc/dcgm-exporter/operator/metrics"
