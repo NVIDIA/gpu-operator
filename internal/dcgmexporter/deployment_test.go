@@ -52,12 +52,12 @@ func TestResolveExporterConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			spec := &gpuv1.DCGMExporterSpec{Env: []gpuv1.EnvVar{tc.envOverride}}
 
-			resolved, err := ResolveExporterConfig(tc.image, spec, "", false)
+			resolvedConfig, err := ResolveExporterConfig(tc.image, spec, "", false)
 			require.NoError(t, err)
 
-			require.Equal(t, tc.probePath, resolved.ContainerDefaults.StartupProbe.HTTPGet.Path)
+			require.Equal(t, tc.probePath, resolvedConfig.ContainerDefaults.StartupProbe.HTTPGet.Path)
 			var matchingEnv []gpuv1.EnvVar
-			for _, variable := range resolved.Env {
+			for _, variable := range resolvedConfig.Env {
 				if variable.Name == tc.envOverride.Name {
 					matchingEnv = append(matchingEnv, variable)
 				}
@@ -65,17 +65,17 @@ func TestResolveExporterConfig(t *testing.T) {
 			require.Equal(t, []gpuv1.EnvVar{tc.envOverride}, matchingEnv)
 			require.Equal(t, []gpuv1.EnvVar{tc.envOverride}, spec.Env)
 			if tc.hasFile {
-				require.NotNil(t, resolved.ConfigVolume)
-				require.NotNil(t, resolved.ConfigVolume.DownwardAPI)
-				require.NotNil(t, resolved.ConfigVolumeMount)
-				require.NotEmpty(t, resolved.ConfigYAML)
-				require.Contains(t, resolved.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+				require.NotNil(t, resolvedConfig.ConfigVolume)
+				require.NotNil(t, resolvedConfig.ConfigVolume.DownwardAPI)
+				require.NotNil(t, resolvedConfig.ConfigVolumeMount)
+				require.NotEmpty(t, resolvedConfig.ConfigYAML)
+				require.Contains(t, resolvedConfig.Env, gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
 				return
 			}
 
-			require.Nil(t, resolved.ConfigVolume)
-			require.Nil(t, resolved.ConfigVolumeMount)
-			require.Empty(t, resolved.ConfigYAML)
+			require.Nil(t, resolvedConfig.ConfigVolume)
+			require.Nil(t, resolvedConfig.ConfigVolumeMount)
+			require.Empty(t, resolvedConfig.ConfigYAML)
 		})
 	}
 }

@@ -109,8 +109,8 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
 func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolved := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
-	resolved.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
-	resolved.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
-	return resolved
+	resolvedConfig := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
+	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
+	return resolvedConfig
 }

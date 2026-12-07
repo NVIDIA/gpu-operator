@@ -98,7 +98,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		serviceMonitorEnabled = false
 	}
 
-	resolved, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
+	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +106,11 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
-	if resolved.ConfigVolume != nil {
-		if err := dcgmexporter.ValidateConfigAnnotation(resolved.ConfigYAML, podAnnotations); err != nil {
+	if resolvedConfig.ConfigVolume != nil {
+		if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, podAnnotations); err != nil {
 			return nil, err
 		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
+		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolvedConfig.ConfigYAML)
 	}
 
 	serviceType := "ClusterIP"
@@ -128,19 +128,19 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
-		Env:                          resolved.Env,
+		Env:                          resolvedConfig.Env,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		ConfigVolume:                 resolved.ConfigVolume,
-		ConfigVolumeMount:            resolved.ConfigVolumeMount,
+		ConfigVolume:                 resolvedConfig.ConfigVolume,
+		ConfigVolumeMount:            resolvedConfig.ConfigVolumeMount,
 		PodAnnotations:               podAnnotations,
-		HPCJobMappingDir:             resolved.Options.HPCJobMappingDir,
+		HPCJobMappingDir:             resolvedConfig.Options.HPCJobMappingDir,
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  resolved.Options.HostNetwork,
+		HostNetwork:                  resolvedConfig.Options.HostNetwork,
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
-		ContainerDefaults:            &resolved.ContainerDefaults,
+		ContainerDefaults:            &resolvedConfig.ContainerDefaults,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

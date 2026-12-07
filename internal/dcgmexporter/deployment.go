@@ -46,14 +46,14 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 		return ResolvedConfig{}, err
 	}
 
-	resolved := ResolvedConfig{Options: options}
+	resolvedConfig := ResolvedConfig{Options: options}
 	host := ""
 	if options.HostNetwork {
 		host = "127.0.0.1"
 	}
 
-	resolved.ContainerDefaults = exporterProbes(intstr.FromString(HealthPortName), "/healthz", "/readyz", host)
-	resolved.ContainerDefaults.Ports = []corev1.ContainerPort{
+	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromString(HealthPortName), "/healthz", "/readyz", host)
+	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{
 		{Name: "metrics", ContainerPort: metricsPort},
 		{Name: HealthPortName, ContainerPort: HealthPort},
 	}
@@ -62,13 +62,13 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
-	resolved.ConfigYAML = data
-	resolved.ConfigVolume = generatedConfigVolume()
-	resolved.ConfigVolumeMount = &corev1.VolumeMount{
+	resolvedConfig.ConfigYAML = data
+	resolvedConfig.ConfigVolume = generatedConfigVolume()
+	resolvedConfig.ConfigVolumeMount = &corev1.VolumeMount{
 		Name: ConfigVolumeName, MountPath: ConfigFileDirectory, ReadOnly: true,
 	}
-	resolved.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
-	return resolved, nil
+	resolvedConfig.Env = append(slices.Clone(spec.Env), gpuv1.EnvVar{Name: ConfigFileEnvName, Value: ConfigFilePath})
+	return resolvedConfig, nil
 }
 
 // exporterProbes gives the exporter time to initialize before liveness checks begin.

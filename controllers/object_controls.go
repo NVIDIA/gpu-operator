@@ -1842,7 +1842,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
 
-	resolved, err := dcgmexporter.ResolveExporterConfig(image, &config.DCGMExporter, hostEngine, false)
+	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(image, &config.DCGMExporter, hostEngine, false)
 	if err != nil {
 		return err
 	}
@@ -1880,7 +1880,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
-	if resolved.Options.HostNetwork {
+	if resolvedConfig.Options.HostNetwork {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	} else {
@@ -1890,7 +1890,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 	container := &obj.Spec.Template.Spec.Containers[0]
-	resolved.ApplyContainerDefaults(container)
+	resolvedConfig.ApplyContainerDefaults(container)
 
 	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
@@ -1901,8 +1901,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	// configure HPC job mapping if enabled
-	if resolved.Options.HPCJobMappingDir != "" {
-		jobMappingDir := resolved.Options.HPCJobMappingDir
+	if resolvedConfig.Options.HPCJobMappingDir != "" {
+		jobMappingDir := resolvedConfig.Options.HPCJobMappingDir
 
 		// add volumeMount to main container
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
@@ -1948,9 +1948,9 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 	}
 
-	if resolved.ConfigVolume != nil {
-		upsertPodVolume(&obj.Spec.Template.Spec, *resolved.ConfigVolume)
-		upsertContainerVolumeMount(container, *resolved.ConfigVolumeMount)
+	if resolvedConfig.ConfigVolume != nil {
+		upsertPodVolume(&obj.Spec.Template.Spec, *resolvedConfig.ConfigVolume)
+		upsertContainerVolumeMount(container, *resolvedConfig.ConfigVolumeMount)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1965,10 +1965,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	for _, variable := range resolved.Env {
+	for _, variable := range resolvedConfig.Env {
 		setContainerEnv(container, variable.Name, variable.Value)
 	}
-	if resolved.ConfigVolume == nil {
+	if resolvedConfig.ConfigVolume == nil {
 		return nil
 	}
 
@@ -1978,10 +1978,10 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	// Global annotations take precedence when preProcessDaemonSet finishes.
 	// Validate that final set before projecting the configuration.
 	maps.Copy(obj.Spec.Template.Annotations, config.Daemonsets.Annotations)
-	if err := dcgmexporter.ValidateConfigAnnotation(resolved.ConfigYAML, obj.Spec.Template.Annotations); err != nil {
+	if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, obj.Spec.Template.Annotations); err != nil {
 		return err
 	}
-	obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
+	obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolvedConfig.ConfigYAML)
 
 	return nil
 }
