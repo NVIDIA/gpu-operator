@@ -78,36 +78,51 @@ type ConfigOptions struct {
 	HPCJobMappingDir string
 }
 
-// RenderConfig returns a v2 exporter configuration file.
+// newDefaultConfig returns a fresh set of static defaults for workload settings to modify.
+func newDefaultConfig() map[string]any {
+	return map[string]any{
+		"version": 2,
+		"metrics": []any{
+			map[string]any{
+				"name":  "default",
+				"every": "30s",
+				"enrichment": map[string]any{
+					"kubernetes": "auto",
+					"container":  false,
+					"dra":        false,
+					"hpc_jobs":   false,
+				},
+			},
+		},
+		"outputs": map[string]any{
+			"prometheus": map[string]any{
+				"type":   metricsType,
+				"schema": metricsSchema,
+			},
+		},
+	}
+}
+
+// RenderConfig applies workload settings to the v2 defaults and marshals the result.
 func RenderConfig(options ConfigOptions) ([]byte, error) {
+	config := newDefaultConfig()
+	metric := config["metrics"].([]any)[0].(map[string]any)
 	metricsFile := options.MetricsFilePath
 	if metricsFile == "" {
 		metricsFile = DefaultMetricsFilePath
 	}
+	metric["file"] = metricsFile
+	enrichment := metric["enrichment"].(map[string]any)
 
-	draEnrichment := any(false)
-	if options.DRA {
-		draEnrichment = "auto"
-	}
-	hpcEnrichment := any(false)
-	if options.HPCJobMappingDir != "" {
-		hpcEnrichment = "auto"
-	}
-
-	allow := append([]string{}, options.PodLabelAllow...)
-	if options.PodLabels && len(allow) == 0 {
-		allow = []string{".*"}
-	}
-
-	dcgmSource := map[string]any{}
-	if options.HostEngine != "" {
-		dcgmSource["hostengine"] = options.HostEngine
-	}
 	sources := map[string]any{}
-	if len(dcgmSource) > 0 {
-		sources["dcgm"] = dcgmSource
+	if options.HostEngine != "" {
+		sources["dcgm"] = map[string]any{"hostengine": options.HostEngine}
 	}
 	if options.PodUID || options.PodLabels {
+		allow := append([]string{}, options.PodLabelAllow...)
+		if options.PodLabels && len(allow) == 0 {
+			allow = []string{".*"}
+		}
 		sources["kubernetes"] = map[string]any{
 			"pod_uid": options.PodUID,
 			"pod_labels": map[string]any{
@@ -118,42 +133,25 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	}
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
+		enrichment["dra"] = "auto"
 	}
 	if options.HPCJobMappingDir != "" {
 		sources["hpc_jobs"] = map[string]any{"mapping_dir": options.HPCJobMappingDir}
+		enrichment["hpc_jobs"] = "auto"
 	}
+	if len(sources) > 0 {
+		config["sources"] = sources
+	}
+
+	outputs := config["outputs"].(map[string]any)
+	prometheus := outputs["prometheus"].(map[string]any)
+	prometheus["listen"] = metricsListenAddress
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
-	config := map[string]any{
-		"version": 2,
-		"metrics": []any{
-			map[string]any{
-				"name":  "default",
-				"file":  metricsFile,
-				"every": "30s",
-				"enrichment": map[string]any{
-					"kubernetes": "auto",
-					"container":  false,
-					"dra":        draEnrichment,
-					"hpc_jobs":   hpcEnrichment,
-				},
-			},
-		},
-		"outputs": map[string]any{
-			"prometheus": map[string]any{
-				"type":   metricsType,
-				"schema": metricsSchema,
-				"listen": metricsListenAddress,
-			},
-		},
-		"server": map[string]any{"listen_health": healthListen},
-	}
-	if len(sources) > 0 {
-		config["sources"] = sources
-	}
+	config["server"] = map[string]any{"listen_health": healthListen}
 
 	data, err := yaml.Marshal(config)
 	if err != nil {
