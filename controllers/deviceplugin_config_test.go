@@ -54,15 +54,18 @@ func TestDevicePluginConfigVolumeSizeLimit(t *testing.T) {
 		},
 	}
 	settings := []struct {
-		name      string
-		sizeLimit string
-		wantError bool
+		name        string
+		sizeLimit   string
+		withoutName bool
+		wantError   bool
 	}{
 		{name: "omitted"},
 		{name: "binary quantity", sizeLimit: "4Mi"},
 		{name: "decimal quantity", sizeLimit: "4000000"},
 		{name: "zero", sizeLimit: "0", wantError: true},
 		{name: "negative", sizeLimit: "-1Mi", wantError: true},
+		{name: "valid without config name", sizeLimit: "4Mi", withoutName: true},
+		{name: "zero without config name", sizeLimit: "0", withoutName: true, wantError: true},
 	}
 
 	for _, operand := range operands {
@@ -81,7 +84,13 @@ func TestDevicePluginConfigVolumeSizeLimit(t *testing.T) {
 					policy.Spec.GPUFeatureDiscovery.Version = policy.Spec.DevicePlugin.Version
 					if setting.sizeLimit != "" {
 						limit := resource.MustParse(setting.sizeLimit)
+						// Decimal storage is held by pointer, so modifying the generated
+						// quantity below shows whether the transform copied it.
+						limit.ToDec()
 						policy.Spec.DevicePlugin.Config.SizeLimit = &limit
+					}
+					if setting.withoutName {
+						policy.Spec.DevicePlugin.Config.Name = ""
 					}
 
 					err = operand.transform(daemonSet, &policy.Spec, clusterPolicyController)
@@ -98,6 +107,10 @@ func TestDevicePluginConfigVolumeSizeLimit(t *testing.T) {
 							configVolume = volume
 						}
 					}
+					if setting.withoutName {
+						assert.Nil(t, configVolume)
+						return
+					}
 					require.NotNil(t, configVolume)
 					require.NotNil(t, configVolume.EmptyDir)
 					assert.Empty(t, configVolume.EmptyDir.Medium)
@@ -109,7 +122,8 @@ func TestDevicePluginConfigVolumeSizeLimit(t *testing.T) {
 					want := resource.MustParse(setting.sizeLimit)
 					comparison := configVolume.EmptyDir.SizeLimit.Cmp(want)
 					assert.Zero(t, comparison)
-					configVolume.EmptyDir.SizeLimit.Set(1)
+					one := resource.MustParse("1")
+					configVolume.EmptyDir.SizeLimit.Add(one)
 					comparison = policy.Spec.DevicePlugin.Config.SizeLimit.Cmp(want)
 					assert.Zero(t, comparison, "generated volume must not alias the policy quantity")
 				})

@@ -33,7 +33,9 @@ import (
 
 func TestDevicePluginConfigVolumeSizeLimit(t *testing.T) {
 	helmPath, lookupErr := exec.LookPath("helm")
-	require.NoError(t, lookupErr)
+	if lookupErr != nil {
+		t.Skip("helm binary not found in PATH")
+	}
 	testCases := []struct {
 		name      string
 		sizeLimit string

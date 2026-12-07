@@ -40,6 +40,7 @@ import (
 	nodev1beta1 "k8s.io/api/node/v1beta1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -2875,6 +2876,18 @@ func addSharedMountsForPluginConfig(container *corev1.Container, config *gpuv1.D
 
 // apply spec changes to make custom configurations provided via a ConfigMap available to all containers
 func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec) error {
+	var sizeLimit *resource.Quantity
+	if config.DevicePlugin.Config != nil {
+		sizeLimit = config.DevicePlugin.Config.SizeLimit
+	}
+	if sizeLimit != nil {
+		sign := sizeLimit.Sign()
+		if sign <= 0 {
+			validationError := errors.New("devicePlugin.config.sizeLimit must be greater than zero")
+			return validationError
+		}
+	}
+
 	if !isCustomPluginConfigSet(config.DevicePlugin.Config) {
 		// remove config-manager-init container
 		for i, initContainer := range obj.Spec.Template.Spec.InitContainers {
@@ -2894,15 +2907,6 @@ func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicy
 	}
 
 	// Apply custom configuration provided through ConfigMap
-	sizeLimit := config.DevicePlugin.Config.SizeLimit
-	if sizeLimit != nil {
-		sign := sizeLimit.Sign()
-		if sign <= 0 {
-			validationError := errors.New("devicePlugin.config.sizeLimit must be greater than zero")
-			return validationError
-		}
-	}
-
 	// setup env for main container
 	for i, container := range obj.Spec.Template.Spec.Containers {
 		switch container.Name {
