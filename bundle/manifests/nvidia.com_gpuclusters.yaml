@@ -1043,6 +1043,11 @@ spec:
                       KubeletRootDir represents the location of the kubelet root directory.
                       If empty, it will default to "/var/lib/kubelet".
                     type: string
+                  rootFS:
+                    description: |-
+                      RootFS is the path to the chroot-able host filesystem used by the DRA stack.
+                      If empty, it defaults to "/".
+                    type: string
                 type: object
             required:
             - draDriver

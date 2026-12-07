@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,6 +32,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func TestCreateDriverStatusFile(t *testing.T) {
+	previousOutputDir := outputDirFlag
+	outputDirFlag = t.TempDir()
+	t.Cleanup(func() { outputDirFlag = previousOutputDir })
+
+	root := "/custom host's root"
+	var driver Driver
+	require.NoError(t, driver.createStatusFile(getDriverInfo(true, root, root, "/host")))
+
+	output, err := exec.Command("sh", "-c", `. "$1" && printf '%s\n' "$NVIDIA_DRIVER_ROOT" "$NVIDIA_DEV_ROOT"`,
+		"sh", filepath.Join(outputDirFlag, driverStatusFile)).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Equal(t, root+"\n"+root+"\n", string(output))
+}
 
 func TestLoadPodSpec(t *testing.T) {
 	tests := map[string]struct {

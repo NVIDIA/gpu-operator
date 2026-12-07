@@ -130,6 +130,9 @@ type NVIDIADriverSpec struct {
 	// Manager represents configuration for NVIDIA Driver Manager initContainer
 	Manager DriverManagerSpec `json:"manager,omitempty"`
 
+	// HostPaths configures host paths used by the driver DaemonSet.
+	HostPaths DriverHostPathsSpec `json:"hostPaths,omitempty"`
+
 	// Optional: Define resources requests and limits for each pod
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Resource Requirements"
@@ -228,6 +231,14 @@ type NVIDIADriverSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Enable hostNetwork for NVIDIA Driver"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:booleanSwitch"
 	HostNetwork *bool `json:"hostNetwork,omitempty"`
+}
+
+// DriverHostPathsSpec defines the host paths used by the driver DaemonSet.
+type DriverHostPathsSpec struct {
+	// RootFS is the path to the chroot-able host filesystem mounted by the driver DaemonSet.
+	// If empty, it inherits the active GPUCluster's rootFS, or the ClusterPolicy's
+	// rootFS when no GPUCluster exists. The default host filesystem is "/".
+	RootFS string `json:"rootFS,omitempty"`
 }
 
 // ResourceRequirements describes the compute resource requirements.

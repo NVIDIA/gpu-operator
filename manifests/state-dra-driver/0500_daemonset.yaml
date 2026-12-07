@@ -114,7 +114,7 @@ spec:
             fieldRef:
               fieldPath: metadata.namespace
         - name: HOST_ROOT
-          value: "/"
+          value: {{ .HostPaths.RootFS | default "/" | quote }}
         - name: DRIVER_INSTALL_DIR
           value: {{ .HostPaths.DriverInstallDir | default "/run/nvidia/driver" | quote }}
         - name: DRIVER_INSTALL_DIR_CTR_PATH
@@ -368,7 +368,7 @@ spec:
           path: /var/run/cdi
       - name: host-root
         hostPath:
-          path: "/"
+          path: {{ .HostPaths.RootFS | default "/" | quote }}
       - name: driver-install-dir
         hostPath:
           path: {{ .HostPaths.DriverInstallDir | default "/run/nvidia/driver" | quote }}

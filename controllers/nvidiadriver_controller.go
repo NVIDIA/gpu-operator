@@ -49,11 +49,6 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/validator"
 )
 
-// defaultHostRoot is the host root mounted into the driver daemonset. It is
-// hard-coded to "/" to avoid a cross-CR dependency; only the legacy
-// ClusterPolicy-only path reads spec.hostPaths.rootFS instead.
-// TODO: support a custom host root via a new NVIDIADriver API field or an
-// operator environment variable.
 const defaultHostRoot = "/"
 
 // NVIDIADriverReconciler reconciles a NVIDIADriver object
@@ -130,9 +125,17 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcile.Result{}, nil
 	}
 
-	hostRoot := defaultHostRoot
-	if clusterPolicy != nil && gpuCluster == nil {
-		hostRoot = clusterPolicy.Spec.HostPaths.RootFS
+	hostRoot := instance.Spec.HostPaths.RootFS
+	if hostRoot == "" {
+		switch {
+		case gpuCluster != nil && gpuCluster.Spec.HostPaths.RootFS != "":
+			hostRoot = gpuCluster.Spec.HostPaths.RootFS
+		case gpuCluster == nil && clusterPolicy != nil:
+			// Preserve the digest of legacy drivers whose ClusterPolicy leaves rootFS empty.
+			hostRoot = clusterPolicy.Spec.HostPaths.RootFS
+		default:
+			hostRoot = defaultHostRoot
+		}
 	}
 
 	// Create a new InfoCatalog which is a generic interface for passing information to state managers
@@ -465,7 +468,7 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		return err
 	}
 
-	// Watch GPUCluster: its existence gates the resource-allocation mode nodeSelector on the driver.
+	// Watch GPUCluster for changes to the allocation mode or inherited host root.
 	gpuClusterMapFn := func(ctx context.Context, _ *nvidiav1alpha1.GPUCluster) []reconcile.Request {
 		return r.enqueueAllNVIDIADrivers(ctx)
 	}

@@ -150,9 +150,11 @@ type DRADriverControllerSpec struct {
 }
 
 // HostPathsSpec defines various paths on the host needed by GPU Operator components.
-// Unlike the v1 ClusterPolicy struct it mirrors, it has no RootFS: the host root is
-// hard-coded to "/" for the DRA stack.
 type HostPathsSpec struct {
+	// RootFS is the path to the chroot-able host filesystem used by the DRA stack.
+	// If empty, it defaults to "/".
+	RootFS string `json:"rootFS,omitempty"`
+
 	// DriverInstallDir represents the root at which driver files including libraries,
 	// config files, and executables can be found.
 	DriverInstallDir string `json:"driverInstallDir,omitempty"`

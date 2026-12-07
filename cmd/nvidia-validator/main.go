@@ -905,12 +905,16 @@ func (d *Driver) validate() error {
 }
 
 func (d *Driver) createStatusFile(driverInfo driverInfo) error {
+	// Consumers source this file, so paths must remain literal shell values.
+	quotePath := func(path string) string {
+		return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+	}
 	statusFileContent := strings.Join([]string{
 		fmt.Sprintf("IS_HOST_DRIVER=%t", driverInfo.isHostDriver),
-		fmt.Sprintf("NVIDIA_DRIVER_ROOT=%s", driverInfo.driverRoot),
-		fmt.Sprintf("DRIVER_ROOT_CTR_PATH=%s", driverInfo.driverRootCtrPath),
-		fmt.Sprintf("NVIDIA_DEV_ROOT=%s", driverInfo.devRoot),
-		fmt.Sprintf("DEV_ROOT_CTR_PATH=%s", driverInfo.devRootCtrPath),
+		"NVIDIA_DRIVER_ROOT=" + quotePath(driverInfo.driverRoot),
+		"DRIVER_ROOT_CTR_PATH=" + quotePath(driverInfo.driverRootCtrPath),
+		"NVIDIA_DEV_ROOT=" + quotePath(driverInfo.devRoot),
+		"DEV_ROOT_CTR_PATH=" + quotePath(driverInfo.devRootCtrPath),
 	}, "\n") + "\n"
 
 	// create driver status file
