@@ -28,7 +28,40 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
+
+	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
+
+func TestGPUClusterHostRoot(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	const values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+	for name, tc := range map[string]struct {
+		override string
+		want     string
+	}{
+		"default": {want: "/"},
+		"custom":  {override: "hostPaths: {rootFS: '/custom host #1'}\n", want: "/custom host #1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("helm", "template", "gpu-operator", ".",
+				"--api-versions", "resource.k8s.io/v1/DeviceClass",
+				"--show-only", "templates/gpucluster.yaml", "--values", "-")
+			cmd.Stdin = strings.NewReader(values + tc.override)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			require.NoError(t, err, stderr.String())
+
+			var gpuCluster nvidiav1alpha1.GPUCluster
+			require.NoError(t, yaml.Unmarshal(out, &gpuCluster))
+			require.Equal(t, "GPUCluster", gpuCluster.Kind)
+			require.Equal(t, tc.want, gpuCluster.Spec.HostPaths.RootFS)
+		})
+	}
+}
 
 func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {

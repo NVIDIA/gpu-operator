@@ -236,8 +236,9 @@ type NVIDIADriverSpec struct {
 // DriverHostPathsSpec defines the host paths used by the driver DaemonSet.
 type DriverHostPathsSpec struct {
 	// RootFS is the path to the chroot-able host filesystem mounted by the driver DaemonSet.
-	// If empty, it inherits the active GPUCluster's rootFS, or the ClusterPolicy's
-	// rootFS when no GPUCluster exists. The default host filesystem is "/".
+	// When a GPUCluster exists, its rootFS applies to all driver pools so they match
+	// the DRA validator and plugins. Otherwise, an empty value inherits the
+	// ClusterPolicy's rootFS if present. The default host filesystem is "/".
 	RootFS string `json:"rootFS,omitempty"`
 }
 

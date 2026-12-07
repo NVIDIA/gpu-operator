@@ -125,17 +125,24 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcile.Result{}, nil
 	}
 
-	hostRoot := instance.Spec.HostPaths.RootFS
-	if hostRoot == "" {
-		switch {
-		case gpuCluster != nil && gpuCluster.Spec.HostPaths.RootFS != "":
-			hostRoot = gpuCluster.Spec.HostPaths.RootFS
-		case gpuCluster == nil && clusterPolicy != nil:
-			// Preserve the digest of legacy drivers whose ClusterPolicy leaves rootFS empty.
-			hostRoot = clusterPolicy.Spec.HostPaths.RootFS
-		default:
+	driverRoot := instance.Spec.HostPaths.RootFS
+	hostRoot := driverRoot
+	switch {
+	case gpuCluster != nil:
+		// The DRA validator and plugins share a single host root across driver pools.
+		hostRoot = gpuCluster.Spec.HostPaths.RootFS
+		if hostRoot == "" {
 			hostRoot = defaultHostRoot
 		}
+		if driverRoot != "" && driverRoot != hostRoot {
+			logger.V(consts.LogLevelWarning).Info("Using GPUCluster host root for NVIDIADriver",
+				"gpuCluster", gpuCluster.Name, "gpuClusterRootFS", hostRoot, "driverRootFS", driverRoot)
+		}
+	case hostRoot == "" && clusterPolicy != nil:
+		// Preserve the digest of legacy drivers whose ClusterPolicy leaves rootFS empty.
+		hostRoot = clusterPolicy.Spec.HostPaths.RootFS
+	case hostRoot == "":
+		hostRoot = defaultHostRoot
 	}
 
 	// Create a new InfoCatalog which is a generic interface for passing information to state managers

@@ -290,9 +290,15 @@ func TestReconcileHostRoot(t *testing.T) {
 			expectedHostRoot: "/dra-root",
 		},
 		{
-			name:             "NVIDIADriver overrides GPUCluster",
+			name:             "GPUCluster custom root takes precedence over NVIDIADriver",
 			objects:          []client.Object{gpuClusterWithRoot},
 			driverRootFS:     "/",
+			expectedHostRoot: "/dra-root",
+		},
+		{
+			name:             "GPUCluster default root takes precedence over NVIDIADriver",
+			objects:          []client.Object{gpuCluster},
+			driverRootFS:     "/driver-root",
 			expectedHostRoot: "/",
 		},
 		{

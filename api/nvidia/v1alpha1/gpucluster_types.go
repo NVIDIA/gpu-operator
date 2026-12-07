@@ -152,6 +152,7 @@ type DRADriverControllerSpec struct {
 // HostPathsSpec defines various paths on the host needed by GPU Operator components.
 type HostPathsSpec struct {
 	// RootFS is the path to the chroot-able host filesystem used by the DRA stack.
+	// This path also applies to NVIDIADriver DaemonSets while the GPUCluster exists.
 	// If empty, it defaults to "/".
 	RootFS string `json:"rootFS,omitempty"`
 
