@@ -313,6 +313,9 @@ devicePlugin:
     name: ""
     # Default config name within the ConfigMap
     default: ""
+    # Size limit of the shared configuration emptyDir for the device plugin, GFD, and MPS control daemon.
+    # Leave unset for no limit; otherwise use a positive Kubernetes quantity, for example 4Mi.
+    sizeLimit: null
     # Data section for the ConfigMap to create (i.e only applies when create=true)
     data: {}
   # MPS related configuration for the plugin

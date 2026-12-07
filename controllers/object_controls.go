@@ -2894,6 +2894,15 @@ func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicy
 	}
 
 	// Apply custom configuration provided through ConfigMap
+	sizeLimit := config.DevicePlugin.Config.SizeLimit
+	if sizeLimit != nil {
+		sign := sizeLimit.Sign()
+		if sign <= 0 {
+			validationError := errors.New("devicePlugin.config.sizeLimit must be greater than zero")
+			return validationError
+		}
+	}
+
 	// setup env for main container
 	for i, container := range obj.Spec.Template.Spec.Containers {
 		switch container.Name {
@@ -2918,7 +2927,12 @@ func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicy
 	}
 	// setup volumes from configmap and shared emptyDir
 	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, createConfigMapVolume(config.DevicePlugin.Config.Name, nil))
-	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, createEmptyDirVolume("config"))
+	configVolume := createEmptyDirVolume("config")
+	if sizeLimit != nil {
+		limitCopy := sizeLimit.DeepCopy()
+		configVolume.EmptyDir.SizeLimit = &limitCopy
+	}
+	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, configVolume)
 
 	// apply env/volume changes to initContainer
 	err := transformConfigManagerInitContainer(obj, config)
