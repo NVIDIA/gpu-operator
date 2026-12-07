@@ -248,7 +248,7 @@ spec:
     - name: gpu-operator-image
       image: ghcr.io/nvidia/gpu-operator:main-latest
     - name: nvidia-dra-driver-image
-      image: nvcr.io/nvidia/dra-driver-nvidia-gpu:v0.5.1@sha256:ae591dbc8e630b49181b40dfddf8f0a3f0890b883acb7b2b420f5b207fda253e
+      image: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-b1d428c3@sha256:2c17609fcfc9663bdd0d82b2dacca1fc9ec52e4c7577b9f84e8cace0ad5b1e52
     - name: dcgm-exporter-image
       image: nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9
     - name: dcgm-image
@@ -401,6 +401,12 @@ spec:
       group: resource.nvidia.com
       displayName: ComputeDomain
       description: ComputeDomain prepares a set of nodes to run a multi-node workload in.
+    - name: computedomaindaemonsets.resource.nvidia.com
+      kind: ComputeDomainDaemonSet
+      version: v1beta1
+      group: resource.nvidia.com
+      displayName: ComputeDomainDaemonSet
+      description: ComputeDomainDaemonSet manages static IMEX daemons shared by ComputeDomains.
     - name: computedomaincliques.resource.nvidia.com
       kind: ComputeDomainClique
       version: v1beta1
@@ -887,6 +893,21 @@ spec:
         - apiGroups:
           - resource.nvidia.com
           resources:
+          - computedomaindaemonsets
+          verbs:
+          - get
+          - list
+          - watch
+          - update
+        - apiGroups:
+          - resource.nvidia.com
+          resources:
+          - computedomaindaemonsets/status
+          verbs:
+          - update
+        - apiGroups:
+          - resource.nvidia.com
+          resources:
           - computedomaincliques
           verbs:
           - get
@@ -912,6 +933,20 @@ spec:
           - get
           - list
           - watch
+        - apiGroups:
+          - resource.k8s.io
+          resources:
+          - resourceclaims/status
+          verbs:
+          - update
+        - apiGroups:
+          - resource.k8s.io
+          resources:
+          - resourceclaims/driver
+          resourceNames:
+          - compute-domain.nvidia.com
+          verbs:
+          - arbitrary-node:update
         - apiGroups:
           - resource.k8s.io
           resources:
@@ -1117,7 +1152,7 @@ spec:
                   - name: "VALIDATOR_IMAGE"
                     value: "ghcr.io/nvidia/gpu-operator:main-latest"
                   - name: "DRA_DRIVER_IMAGE"
-                    value: "nvcr.io/nvidia/dra-driver-nvidia-gpu:v0.5.1@sha256:ae591dbc8e630b49181b40dfddf8f0a3f0890b883acb7b2b420f5b207fda253e"
+                    value: "us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-b1d428c3@sha256:2c17609fcfc9663bdd0d82b2dacca1fc9ec52e4c7577b9f84e8cace0ad5b1e52"
                   - name: "GFD_IMAGE"
                     value: "nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463"
                   - name: "CONTAINER_TOOLKIT_IMAGE"

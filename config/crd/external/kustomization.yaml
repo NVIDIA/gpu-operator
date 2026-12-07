@@ -1,0 +1,6 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- resource.nvidia.com_computedomains.yaml
+- resource.nvidia.com_computedomaincliques.yaml
+- resource.nvidia.com_computedomaindaemonsets.yaml
