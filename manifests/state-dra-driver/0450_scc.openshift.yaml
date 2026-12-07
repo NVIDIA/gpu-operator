@@ -34,7 +34,9 @@ supplementalGroups:
   type: RunAsAny
 users:
 - system:serviceaccount:{{ .Namespace }}:nvidia-dra-driver-kubeletplugin
+{{- if ne .DRADriver.IMEXDaemonLifecycle "hostManaged" }}
 - system:serviceaccount:{{ .Namespace }}:compute-domain-daemon-service-account
+{{- end }}
 volumes:
 - '*'
 {{end}}

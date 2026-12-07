@@ -76,6 +76,7 @@ rules:
   - resource.nvidia.com
   resources:
   - computedomains
+  - computedomaindaemonsets
   verbs:
   - get
   - list

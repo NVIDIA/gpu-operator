@@ -25,6 +25,7 @@ rules:
   - resource.nvidia.com
   resources:
   - computedomains
+  - computedomaindaemonsets
   verbs:
   - get
   - list
@@ -34,6 +35,7 @@ rules:
   - resource.nvidia.com
   resources:
   - computedomains/status
+  - computedomaindaemonsets/status
   verbs:
   - update
 - apiGroups:
@@ -55,6 +57,29 @@ rules:
   - get
   - create
   - update
+- apiGroups:
+  - resource.k8s.io
+  resources:
+  - resourceclaims
+  - resourceslices
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - resource.k8s.io
+  resources:
+  - resourceclaims/status
+  verbs:
+  - update
+- apiGroups:
+  - resource.k8s.io
+  resourceNames:
+  - compute-domain.nvidia.com
+  resources:
+  - resourceclaims/driver
+  verbs:
+  - arbitrary-node:update
 - apiGroups:
   - ""
   resources:
@@ -100,6 +125,13 @@ rules:
   - list
   - watch
   - update
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -284,6 +316,7 @@ rules:
   - resource.nvidia.com
   resources:
   - computedomains
+  - computedomaindaemonsets
   verbs:
   - get
   - list
@@ -379,6 +412,16 @@ spec:
   - cel:
       expression: device.driver == 'compute-domain.nvidia.com' && device.attributes['compute-domain.nvidia.com'].type
         == 'channel' && device.attributes['compute-domain.nvidia.com'].id == 0
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: compute-domain-channel.nvidia.com
+spec:
+  selectors:
+  - cel:
+      expression: device.driver == 'compute-domain.nvidia.com' && device.attributes['compute-domain.nvidia.com'].type
+        == 'imex-channel'
 ---
 apiVersion: resource.k8s.io/v1
 kind: DeviceClass
@@ -584,6 +627,10 @@ spec:
           value: "51515"
         - name: GPU_CLIQUE_LABEL_ENABLED
           value: "true"
+        - name: IMEX_DAEMON_LIFECYCLE
+          value: perComputeDomain
+        - name: IMEX_HOST_SOCKET_PATH
+          value: /etc/nvidia-imex/imex_ctrl.sock
         - name: FEATURE_GATES
           value: AdminAccess=false,MPSSupport=true
         - name: CD_PLUGIN_EXTRA
@@ -728,6 +775,8 @@ spec:
   selector:
     matchLabels:
       app: nvidia-dra-driver-controller
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
@@ -767,6 +816,10 @@ spec:
           value: "4"
         - name: LOG_VERBOSITY_CD_DAEMON
           value: "4"
+        - name: IMEX_DAEMON_LIFECYCLE
+          value: perComputeDomain
+        - name: IMEX_MAX_CHANNELS
+          value: "2048"
         - name: POD_NAME
           valueFrom:
             fieldRef:

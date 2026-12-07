@@ -241,7 +241,7 @@ spec:
         - name: driver-install-dir
           mountPath: /driver-root
           mountPropagation: HostToContainer
-        {{- if and .FeatureGates (and (index .FeatureGates "PassthroughSupport") .FeatureGates.PassthroughSupport) }}
+        {{- if .PassthroughSupport }}
         - name: lib-modules
           mountPath: /lib/modules/
           mountPropagation: HostToContainer
@@ -310,13 +310,20 @@ spec:
           value: {{ .ComputeDomainsHealthcheckPort | quote }}
         - name: GPU_CLIQUE_LABEL_ENABLED
           value: "true"
-        {{- if .FeatureGates }}
+        - name: IMEX_DAEMON_LIFECYCLE
+          value: {{ .DRADriver.IMEXDaemonLifecycle | quote }}
+        - name: IMEX_HOST_SOCKET_PATH
+          value: {{ .DRADriver.IMEXHostSocketPath | quote }}
+        {{- if .DRADriver.Spec.FeatureGates }}
         - name: FEATURE_GATES
-          value: {{ convertStringMapToCommaSeparatedString .FeatureGates | quote }}
+          value: {{ convertStringMapToCommaSeparatedString .DRADriver.Spec.FeatureGates | quote }}
         {{- end }}
+        {{- /* Keep overrides in order so references see the same values during validation and in the pod. */}}
         {{- range .DRADriver.Spec.ComputeDomains.KubeletPlugin.Env }}
+        {{- if and (ne .Name "IMEX_DAEMON_LIFECYCLE") (ne .Name "IMEX_MODE") (ne .Name "IMEX_ISOLATION") }}
         - name: {{ .Name }}
           value: {{ .Value | quote }}
+        {{- end }}
         {{- end }}
         {{- if gt .ComputeDomainsHealthcheckPort 0 }}
         startupProbe:
@@ -378,7 +385,7 @@ spec:
         hostPath:
           path: /run/nvidia/validations
           type: DirectoryOrCreate
-      {{- if and .FeatureGates (and (index .FeatureGates "PassthroughSupport") .FeatureGates.PassthroughSupport) }}
+      {{- if .PassthroughSupport }}
       # This is needed by `https://github.com/NVIDIA/go-nvlib/pkg/nvpassthrough` pkg
       # to detect the vfio-pci driver variant to use with a GPU.
       - name: lib-modules
