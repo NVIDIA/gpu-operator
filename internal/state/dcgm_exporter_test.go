@@ -23,7 +23,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -53,6 +57,7 @@ func restMapperWithServiceMonitor(present bool) meta.RESTMapper {
 	return m
 }
 
+// newTestDCGMExporterState prepares an exporter state for manifest rendering tests.
 func newTestDCGMExporterState(t *testing.T, serviceMonitorCRD bool) *configurableState {
 	t.Helper()
 	t.Setenv("DCGM_EXPORTER_IMAGE", "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0")
@@ -71,6 +76,7 @@ func exporterCR(spec *nvidiav1.DCGMExporterSpec) *nvidiav1alpha1.GPUCluster {
 	return cr
 }
 
+// TestDCGMExporterEnabledByDefault checks that an unset enable flag still creates the GPUCluster exporter.
 func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	// Enabled nil -> enabled by default for the exporter.
@@ -141,6 +147,7 @@ func TestDCGMExporterDisabled(t *testing.T) {
 	assert.Empty(t, objs)
 }
 
+// TestDCGMExporterRemoteEngineWhenDCGMEnabled checks that standalone DCGM is selected through its Service.
 func TestDCGMExporterRemoteEngineWhenDCGMEnabled(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{})
@@ -155,6 +162,7 @@ func TestDCGMExporterRemoteEngineWhenDCGMEnabled(t *testing.T) {
 	assert.Contains(t, exporterConfig(t, objs), "hostengine: nvidia-dcgm-dra:5555")
 }
 
+// TestDCGMExporterPodMetadataEnrichment checks which Pod metadata settings reach the exporter YAML.
 func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -176,6 +184,7 @@ func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 	assert.Contains(t, config, "allow:\n      - ^app$\n      - ^team$")
 }
 
+// TestDCGMExporterCustomMetricsConfig checks that the mounted CSV is selected by the generated YAML.
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -221,6 +230,7 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+// TestDCGMExporterHPCJobMapping checks that the job mapping directory reaches the config and the Pod.
 func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
@@ -262,15 +272,14 @@ func TestDCGMExporterConfigAnnotationExcludesMetricsConfigMapSelection(t *testin
 		firstDS.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation],
 		secondDS.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation],
 		"changing the selected CSV ConfigMap does not change generated config YAML")
-	assert.Equal(t, exporterConfig(t, firstObjects), exporterConfig(t, secondObjects))
 	assert.NotEqual(t,
 		findVolume(t, firstDS, "metrics-config").ConfigMap.Name,
 		findVolume(t, secondDS, "metrics-config").ConfigMap.Name)
 }
 
-// TestDCGMExporterGeneratedConfigAnnotationDrivesRollout checks that changing exporter settings
-// changes the Pod template.
-func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
+// TestDCGMExporterConfigAnnotationTracksSettings checks whether the rendered Pod template carries
+// the same config when settings stay the same and a new config when settings change.
+func TestDCGMExporterConfigAnnotationTracksSettings(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	render := func(spec *nvidiav1.DCGMExporterSpec) string {
 		objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
@@ -283,46 +292,85 @@ func TestDCGMExporterGeneratedConfigAnnotationDrivesRollout(t *testing.T) {
 	same := render(&nvidiav1.DCGMExporterSpec{})
 	changed := render(&nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true)})
 	assert.Equal(t, first, same, "identical generated YAML keeps the Pod template stable")
-	assert.NotEqual(t, first, changed, "a config change changes the Pod template annotation and triggers rollout")
+	assert.NotEqual(t, first, changed)
+	assert.Contains(t, changed, "enabled: true")
 }
 
-// TestDCGMExporterDoesNotRenderCustomMetricsConfigMap checks that GPUCluster leaves the user's
-// collector ConfigMap outside its managed objects.
-func TestDCGMExporterDoesNotRenderCustomMetricsConfigMap(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
-		t.Run(map[bool]string{true: "enabled", false: "disabled"}[enabled], func(t *testing.T) {
-			s := newTestDCGMExporterState(t, false)
-			scheme := runtime.NewScheme()
-			require.NoError(t, corev1.AddToScheme(scheme))
-			userConfigMap := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "nvidia-dcgm-exporter-config", Namespace: "test-operator", Labels: map[string]string{"owner": "user"}},
-				Data:       map[string]string{"user-data": "preserve-me"},
-			}
-			s.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(userConfigMap.DeepCopy()).Build()
-
-			spec := &nvidiav1.DCGMExporterSpec{Enabled: &enabled}
-			if enabled {
-				spec.MetricsConfig = &nvidiav1.DCGMExporterMetricsConfig{Name: userConfigMap.Name}
-			}
-			objs, err := s.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
-			require.NoError(t, err)
-			if enabled {
-				assert.Equal(t, 0, kindCounts(objs)["ConfigMap"])
-				ds := findDaemonSet(t, objs)
-				metricsVolume := findVolume(t, ds, "metrics-config")
-				require.NotNil(t, metricsVolume.ConfigMap)
-				assert.Equal(t, userConfigMap.Name, metricsVolume.ConfigMap.Name)
-				assert.NotNil(t, findVolume(t, ds, dcgmexporter.ConfigVolumeName).DownwardAPI)
-			} else {
-				assert.Empty(t, objs)
-			}
-
-			actual := &corev1.ConfigMap{}
-			require.NoError(t, s.client.Get(context.Background(), types.NamespacedName{Namespace: userConfigMap.Namespace, Name: userConfigMap.Name}, actual))
-			assert.Equal(t, userConfigMap.Labels, actual.Labels)
-			assert.Equal(t, userConfigMap.Data, actual.Data)
-		})
+// TestDCGMExporterSyncPreservesCollectorConfigMap checks that both startup and cleanup preserve
+// the user's ConfigMap at the old exporter name.
+func TestDCGMExporterSyncPreservesCollectorConfigMap(t *testing.T) {
+	const namespace = "test-operator"
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		appsv1.AddToScheme, corev1.AddToScheme, rbacv1.AddToScheme,
+		resourcev1.AddToScheme, nvidiav1alpha1.AddToScheme,
+	} {
+		require.NoError(t, add(scheme))
 	}
+
+	collector := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nvidia-dcgm-exporter-config",
+			Namespace: namespace,
+			Labels:    map[string]string{"owner": "user"},
+		},
+		Data: map[string]string{
+			"dcgm-metrics.csv": "DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization.",
+		},
+	}
+	// Serve both kinds so disabling the exporter exercises the real cleanup path.
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{corev1.SchemeGroupVersion, appsv1.SchemeGroupVersion})
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+	mapper.Add(appsv1.SchemeGroupVersion.WithKind("DaemonSet"), meta.RESTScopeNamespace)
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithRESTMapper(mapper).
+		WithObjects(collector.DeepCopy()).
+		Build()
+	state, err := NewStateDCGMExporter(k8sClient, namespace, scheme, dcgmExporterManifestDir)
+	require.NoError(t, err)
+
+	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+		Repository:    "nvcr.io/nvidia/k8s",
+		Image:         "dcgm-exporter",
+		Version:       "4.10.0",
+		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: collector.Name},
+	})
+	cr.UID = "exporter-policy"
+	catalog := draSupportedCatalog()
+	daemonSetKey := types.NamespacedName{Namespace: namespace, Name: "nvidia-dcgm-exporter-dra"}
+	collectorKey := types.NamespacedName{Namespace: namespace, Name: collector.Name}
+	initial := &corev1.ConfigMap{}
+	require.NoError(t, k8sClient.Get(ctx, collectorKey, initial))
+
+	assertCollectorUnchanged := func() {
+		t.Helper()
+		retained := &corev1.ConfigMap{}
+		require.NoError(t, k8sClient.Get(ctx, collectorKey, retained))
+		assert.Equal(t, collector.Data, retained.Data)
+		assert.Equal(t, collector.Labels, retained.Labels)
+		assert.Equal(t, initial.ResourceVersion, retained.ResourceVersion)
+		assert.Empty(t, retained.OwnerReferences)
+	}
+
+	_, err = state.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+
+	daemonSet := &appsv1.DaemonSet{}
+	require.NoError(t, k8sClient.Get(ctx, daemonSetKey, daemonSet))
+	volume := findVolume(t, daemonSet, "metrics-config")
+	require.NotNil(t, volume.ConfigMap)
+	assert.Equal(t, collector.Name, volume.ConfigMap.Name)
+	assertCollectorUnchanged()
+
+	cr.Spec.DCGMExporter.Enabled = new(false)
+	_, err = state.Sync(ctx, cr, catalog)
+	require.NoError(t, err)
+
+	require.True(t, apierrors.IsNotFound(k8sClient.Get(ctx, daemonSetKey, &appsv1.DaemonSet{})),
+		"disabling the exporter must remove its DaemonSet")
+	assertCollectorUnchanged()
 }
 
 // TestDCGMExporterRejectsReservedOrOversizedPodAnnotations checks that invalid Pod annotations
@@ -478,6 +526,7 @@ func TestDCGMExporterServiceMonitorRelabelings(t *testing.T) {
 	assert.Equal(t, "namespace", metricRelabelings[0].(map[string]any)["targetLabel"])
 }
 
+// TestDCGMExporterServiceAnnotations checks that service defaults and Pod annotations stay separate.
 func TestDCGMExporterServiceAnnotations(t *testing.T) {
 	cases := map[string]struct {
 		annotations map[string]string
@@ -529,6 +578,7 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 	}
 }
 
+// TestDCGMExporterServiceType checks that the configured Service type and traffic policy reach the manifest.
 func TestDCGMExporterServiceType(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{

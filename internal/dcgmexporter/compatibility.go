@@ -55,6 +55,7 @@ func usesDedicatedHealth(image string) bool {
 	}
 
 	version := match[1]
+	// In a paired tag, the second version determines which exporter features are available.
 	if match[2] != "" {
 		version = match[2]
 	}

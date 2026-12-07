@@ -17,9 +17,12 @@
 package dcgmexporter
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
@@ -78,4 +81,25 @@ func TestResolveExporterConfig(t *testing.T) {
 			require.Empty(t, resolvedConfig.ConfigYAML)
 		})
 	}
+}
+
+// TestValidateConfigAnnotationSize checks that large generated files are rejected before
+// Kubernetes rejects the Pod.
+func TestValidateConfigAnnotationSize(t *testing.T) {
+	maxConfigBytes := apivalidation.TotalAnnotationSizeLimitB - len(ConfigAnnotation)
+	config := []byte(strings.Repeat("x", maxConfigBytes))
+	require.NoError(t, ValidateConfigAnnotation(config, nil))
+
+	tooLarge := append([]byte("config-marker"), []byte(strings.Repeat("x", maxConfigBytes-len("config-marker")+1))...)
+	err := ValidateConfigAnnotation(tooLarge, map[string]string{"team": "gpu"})
+	require.ErrorContains(t, err, "reduce exporter settings or other Pod annotations")
+	assert.NotContains(t, err.Error(), "config-marker", "errors must not include generated config contents")
+}
+
+// TestValidateConfigAnnotationReservesItsKey checks that users cannot replace the annotation used
+// for the exporter file.
+func TestValidateConfigAnnotationReservesItsKey(t *testing.T) {
+	err := ValidateConfigAnnotation([]byte("version: 2\n"), map[string]string{ConfigAnnotation: "user-value"})
+	require.ErrorContains(t, err, "reserved")
+	assert.NotContains(t, err.Error(), "user-value")
 }

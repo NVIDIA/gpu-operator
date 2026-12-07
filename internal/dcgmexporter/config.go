@@ -20,12 +20,9 @@ package dcgmexporter
 
 import (
 	"fmt"
-	"maps"
 	"net"
 	"strings"
 
-	apivalidation "k8s.io/apimachinery/pkg/api/validation"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/yaml"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -33,18 +30,6 @@ import (
 )
 
 const (
-	// ConfigFileEnvName selects the generated configuration file in DCGM Exporter.
-	ConfigFileEnvName = "DCGM_EXPORTER_CONFIG_FILE"
-	// ConfigFileDirectory is the mount directory for the generated configuration.
-	ConfigFileDirectory = "/etc/dcgm-exporter/operator/config"
-	// ConfigFileName is the generated configuration file projected into the container.
-	ConfigFileName = "dcgm-exporter.yaml"
-	// ConfigFilePath is the full path of the generated configuration file.
-	ConfigFilePath = ConfigFileDirectory + "/" + ConfigFileName
-	// ConfigVolumeName is the name of the generated configuration volume.
-	ConfigVolumeName = "dcgm-exporter-config"
-	// ConfigAnnotation carries the generated exporter configuration for DownwardAPI projection.
-	ConfigAnnotation = "nvidia.com/dcgm-exporter-config"
 	// DefaultMetricsFilePath is the default metrics list included in the exporter image.
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
@@ -120,6 +105,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	}
 	if options.PodUID || options.PodLabels {
 		allow := append([]string{}, options.PodLabelAllow...)
+		// Users who enabled labels without an allowlist previously received every label.
 		if options.PodLabels && len(allow) == 0 {
 			allow = []string{".*"}
 		}
@@ -131,6 +117,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 			},
 		}
 	}
+	// DRA uses Kubernetes ResourceSlices to map allocated devices to the GPUs the exporter sees.
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
@@ -148,6 +135,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	prometheus["listen"] = metricsListenAddress
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
+	// On the node network, bind health to loopback so kubelet can probe it locally.
 	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
@@ -158,25 +146,6 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 		return nil, fmt.Errorf("marshal dcgm-exporter configuration: %w", err)
 	}
 	return data, nil
-}
-
-// ValidateConfigAnnotation checks the keys and size of the final Pod annotations before
-// projecting the generated config.
-func ValidateConfigAnnotation(config []byte, annotations map[string]string) error {
-	if value, exists := annotations[ConfigAnnotation]; exists && value != string(config) {
-		return fmt.Errorf("pod template annotation %q is reserved for the generated dcgm-exporter configuration", ConfigAnnotation)
-	}
-
-	combined := make(map[string]string, len(annotations)+1)
-	maps.Copy(combined, annotations)
-	combined[ConfigAnnotation] = string(config)
-	errs := apivalidation.ValidateAnnotations(combined, field.NewPath("spec", "template", "metadata", "annotations"))
-	for _, err := range errs {
-		if err.Type == field.ErrorTypeTooLong {
-			return fmt.Errorf("generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte annotation limit; reduce exporter settings or other Pod annotations: %w", apivalidation.TotalAnnotationSizeLimitB, err)
-		}
-	}
-	return errs.ToAggregate()
 }
 
 // ConfigOptionsFromSpec reads Operator settings shared by both exporter modes.
@@ -209,6 +178,7 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
 		remoteHostEngine = value
 	}
+	// A Pod can reach a host engine on the node's loopback address only with host networking.
 	if isLoopbackHostEngine(remoteHostEngine) {
 		options.HostNetwork = true
 	}

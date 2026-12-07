@@ -71,7 +71,7 @@ func NewStateDCGMExporter(
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
-	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
+	// Use the standalone DCGM Service as the default when the Operator manages it.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
@@ -106,6 +106,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
 	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
 	maps.Copy(podAnnotations, spec.Annotations)
+	// The v2 config volume reads the generated YAML from the Pod annotation.
+	// Check the final annotation set before rendering it.
 	if resolvedConfig.ConfigVolume != nil {
 		if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, podAnnotations); err != nil {
 			return nil, err

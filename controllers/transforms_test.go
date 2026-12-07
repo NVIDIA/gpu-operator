@@ -17,7 +17,6 @@
 package controllers
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -1461,6 +1460,64 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	})
 }
 
+// TestTransformDCGMExporterRejectsEmptyTemplate checks that a malformed asset returns an error.
+func TestTransformDCGMExporterRejectsEmptyTemplate(t *testing.T) {
+	daemonSet := NewDaemonset().WithName("nvidia-dcgm-exporter").DaemonSet
+	spec := &gpuv1.ClusterPolicySpec{
+		DCGMExporter: gpuv1.DCGMExporterSpec{
+			Repository: "nvcr.io/nvidia/k8s",
+			Image:      "dcgm-exporter",
+			Version:    "4.10.0",
+		},
+	}
+
+	err := TransformDCGMExporter(daemonSet, spec, ClusterPolicyController{})
+	require.ErrorContains(t, err, `DaemonSet "nvidia-dcgm-exporter" has no containers`)
+}
+
+// TestTransformDCGMExporterReturnsToPodNetworking covers templates that already use the node network.
+func TestTransformDCGMExporterReturnsToPodNetworking(t *testing.T) {
+	tests := map[string]struct {
+		dnsPolicy     corev1.DNSPolicy
+		wantDNSPolicy corev1.DNSPolicy
+	}{
+		"reset host network DNS": {
+			dnsPolicy:     corev1.DNSClusterFirstWithHostNet,
+			wantDNSPolicy: corev1.DNSClusterFirst,
+		},
+		"preserve explicit DNS policy": {
+			dnsPolicy:     corev1.DNSDefault,
+			wantDNSPolicy: corev1.DNSDefault,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			daemonSet := NewDaemonset().
+				WithName("nvidia-dcgm-exporter").
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}).
+				WithHostNetwork(true).
+				WithDNSPolicy(test.dnsPolicy)
+			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+				Repository:  "nvcr.io/nvidia/k8s",
+				Image:       "dcgm-exporter",
+				Version:     "4.10.0",
+				HostNetwork: new(false),
+			}}
+			controller := ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}
+
+			require.NoError(t, TransformDCGMExporter(daemonSet.DaemonSet, spec, controller))
+
+			pod := daemonSet.Spec.Template.Spec
+			assert.False(t, pod.HostNetwork)
+			assert.Equal(t, test.wantDNSPolicy, pod.DNSPolicy)
+			require.NotNil(t, pod.Containers[0].ReadinessProbe)
+			require.NotNil(t, pod.Containers[0].ReadinessProbe.HTTPGet)
+			assert.Empty(t, pod.Containers[0].ReadinessProbe.HTTPGet.Host)
+		})
+	}
+}
+
 // TestTransformDCGMExporterLegacyPin checks that a 4.9 image keeps the old health checks and can
 // select its own config file.
 func TestTransformDCGMExporterLegacyPin(t *testing.T) {
@@ -1471,7 +1528,11 @@ func TestTransformDCGMExporterLegacyPin(t *testing.T) {
 		},
 	}
 	ds := NewDaemonset().WithContainer(corev1.Container{
-		Name:           "dcgm-exporter",
+		Name: "dcgm-exporter",
+		Ports: []corev1.ContainerPort{
+			{Name: "health", ContainerPort: 9401},
+			{Name: "admin", ContainerPort: 9100},
+		},
 		StartupProbe:   &corev1.Probe{FailureThreshold: 60},
 		LivenessProbe:  &corev1.Probe{},
 		ReadinessProbe: &corev1.Probe{},
@@ -1481,6 +1542,12 @@ func TestTransformDCGMExporterLegacyPin(t *testing.T) {
 
 	pod := ds.Spec.Template
 	ctr := pod.Spec.Containers[0]
+
+	// The legacy metrics listener replaces the dedicated health port and keeps unrelated ports.
+	assert.ElementsMatch(t, []corev1.ContainerPort{
+		{Name: "metrics", ContainerPort: 9400},
+		{Name: "admin", ContainerPort: 9100},
+	}, ctr.Ports)
 	for _, probe := range []*corev1.Probe{ctr.StartupProbe, ctr.LivenessProbe, ctr.ReadinessProbe} {
 		require.Equal(t, "/health", probe.HTTPGet.Path)
 		require.Equal(t, 9400, probe.HTTPGet.Port.IntValue())
@@ -1553,6 +1620,7 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	}
 }
 
+// TestTransformDCGMExporter checks the Pod template produced from ClusterPolicy settings.
 func TestTransformDCGMExporter(t *testing.T) {
 	testCases := []struct {
 		description      string
@@ -2123,18 +2191,39 @@ func TestTransformDCGMExporter(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
 			input := tc.ds.DeepCopy()
-			err := TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test"), openshift: tc.openshiftVersion})
-			require.NoError(t, err)
-			expected := withGeneratedDCGMExporterConfig(t, tc.expectedDs.DaemonSet, input, tc.cpSpec)
-			require.EqualValues(t, expected, tc.ds.DaemonSet)
+			controller := ClusterPolicyController{
+				runtime:   gpuv1.Containerd,
+				logger:    ctrl.Log.WithName("test"),
+				openshift: tc.openshiftVersion,
+			}
+			require.NoError(t, TransformDCGMExporter(tc.ds.DaemonSet, tc.cpSpec, controller))
+
+			// Check the YAML separately so the Pod fixture can focus on mounts and other settings.
+			actual := tc.ds.DeepCopy()
+			annotations := actual.Spec.Template.Annotations
+			var config struct {
+				Version int
+				Metrics []struct {
+					Every string
+				}
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(annotations[dcgmexporter.ConfigAnnotation]), &config))
+			assert.Equal(t, 2, config.Version)
+			require.Len(t, config.Metrics, 1)
+			assert.Equal(t, "30s", config.Metrics[0].Every)
+
+			delete(annotations, dcgmexporter.ConfigAnnotation)
+			if len(annotations) == 0 {
+				actual.Spec.Template.Annotations = nil
+			}
+			expected := expectedExporterPodWiring(tc.expectedDs.DaemonSet, input, tc.cpSpec)
+			require.Equal(t, expected, actual)
 		})
 	}
 }
 
-// withGeneratedDCGMExporterConfig adds the expected file and Pod annotation to the existing
-// DaemonSet test fixtures.
-func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.DaemonSet, spec *gpuv1.ClusterPolicySpec) *appsv1.DaemonSet {
-	t.Helper()
+// expectedExporterPodWiring adds the v2 mounts and probes the older fixtures did not define.
+func expectedExporterPodWiring(expected, input *appsv1.DaemonSet, spec *gpuv1.ClusterPolicySpec) *appsv1.DaemonSet {
 	expected = expected.DeepCopy()
 	container := &expected.Spec.Template.Spec.Containers[0]
 	inputContainer := input.Spec.Template.Spec.Containers[0]
@@ -2172,16 +2261,6 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 		MountPath: dcgmexporter.ConfigFileDirectory,
 	})
 
-	hostEngine := ""
-	if spec.DCGM.IsEnabled() {
-		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
-	}
-	resolved, err := dcgmexporter.ResolveExporterConfig("dcgm-exporter:4.10.0", &spec.DCGMExporter, hostEngine, false)
-	require.NoError(t, err)
-	if expected.Spec.Template.Annotations == nil {
-		expected.Spec.Template.Annotations = make(map[string]string)
-	}
-	expected.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolved.ConfigYAML)
 	expected.Spec.Template.Spec.Volumes = append(expected.Spec.Template.Spec.Volumes, corev1.Volume{
 		Name: dcgmexporter.ConfigVolumeName,
 		VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{
@@ -2193,7 +2272,27 @@ func withGeneratedDCGMExporterConfig(t *testing.T, expected, input *appsv1.Daemo
 			}},
 		}},
 	})
-	resolved.ApplyContainerDefaults(container)
+	// The health probes use the named port on the Pod, or node loopback with host networking.
+	host := ""
+	if expected.Spec.Template.Spec.HostNetwork {
+		host = "127.0.0.1"
+	}
+	probe := func(path string) *corev1.Probe {
+		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health"), Host: host},
+		}}
+	}
+	container.Ports = []corev1.ContainerPort{
+		{Name: "metrics", ContainerPort: 9400},
+		{Name: "health", ContainerPort: 9401},
+	}
+	container.StartupProbe = probe("/healthz")
+	container.StartupProbe.PeriodSeconds = 5
+	container.StartupProbe.FailureThreshold = 60
+	container.LivenessProbe = probe("/healthz")
+	container.LivenessProbe.PeriodSeconds = 5
+	container.ReadinessProbe = probe("/readyz")
+
 	return expected
 }
 
