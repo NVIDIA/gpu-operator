@@ -93,8 +93,7 @@ const (
 )
 
 var (
-	defaultGPUWorkloadConfig = gpuWorkloadConfigContainer
-	podSecurityModes         = []string{"enforce", "audit", "warn"}
+	podSecurityModes = []string{"enforce", "audit", "warn"}
 )
 
 var gpuStateLabels = map[string]map[string]string{
@@ -385,10 +384,17 @@ func isValidWorkloadConfig(workloadConfig string) bool {
 	return ok
 }
 
+func getDefaultWorkloadConfig(sandboxWorkloads *gpuv1.SandboxWorkloadsSpec) string {
+	if sandboxWorkloads.IsEnabled() && isValidWorkloadConfig(sandboxWorkloads.DefaultWorkload) {
+		return sandboxWorkloads.DefaultWorkload
+	}
+	return gpuWorkloadConfigContainer
+}
+
 // getWorkloadConfig returns the GPU workload configured for the node.
 // If an error occurs when searching for the workload config,
-// return defaultGPUWorkloadConfig.
-func getWorkloadConfig(labels map[string]string, sandboxEnabled bool) (string, error) {
+// return defaultWorkloadConfig.
+func getWorkloadConfig(labels map[string]string, sandboxEnabled bool, defaultWorkloadConfig string) (string, error) {
 	if !sandboxEnabled {
 		return gpuWorkloadConfigContainer, nil
 	}
@@ -396,9 +402,9 @@ func getWorkloadConfig(labels map[string]string, sandboxEnabled bool) (string, e
 		if isValidWorkloadConfig(workloadConfig) {
 			return workloadConfig, nil
 		}
-		return defaultGPUWorkloadConfig, fmt.Errorf("invalid GPU workload config: %v", workloadConfig)
+		return defaultWorkloadConfig, fmt.Errorf("invalid GPU workload config: %v", workloadConfig)
 	}
-	return defaultGPUWorkloadConfig, fmt.Errorf("no GPU workload config found")
+	return defaultWorkloadConfig, fmt.Errorf("no GPU workload config found")
 }
 
 // getEffectiveStateLabels returns the state labels to apply for the given workload config and sandbox mode.
@@ -730,7 +736,7 @@ func (n *ClusterPolicyController) getRuntime() error {
 	for _, node := range list.Items {
 		rtStr, err := clusterinfo.GetRuntimeString(node)
 		if err != nil {
-			n.logger.Info(fmt.Sprintf("Unable to get runtime info for node %s: %v", node.Name, err))
+			n.logger.Info("Unable to get runtime info for node", "node", node.Name, "error", err)
 			continue
 		}
 		runtime = gpuv1.Runtime(rtStr)
@@ -803,20 +809,12 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 		addState(n, "/opt/gpu-operator/state-cc-manager")
 	}
 
-	if clusterPolicy.Spec.SandboxWorkloads.IsEnabled() {
-		n.sandboxEnabled = true
-		// defaultGPUWorkloadConfig is container, unless
-		// user overrides in ClusterPolicy with a valid GPU
-		// workload configuration
-		defaultWorkload := clusterPolicy.Spec.SandboxWorkloads.DefaultWorkload
-		if isValidWorkloadConfig(defaultWorkload) {
-			n.logger.Info("Default GPU workload is overridden in ClusterPolicy", "DefaultWorkload", defaultWorkload)
-			defaultGPUWorkloadConfig = defaultWorkload
-		}
-	} else {
-		n.sandboxEnabled = false
+	n.sandboxEnabled = clusterPolicy.Spec.SandboxWorkloads.IsEnabled()
+	if n.sandboxEnabled && isValidWorkloadConfig(clusterPolicy.Spec.SandboxWorkloads.DefaultWorkload) {
+		n.logger.Info("Default GPU workload is overridden in ClusterPolicy", "DefaultWorkload", clusterPolicy.Spec.SandboxWorkloads.DefaultWorkload)
 	}
-	n.logger.Info("Sandbox workloads", "Enabled", n.sandboxEnabled, "DefaultWorkload", defaultGPUWorkloadConfig)
+	n.logger.Info("Sandbox workloads", "Enabled", n.sandboxEnabled,
+		"DefaultWorkload", getDefaultWorkloadConfig(&clusterPolicy.Spec.SandboxWorkloads))
 
 	if n.openshift != "" && (n.singleton.Spec.Operator.UseOpenShiftDriverToolkit == nil ||
 		*n.singleton.Spec.Operator.UseOpenShiftDriverToolkit) {
@@ -871,8 +869,7 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 	if err != nil {
 		return err
 	}
-	n.logger.Info(fmt.Sprintf("Using container runtime: %s", n.runtime.String()))
-
+	n.logger.Info("Using container runtime", "runtime", n.runtime.String())
 	// fetch all kernel versions from the GPU nodes in the cluster
 	if n.singleton.Spec.Driver.IsEnabled() && n.singleton.Spec.Driver.UsePrecompiledDrivers() {
 		kernelVersionMap, err := n.getKernelVersionsMap()

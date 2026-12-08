@@ -72,6 +72,7 @@ type driverRuntimeSpec struct {
 	OpenshiftVersion              string
 	OpenshiftDriverToolkitEnabled bool
 	OpenshiftProxySpec            *configv1.ProxySpec
+	ContainerRuntime              string
 }
 
 type openshiftSpec struct {
@@ -168,7 +169,7 @@ func (s *stateDriver) Sync(ctx context.Context, customResource any, infoCatalog 
 	}
 
 	// Create objects if they don't exist, Update objects if they do exist
-	err = s.createOrUpdateObjs(ctx, func(obj *unstructured.Unstructured) error {
+	latest, err := s.createOrUpdateObjs(ctx, func(obj *unstructured.Unstructured) error {
 		if err := controllerutil.SetControllerReference(cr, obj, s.scheme); err != nil {
 			return fmt.Errorf("failed to set controller reference for object: %v", err)
 		}
@@ -179,7 +180,7 @@ func (s *stateDriver) Sync(ctx context.Context, customResource any, infoCatalog 
 	}
 
 	// Check objects status
-	syncState, err := s.getSyncState(ctx, objs)
+	syncState, err := s.getSyncState(ctx, objs, latest)
 	if err != nil {
 		return SyncStateNotReady, fmt.Errorf("failed to get sync state: %v", err)
 	}
@@ -345,6 +346,13 @@ func (s *stateDriver) getManifestObjects(ctx context.Context, cr *nvidiav1alpha1
 
 	openshiftDTKMap := clusterInfo.GetOpenshiftDriverToolkitImages()
 
+	if !cr.Spec.UsePrecompiledDrivers() {
+		runtimeSpec.ContainerRuntime, err = clusterInfo.GetContainerRuntime()
+		if err != nil {
+			return nil, fmt.Errorf("failed to retrieve container runtime: %w", err)
+		}
+	}
+
 	// Render kubernetes objects for each node pool.
 	// We deploy one DaemonSet per node pool.
 	var objs []*unstructured.Unstructured
@@ -383,7 +391,7 @@ func (s *stateDriver) getManifestObjects(ctx context.Context, cr *nvidiav1alpha1
 			}
 		}
 
-		renderData.AdditionalConfigs, err = s.getDriverAdditionalConfigs(ctx, cr, clusterInfo, nodePool)
+		renderData.AdditionalConfigs, err = s.getDriverAdditionalConfigs(ctx, cr, runtimeSpec, nodePool)
 		if err != nil {
 			return nil, fmt.Errorf("failed to construct additional configs for node pool %q: %w", nodePool.name, err)
 		}

@@ -88,7 +88,7 @@ RUN /tmp/check-busybox-prefer-applets.sh /busybox/busybox
 
 # The C/C++ distroless image is used as a base since the CUDA vectorAdd
 # sample application depends on C/C++ libraries.
-FROM nvcr.io/nvidia/distroless/cc:v4.2.1@sha256:e0190795c9cc8e79c1520b5c3539b16abc5a3dcadf4edf1ddccf24ac71cc84c1
+FROM nvcr.io/nvidia/distroless/cc:v4.2.5@sha256:ce73a4ae623893cfb952f52e2348041c6d788541aa9ae2d0de4bc6d81143aeed
 
 ENV NVIDIA_VISIBLE_DEVICES=void
 

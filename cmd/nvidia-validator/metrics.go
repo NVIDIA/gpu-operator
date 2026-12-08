@@ -31,9 +31,6 @@ import (
 	promcli "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
 const (
@@ -186,21 +183,6 @@ func (nm *NodeMetrics) watchDevicePluginValidation() {
 	p := &Plugin{
 		ctx: nm.ctx,
 	}
-
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		log.Errorf("metrics: DevicePlugin validation: Error getting config cluster - %s\n", err.Error())
-		return
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		log.Errorf("metrics: DevicePlugin validation: Error getting k8s client - %s\n", err.Error())
-		return
-	}
-
-	// update k8s client for the plugin
-	p.setKubeClient(kubeClient)
 	log.Printf("metrics: DevicePlugin validation: node name is %s", nodeNameFlag)
 
 	prevCount := int64(-2)
@@ -296,8 +278,15 @@ func (nm *NodeMetrics) watchNVIDIAPCI() {
 	}
 }
 
-// Run launches a Prometheus server and watches for metrics value udates
+// Run launches a Prometheus server and watches for metrics value updates
 func (nm *NodeMetrics) Run() error {
+	_, err := getKubeClient()
+	if err != nil {
+		// exit early on error as getKubeClient is only executed once; We want the metrics validator
+		// component to only run when the kube client is initialised successfully.
+		return fmt.Errorf("metrics: Error getting kubernetes client: %w", err)
+	}
+
 	nm.metricsReady.Set(float64(time.Now().Unix()))
 
 	go nm.watchStatusFile(&nm.driverReady, driverStatusFile)

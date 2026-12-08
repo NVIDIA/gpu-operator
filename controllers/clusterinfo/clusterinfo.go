@@ -28,11 +28,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
-	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -50,6 +49,7 @@ type Interface interface {
 type clusterInfo struct {
 	ctx     context.Context
 	config  *rest.Config
+	client  ctrlclient.Reader
 	oneshot bool
 
 	containerRuntime             string
@@ -71,6 +71,13 @@ func New(ctx context.Context, opts ...Option) (Interface, error) {
 	if l.config == nil {
 		l.config = config.GetConfigOrDie()
 	}
+	if l.client == nil {
+		c, err := ctrlclient.New(l.config, ctrlclient.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+		}
+		l.client = c
+	}
 
 	if !l.oneshot {
 		return l, nil
@@ -79,7 +86,7 @@ func New(ctx context.Context, opts ...Option) (Interface, error) {
 	// The 'oneshot' option is configured. Get cluster information now and store
 	// it in the struct. This information will be used when clients request
 	// cluster information.
-	containerRuntime, err := getContainerRuntime(ctx, l.config)
+	containerRuntime, err := getContainerRuntime(ctx, l.config, l.client)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get container runtime: %w", err)
 	}
@@ -113,6 +120,14 @@ func WithKubernetesConfig(config *rest.Config) Option {
 	}
 }
 
+// WithClient provides an option to set the client used to read Nodes. If it is
+// not set, New creates a client that reads from the API server.
+func WithClient(c ctrlclient.Reader) Option {
+	return func(l *clusterInfo) {
+		l.client = c
+	}
+}
+
 // WithOneShot provides an option to get the cluster information once during initialization
 // of the clusterInfo library. If false, cluster information is fetched every time a client
 // requests information via the interface.
@@ -127,7 +142,7 @@ func (l *clusterInfo) GetContainerRuntime() (string, error) {
 		return l.containerRuntime, nil
 	}
 
-	return getContainerRuntime(l.ctx, l.config)
+	return getContainerRuntime(l.ctx, l.config, l.client)
 }
 
 // GetOpenshiftVersion returns the OpenShift version detected in the cluster.
@@ -217,39 +232,32 @@ func getDRAResourceGVR(ctx context.Context, config *rest.Config) (schema.GroupVe
 		strings.Join(groupVersions, ", "))
 }
 
-func getContainerRuntime(ctx context.Context, config *rest.Config) (string, error) {
+func getContainerRuntime(ctx context.Context, config *rest.Config, client ctrlclient.Reader) (string, error) {
 	logger := log.FromContext(ctx)
-
-	k8sClient, err := corev1client.NewForConfig(config)
-	if err != nil {
-		logger.Error(err, "failed to build k8s core v1 client")
-		return "", err
-	}
 
 	ocpVersion, err := getOpenshiftVersion(ctx, config)
 	if err != nil {
-		logger.Error(err, "failed to retrieve")
+		logger.Error(err, "failed to retrieve OpenShift version")
+		return "", err
 	}
 	if ocpVersion != "" {
 		return consts.CRIO, nil
 	}
 
-	nodeSelector := map[string]string{
-		consts.GPUPresentLabel: "true",
-	}
-
-	list, err := k8sClient.Nodes().List(ctx, metav1.ListOptions{
-		LabelSelector: labels.SelectorFromSet(nodeSelector).String(),
-	})
+	list := &corev1.NodeList{}
+	err = client.List(ctx, list, ctrlclient.MatchingLabels{consts.GPUPresentLabel: "true"})
 	if err != nil {
 		return "", fmt.Errorf("unable to list nodes prior to checking container runtime: %w", err)
 	}
+	slices.SortFunc(list.Items, func(a, b corev1.Node) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 
 	var runtime string
 	for _, node := range list.Items {
 		rt, err := GetRuntimeString(node)
 		if err != nil {
-			logger.Info(fmt.Sprintf("Unable to get runtime info for node %s: %v", node.Name, err))
+			logger.Info("Unable to get runtime info for node", "node", node.Name, "error", err)
 			continue
 		}
 		runtime = rt

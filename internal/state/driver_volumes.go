@@ -26,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
-	"github.com/NVIDIA/gpu-operator/controllers/clusterinfo"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
@@ -145,7 +144,7 @@ var SubscriptionPathMap = map[string]MountPathToVolumeSource{
 	},
 }
 
-func (s *stateDriver) getDriverAdditionalConfigs(ctx context.Context, cr *v1alpha1.NVIDIADriver, info clusterinfo.Interface, pool nodePool) (*additionalConfigs, error) {
+func (s *stateDriver) getDriverAdditionalConfigs(ctx context.Context, cr *v1alpha1.NVIDIADriver, runtimeSpec *driverRuntimeSpec, pool nodePool) (*additionalConfigs, error) {
 	logger := log.FromContext(ctx, "method", "getDriverAdditionalConfigs")
 
 	additionalCfgs := &additionalConfigs{}
@@ -180,18 +179,8 @@ func (s *stateDriver) getDriverAdditionalConfigs(ctx context.Context, cr *v1alph
 			additionalCfgs.Volumes = append(additionalCfgs.Volumes, createConfigMapVolume(cr.Spec.CertConfig.Name, itemsToInclude))
 		}
 
-		runtime, err := info.GetContainerRuntime()
-		if err != nil {
-			return nil, fmt.Errorf("unexpected error when trying to retrieve container runtime info from cluster: %w", err)
-		}
-
-		openshiftVersion, err := info.GetOpenshiftVersion()
-		if err != nil {
-			return nil, fmt.Errorf("unexpected error when introspecting cluster: %w", err)
-		}
-
 		// set up subscription entitlements for RHEL(using K8s with a non-CRIO runtime) and SLES
-		if (pool.osRelease == "rhel" && openshiftVersion == "" && runtime != consts.CRIO) || pool.osRelease == "sles" || pool.osRelease == "sl-micro" {
+		if (pool.osRelease == "rhel" && runtimeSpec.OpenshiftVersion == "" && runtimeSpec.ContainerRuntime != consts.CRIO) || pool.osRelease == "sles" || pool.osRelease == "sl-micro" {
 			logger.Info("Mounting subscriptions into the driver container", "OS", pool.osVersion)
 			pathToVolumeSource, err := getSubscriptionPathsToVolumeSources(pool.osRelease)
 			if err != nil {

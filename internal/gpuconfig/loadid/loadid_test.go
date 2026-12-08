@@ -14,8 +14,32 @@
 # limitations under the License.
 **/
 
-package e2e
+package loadid
 
-const (
-	e2eTestPrefix = "gpu-operator-e2e"
+import (
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestRead(t *testing.T) {
+	dir := t.TempDir()
+	module := filepath.Join(dir, "nvidia")
+
+	_, ok, err := Read(module)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	require.NoError(t, os.Mkdir(module, 0o700))
+	l, ok, err := Read(module)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	fi, err := os.Stat(module)
+	require.NoError(t, err)
+	require.Equal(t, fi.Sys().(*syscall.Stat_t).Ino, l)
+	require.NotZero(t, l)
+}
