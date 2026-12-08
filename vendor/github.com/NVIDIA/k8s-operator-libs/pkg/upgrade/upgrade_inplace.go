@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
@@ -169,8 +170,13 @@ func (m *InplaceNodeStateManagerImpl) shouldRestartOnly(
 	if waitingForSafeLoad {
 		return false, nil
 	}
-	restartOnly, err := m.restartOnlyPredicate(&nodeState.DriverPod.Spec,
-		&nodeState.DriverDaemonSet.Spec.Template.Spec)
+	// a cached DaemonSet can be older than the revision that marked the pod outdated
+	ds, err := m.K8sInterface.AppsV1().DaemonSets(nodeState.DriverDaemonSet.Namespace).Get(
+		ctx, nodeState.DriverDaemonSet.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to get driver DaemonSet: %w", err)
+	}
+	restartOnly, err := m.restartOnlyPredicate(&nodeState.DriverPod.Spec, &ds.Spec.Template.Spec)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate restart-only predicate: %w", err)
 	}
