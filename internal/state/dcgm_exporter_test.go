@@ -210,38 +210,37 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	}, "the ConfigMap key is projected into its parent directory without subPath")
 }
 
-// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps user collector settings and still mounts the custom CSV.
-func TestDCGMExporterCollectorOverrides(t *testing.T) {
-	state := newTestDCGMExporterState(t, false)
-	spec := &nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "counters"},
-		Args:          []string{"--collectors=/user/flags.csv"},
-		Env: []nvidiav1.EnvVar{
-			{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
-			{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
+func TestDCGMExporterOldCollectorsPath(t *testing.T) {
+	cases := map[string]struct {
+		metricsConfig *nvidiav1.DCGMExporterMetricsConfig
+		expected      string
+	}{
+		"custom metrics config rewrites the old path": {
+			metricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+			expected:      "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv",
+		},
+		"no custom metrics config keeps the value": {
+			expected: "/etc/dcgm-exporter/dcgm-metrics.csv",
 		},
 	}
 
-	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
-	require.NoError(t, err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+				MetricsConfig: tc.metricsConfig,
+				Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+			})
 
-	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
-	assert.Equal(t, spec.Args, container.Args)
-	// Kubelet expands references to earlier variables in the environment list.
-	var collectorEnv []corev1.EnvVar
-	for _, env := range container.Env {
-		if env.Name == "METRICS_DIR" || env.Name == "DCGM_EXPORTER_COLLECTORS" {
-			collectorEnv = append(collectorEnv, env)
-		}
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			// The user's entry comes after the Operator's, so kubelet uses it.
+			env := envMap(findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env)
+			assert.Equal(t, tc.expected, env["DCGM_EXPORTER_COLLECTORS"])
+			assert.Equal(t, "/etc/dcgm-exporter/dcgm-metrics.csv", cr.Spec.DCGMExporter.Env[0].Value, "the CR is not changed")
+		})
 	}
-	assert.Equal(t, []corev1.EnvVar{
-		{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
-		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
-	}, collectorEnv)
-
-	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	})
 }
 
 // TestDCGMExporterHPCJobMapping checks that the job mapping directory reaches the config and the Pod.

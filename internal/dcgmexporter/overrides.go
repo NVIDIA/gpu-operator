@@ -31,8 +31,6 @@ const (
 	metricsCollectorsEnvName = "DCGM_EXPORTER_COLLECTORS"
 )
 
-const oldMetricsFilePath = "/etc/dcgm-exporter/dcgm-metrics.csv"
-
 var kubernetesEnvExpansion = regexp.MustCompile(`\$\([A-Za-z_][A-Za-z0-9_]*\)`)
 
 // ValidateConfigFileSelection rejects user settings that replace the
@@ -85,16 +83,6 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 				listenerSource, expanded.value, metricsPort, metricsPort,
 			)
 		}
-	}
-
-	collector, collectorSource, hasCollector := effectiveStringOption(
-		args, env, metricsCollectorsEnvName, "--collectors", "-collectors", "--f", "-f",
-	)
-	if hasCollector && collector == oldMetricsFilePath {
-		return fmt.Errorf(
-			"%s selects the former custom metrics path %q; use %q",
-			collectorSource, oldMetricsFilePath, CustomMetricsFilePath,
-		)
 	}
 
 	return nil

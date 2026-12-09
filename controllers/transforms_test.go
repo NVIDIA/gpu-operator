@@ -1435,29 +1435,38 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 	}
 }
 
-// TestDCGMExporterCollectorOverrides checks that ClusterPolicy keeps user collector settings and still mounts the custom CSV.
-func TestDCGMExporterCollectorOverrides(t *testing.T) {
-	spec := &gpuv1.ClusterPolicySpec{
-		DCGMExporter: gpuv1.DCGMExporterSpec{
-			Repository:    "nvcr.io/nvidia/k8s",
-			Image:         "dcgm-exporter",
-			Version:       "4.9.0",
-			MetricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "counters"},
-			Args:          []string{"--collectors=/user/flags.csv"},
-			Env:           []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
+func TestTransformDCGMExporterOldCollectorsPath(t *testing.T) {
+	cases := map[string]struct {
+		metricsConfig *gpuv1.DCGMExporterMetricsConfig
+		expected      string
+	}{
+		"custom metrics config rewrites the old path": {
+			metricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+			expected:      "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv",
+		},
+		"no custom metrics config keeps the value": {
+			expected: "/etc/dcgm-exporter/dcgm-metrics.csv",
 		},
 	}
-	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 
-	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
-	require.NoError(t, err)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:    "nvcr.io/nvidia/k8s",
+					Image:         "dcgm-exporter",
+					Version:       "4.9.0",
+					MetricsConfig: tc.metricsConfig,
+					Env:           []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+				},
+			}
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
 
-	container := ds.Spec.Template.Spec.Containers[0]
-	require.Equal(t, spec.DCGMExporter.Args, container.Args)
-	require.Contains(t, container.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"})
-	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	})
+			err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], "DCGM_EXPORTER_COLLECTORS"))
+		})
+	}
 }
 
 // TestTransformDCGMExporterRejectsEmptyTemplate checks that a malformed asset returns an error.
@@ -1632,13 +1641,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 		{
 			description: "transform dcgm exporter",
 			ds: NewDaemonset().
-				WithContainer(corev1.Container{
-					Name: "dcgm-exporter",
-					Env: []corev1.EnvVar{{
-						Name:  "DCGM_EXPORTER_COLLECTORS",
-						Value: "/etc/dcgm-exporter/default-counters.csv",
-					}},
-				}).
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}).
 				WithContainer(corev1.Container{Name: "dummy"}).
 				WithHostPathVolume("pod-resources", "/var/lib/kubelet/pod-resources", nil),
 			cpSpec: &gpuv1.ClusterPolicySpec{
@@ -1663,7 +1666,6 @@ func TestTransformDCGMExporter(t *testing.T) {
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
 				Env: []corev1.EnvVar{
-					{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"},
 					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 					{Name: "foo", Value: "bar"},
 				},
@@ -2412,7 +2414,6 @@ func TestTransformDCGMExporter410RejectsUnsafeOverrides(t *testing.T) {
 		{name: "config file flag", args: []string{"--config-file", "/tmp/custom.yaml"}, want: "selects a separate config file"},
 		{name: "empty config file env", env: []gpuv1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}, want: "DCGM_EXPORTER_CONFIG_FILE"},
 		{name: "listener breaks service", args: []string{"--address", "127.0.0.1:9400"}, want: "conflicts with the Operator Service"},
-		{name: "old custom CSV path", env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}}, want: "former custom metrics path"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})

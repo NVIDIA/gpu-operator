@@ -1792,7 +1792,14 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	for _, variable := range resolvedConfig.Env {
-		setContainerEnv(container, variable.Name, variable.Value)
+		value := variable.Value
+		// Keep existing values working after the custom CSV moved to its own directory.
+		if variable.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath &&
+			config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
+			value = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
+			n.logger.Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", variable.Value, "to", value)
+		}
+		setContainerEnv(container, variable.Name, value)
 	}
 
 	// The legacy path is complete after applying its environment variables.

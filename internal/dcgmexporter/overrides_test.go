@@ -159,14 +159,6 @@ func TestValidateUserOverrides(t *testing.T) {
 			},
 			want: metricsListenEnvName,
 		},
-		"former CSV path needs migration": {
-			args: []string{"-f", oldMetricsFilePath},
-			want: CustomMetricsFilePath,
-		},
-		"double dash collectors alias needs migration": {
-			args: []string{"--f", oldMetricsFilePath},
-			want: CustomMetricsFilePath,
-		},
 	}
 
 	for name, test := range tests {

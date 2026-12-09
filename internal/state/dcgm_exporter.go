@@ -81,6 +81,17 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsConfigName = spec.MetricsConfig.Name
+
+		// Keep existing values working after the custom CSV moved to its own directory.
+		// Work on a copy so the cached CR is not changed.
+		spec = spec.DeepCopy()
+		for i, env := range spec.Env {
+			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
+				spec.Env[i].Value = dcgmexporter.CustomMetricsFilePath
+				log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", dcgmexporter.CustomMetricsFilePath)
+			}
+		}
 	}
 
 	kubeletRootDir := cr.Spec.HostPaths.KubeletRootDir
