@@ -18,6 +18,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -28,6 +29,8 @@ import (
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
+	"github.com/NVIDIA/gpu-operator/internal/image"
 )
 
 const (
@@ -56,7 +59,7 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
-	return &configurableState{
+	return &dcgmExporterState{configurableState: &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
 			return cr.Spec.DCGMExporter != nil && cr.Spec.DCGMExporter.IsEnabled()
@@ -67,7 +70,43 @@ func NewStateDCGMExporter(
 		},
 		imageEnvName:    dcgmExporterImageEnvName,
 		buildRenderData: buildDCGMExporterRenderData,
-	}, nil
+	}}, nil
+}
+
+// dcgmExporterState adds the ownership checks for the generated config ConfigMap.
+// configurableState updates objects by name and never deletes one that stops being
+// rendered, and the ConfigMap name may belong to a user.
+type dcgmExporterState struct {
+	*configurableState
+}
+
+// Sync refuses to overwrite a generated config ConfigMap that this GPUCluster does not
+// control, and deletes an owned one that is no longer needed.
+func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
+	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !ok {
+		return SyncStateError, fmt.Errorf("GPUCluster CR not provided as input to Sync()")
+	}
+
+	usesConfigFile := false
+	if s.isEnabled(cr) {
+		repository, img, version := s.imageOverride(cr)
+		imagePath, err := image.ImagePath(repository, img, version, s.imageEnvName)
+		if err != nil {
+			return SyncStateNotReady, fmt.Errorf("failed to construct %s image path: %w", s.name, err)
+		}
+		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
+	}
+
+	if usesConfigFile {
+		if err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr); err != nil {
+			return SyncStateNotReady, err
+		}
+	} else if err := dcgmexporter.DeleteOwnedConfigMap(ctx, s.client, s.namespace, cr); err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to delete the generated dcgm-exporter config: %w", err)
+	}
+
+	return s.configurableState.Sync(ctx, cr, infoCatalog)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
@@ -132,6 +171,16 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
+	// Exporters from 4.10 read the settings from the generated config instead of env vars.
+	generatedConfig, generatedConfigHash := "", ""
+	if !dcgmexporter.IsLegacyImage(imagePath) {
+		data, err := dcgmexporter.RenderConfig(spec, remoteHostEngine, spec.IsHostNetworkEnabled(), true)
+		if err != nil {
+			return nil, err
+		}
+		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
+	}
+
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
@@ -149,6 +198,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
+		GeneratedConfig:              generatedConfig,
+		GeneratedConfigHash:          generatedConfigHash,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

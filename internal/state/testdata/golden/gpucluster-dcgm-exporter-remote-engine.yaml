@@ -149,7 +149,7 @@ spec:
           value: nvidia-dcgm-dra:5555
         - name: KUBERNETES_ENABLE_DRA
           value: "true"
-        image: nvcr.io/nvidia/k8s/dcgm-exporter:test
+        image: nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0
         livenessProbe:
           httpGet:
             path: /health

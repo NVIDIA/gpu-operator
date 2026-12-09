@@ -112,6 +112,11 @@ type dcgmExporterRenderData struct {
 	PodResourcesDir              string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+
+	// GeneratedConfig is the v2 exporter config. It is empty for exporters before 4.10,
+	// which take their settings from env vars.
+	GeneratedConfig     string
+	GeneratedConfigHash string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It

@@ -33,13 +33,17 @@ spec:
         {{ $k }}: {{ $v | quote }}
         {{- end }}
         {{- end }}
-      {{- if or .Daemonsets.Annotations .DCGMExporter.Spec.Annotations }}
+      {{- if or .Daemonsets.Annotations .DCGMExporter.Spec.Annotations .GeneratedConfigHash }}
       annotations:
         {{- range $k, $v := .Daemonsets.Annotations }}
         {{ $k }}: {{ $v | quote }}
         {{- end }}
         {{- range $k, $v := .DCGMExporter.Spec.Annotations }}
         {{ $k }}: {{ $v | quote }}
+        {{- end }}
+        {{- if .GeneratedConfigHash }}
+        # Exporter 4.10 reads its config file only at startup, so roll the Pods when it changes.
+        nvidia.com/dcgm-exporter-config-hash: {{ .GeneratedConfigHash | quote }}
         {{- end }}
       {{- end }}
     spec:
@@ -85,16 +89,20 @@ spec:
         {{- end }}
         {{- end }}
         env:
+        {{- /* Env vars override the generated config file, so set them only for older exporters. */}}
+        {{- if not .GeneratedConfig }}
         - name: DCGM_EXPORTER_LISTEN
           value: ":9400"
         - name: DCGM_EXPORTER_KUBERNETES
           value: "true"
         - name: DCGM_EXPORTER_COLLECTORS
           value: {{ .Collectors | quote }}
+        {{- end }}
         - name: NODE_NAME
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
+        {{- if not .GeneratedConfig }}
         {{- if .RemoteHostEngine }}
         - name: DCGM_REMOTE_HOSTENGINE_INFO
           value: {{ .RemoteHostEngine | quote }}
@@ -120,12 +128,52 @@ spec:
         - name: DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX
           value: {{ .PodLabelAllowlistRegex | quote }}
         {{- end }}
+        {{- end }}
         {{- range .DCGMExporter.Spec.Env }}
         - name: {{ .Name }}
           value: {{ .Value | quote }}
         {{- end }}
+        {{- if .GeneratedConfig }}
+        - name: DCGM_EXPORTER_CONFIG_FILE
+          value: /etc/dcgm-exporter/operator/config/dcgm-exporter.yaml
+        {{- end }}
         securityContext:
           privileged: true
+        {{- if .GeneratedConfig }}
+        ports:
+        - name: "metrics"
+          containerPort: 9400
+        - name: "health"
+          containerPort: 9401
+        # A large metric file on a node with many GPUs can take about a minute
+        # before the exporter is healthy. The startup probe allows up to 5 minutes;
+        # the liveness and readiness probes start as soon as it succeeds, so they
+        # need no initial delay.
+        startupProbe:
+          httpGet:
+            {{- if .HostNetwork }}
+            host: 127.0.0.1
+            {{- end }}
+            port: health
+            path: /healthz
+          periodSeconds: 5
+          failureThreshold: 60
+        livenessProbe:
+          httpGet:
+            {{- if .HostNetwork }}
+            host: 127.0.0.1
+            {{- end }}
+            port: health
+            path: /healthz
+          periodSeconds: 5
+        readinessProbe:
+          httpGet:
+            {{- if .HostNetwork }}
+            host: 127.0.0.1
+            {{- end }}
+            port: health
+            path: /readyz
+        {{- else }}
         ports:
         - name: "metrics"
           containerPort: 9400
@@ -148,6 +196,7 @@ spec:
           httpGet:
             port: 9400
             path: /health
+        {{- end }}
         resources:
           {{- if .DCGMExporter.Spec.Resources }}
           {{- if .DCGMExporter.Spec.Resources.Limits }}
@@ -163,6 +212,11 @@ spec:
         - name: pod-gpu-resources
           readOnly: true
           mountPath: /var/lib/kubelet/pod-resources
+        {{- if .GeneratedConfig }}
+        - name: generated-config
+          readOnly: true
+          mountPath: /etc/dcgm-exporter/operator/config
+        {{- end }}
         {{- if .MetricsConfigName }}
         - name: metrics-config
           readOnly: true
@@ -177,6 +231,11 @@ spec:
       - name: pod-gpu-resources
         hostPath:
           path: {{ .PodResourcesDir }}
+      {{- if .GeneratedConfig }}
+      - name: generated-config
+        configMap:
+          name: nvidia-dcgm-exporter-generated-config
+      {{- end }}
       {{- if .MetricsConfigName }}
       - name: metrics-config
         configMap:

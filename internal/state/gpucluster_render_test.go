@@ -212,6 +212,21 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 				return objs
 			},
 		},
+		{
+			// exporter 4.10 reads the generated config, here with standalone DCGM and pod
+			// labels, instead of env vars.
+			name: "gpucluster-dcgm-exporter-config-file",
+			render: func(t *testing.T) []*unstructured.Unstructured {
+				s := newTestDCGMExporterState(t, false)
+				cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+					Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.10.0", EnablePodLabels: new(true),
+				})
+				cr.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
+				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+				require.NoError(t, err)
+				return objs
+			},
+		},
 	}
 
 	for _, tc := range cases {

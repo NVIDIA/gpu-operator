@@ -1,0 +1,13 @@
+{{- if .GeneratedConfig }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-dcgm-exporter-generated-config
+  namespace: {{ .Namespace }}
+  labels:
+    app: nvidia-dcgm-exporter-dra
+    app.kubernetes.io/component: nvidia-dcgm-exporter
+data:
+  dcgm-exporter.yaml: |
+{{ .GeneratedConfig | indent 4 }}
+{{- end }}
