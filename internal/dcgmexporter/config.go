@@ -55,10 +55,18 @@ const (
 	metricsPort        = 9400
 )
 
+// RenderOptions are the exporter settings that come from outside the DCGMExporterSpec.
+type RenderOptions struct {
+	// HostEngine is the standalone DCGM address, or empty for the embedded host engine.
+	HostEngine string
+	// HostNetwork means the exporter runs on the node network.
+	HostNetwork bool
+	// DRA turns on device attribution through Kubernetes ResourceSlices.
+	DRA bool
+}
+
 // RenderConfig builds the version 2 exporter config from the typed CR settings.
-// hostEngine is the standalone DCGM address, or empty for the embedded host engine.
-// dra turns on device attribution through Kubernetes ResourceSlices.
-func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, dra bool) ([]byte, error) {
+func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, error) {
 	metricsFile := defaultMetricsFile
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsFile = filepath.Join(consts.DCGMExporterMetricsConfigDir, customMetricsFile)
@@ -73,8 +81,8 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 	}
 	sources := map[string]any{}
 
-	if hostEngine != "" {
-		sources["dcgm"] = map[string]any{"hostengine": hostEngine}
+	if options.HostEngine != "" {
+		sources["dcgm"] = map[string]any{"hostengine": options.HostEngine}
 	}
 
 	podUID, podLabels := spec.IsPodUIDEnabled(), spec.IsPodLabelsEnabled()
@@ -90,7 +98,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 		}
 	}
 
-	if dra {
+	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
 	}
@@ -106,7 +114,7 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, hostEngine string, hostNetwork, 
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	// On the node network, keep the health listener off the node's public addresses.
-	if hostNetwork {
+	if options.HostNetwork {
 		healthListen = fmt.Sprintf("127.0.0.1:%d", HealthPort)
 	}
 

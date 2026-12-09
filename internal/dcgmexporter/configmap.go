@@ -49,10 +49,7 @@ func DeleteOwnedConfigMap(ctx context.Context, c client.Client, namespace string
 	if err != nil || configMap == nil || !metav1.IsControlledBy(configMap, owner) {
 		return err
 	}
-	// The precondition stops the delete if the ConfigMap changed after the ownership check.
-	resourceVersion := configMap.GetResourceVersion()
-	err = c.Delete(ctx, configMap, client.Preconditions{ResourceVersion: &resourceVersion})
-	return client.IgnoreNotFound(err)
+	return client.IgnoreNotFound(c.Delete(ctx, configMap))
 }
 
 // getConfigMap returns nil when the ConfigMap does not exist.

@@ -139,64 +139,41 @@ spec:
         {{- end }}
         securityContext:
           privileged: true
-        {{- if .GeneratedConfig }}
         ports:
         - name: "metrics"
           containerPort: 9400
+        {{- if .GeneratedConfig }}
         - name: "health"
           containerPort: 9401
+        {{- end }}
         # A large metric file on a node with many GPUs can take about a minute
         # before the exporter is healthy. The startup probe allows up to 5 minutes;
         # the liveness and readiness probes start as soon as it succeeds, so they
         # need no initial delay.
         startupProbe:
           httpGet:
-            {{- if .HostNetwork }}
+            {{- if and .GeneratedConfig .HostNetwork }}
             host: 127.0.0.1
             {{- end }}
-            port: health
-            path: /healthz
+            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
+            path: {{ if .GeneratedConfig }}/healthz{{ else }}/health{{ end }}
           periodSeconds: 5
           failureThreshold: 60
         livenessProbe:
           httpGet:
-            {{- if .HostNetwork }}
+            {{- if and .GeneratedConfig .HostNetwork }}
             host: 127.0.0.1
             {{- end }}
-            port: health
-            path: /healthz
+            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
+            path: {{ if .GeneratedConfig }}/healthz{{ else }}/health{{ end }}
           periodSeconds: 5
         readinessProbe:
           httpGet:
-            {{- if .HostNetwork }}
+            {{- if and .GeneratedConfig .HostNetwork }}
             host: 127.0.0.1
             {{- end }}
-            port: health
-            path: /readyz
-        {{- else }}
-        ports:
-        - name: "metrics"
-          containerPort: 9400
-        # A large metric file on a node with many GPUs can take about a minute
-        # before /health answers. The startup probe allows up to 5 minutes;
-        # the liveness and readiness probes start as soon as it succeeds, so they
-        # need no initial delay.
-        startupProbe:
-          httpGet:
-            port: 9400
-            path: /health
-          periodSeconds: 5
-          failureThreshold: 60
-        livenessProbe:
-          httpGet:
-            port: 9400
-            path: /health
-          periodSeconds: 5
-        readinessProbe:
-          httpGet:
-            port: 9400
-            path: /health
-        {{- end }}
+            port: {{ if .GeneratedConfig }}health{{ else }}9400{{ end }}
+            path: {{ if .GeneratedConfig }}/readyz{{ else }}/health{{ end }}
         resources:
           {{- if .DCGMExporter.Spec.Resources }}
           {{- if .DCGMExporter.Spec.Resources.Limits }}

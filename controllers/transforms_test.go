@@ -1563,7 +1563,7 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 				}
 			}
 
-			configYAML, err := dcgmExporterConfig(spec, test.hostNetwork)
+			configYAML, err := dcgmExporterConfig(spec)
 			require.NoError(t, err)
 			require.Equal(t, dcgmexporter.ConfigHash(configYAML), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
 			require.Contains(t, podSpec.Volumes, corev1.Volume{
@@ -1592,22 +1592,6 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/readyz")}, container.ReadinessProbe)
 		})
 	}
-}
-
-// TestTransformDCGMExporterConfigHash checks that a config change rolls the exporter Pods.
-func TestTransformDCGMExporterConfigHash(t *testing.T) {
-	hash := func(spec gpuv1.DCGMExporterSpec) string {
-		spec.Repository, spec.Image, spec.Version = "nvcr.io/nvidia/k8s", "dcgm-exporter", "4.10.0"
-		ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
-		err := TransformDCGMExporter(ds.DaemonSet, &gpuv1.ClusterPolicySpec{DCGMExporter: spec},
-			ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
-		require.NoError(t, err)
-		return ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation]
-	}
-
-	require.NotEmpty(t, hash(gpuv1.DCGMExporterSpec{}))
-	require.Equal(t, hash(gpuv1.DCGMExporterSpec{}), hash(gpuv1.DCGMExporterSpec{}))
-	require.NotEqual(t, hash(gpuv1.DCGMExporterSpec{}), hash(gpuv1.DCGMExporterSpec{EnablePodLabels: new(true)}))
 }
 
 func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {

@@ -90,13 +90,9 @@ func (s *configurableState) getManifestObjects(ctx context.Context, cr *nvidiav1
 		return nil, fmt.Errorf("failed to get OpenShift version: %w", err)
 	}
 
-	var repository, img, version string
-	if s.imageOverride != nil {
-		repository, img, version = s.imageOverride(cr)
-	}
-	imagePath, err := image.ImagePath(repository, img, version, s.imageEnvName)
+	imagePath, err := s.imagePath(cr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to construct %s image path: %w", s.name, err)
+		return nil, err
 	}
 
 	renderData, err := s.buildRenderData(ctx, s, cr, imagePath, apiVersion, openshiftVersion)
@@ -105,4 +101,17 @@ func (s *configurableState) getManifestObjects(ctx context.Context, cr *nvidiav1
 	}
 
 	return s.renderObjects(ctx, renderData)
+}
+
+// imagePath returns the operand image from the CR overrides, or from imageEnvName.
+func (s *configurableState) imagePath(cr *nvidiav1alpha1.GPUCluster) (string, error) {
+	var repository, img, version string
+	if s.imageOverride != nil {
+		repository, img, version = s.imageOverride(cr)
+	}
+	imagePath, err := image.ImagePath(repository, img, version, s.imageEnvName)
+	if err != nil {
+		return "", fmt.Errorf("failed to construct %s image path: %w", s.name, err)
+	}
+	return imagePath, nil
 }

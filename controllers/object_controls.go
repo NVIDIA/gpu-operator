@@ -492,8 +492,7 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 	if err := dcgmexporter.CheckConfigMapOwner(n.ctx, n.client, obj.Namespace, n.singleton); err != nil {
 		return gpuv1.NotReady, err
 	}
-	exporter := &n.resources[n.idx].DaemonSet.Spec.Template.Spec.Containers[0]
-	configYAML, err := dcgmExporterConfig(config, dcgmExporterHostNetwork(config, exporter))
+	configYAML, err := dcgmExporterConfig(config)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}
@@ -1730,8 +1729,18 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	// check if DCGM hostengine is enabled as a separate Pod and setup env accordingly
 	if config.DCGM.IsEnabled() {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName, fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort))
+	} else {
+		// case for DCGM running on the host itself(DGX BaseOS)
+		remoteEngine := getContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName)
+		if remoteEngine != "" && strings.HasPrefix(remoteEngine, "localhost") {
+			// enable hostNetwork for communication with external DCGM using localhost
+			obj.Spec.Template.Spec.HostNetwork = true
+			obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+		}
 	}
-	if dcgmExporterHostNetwork(config, &obj.Spec.Template.Spec.Containers[0]) {
+	// set hostNetwork if specified for DCGM Exporter (if it is already enabled above,
+	// do not touch the value)
+	if config.DCGMExporter.IsHostNetworkEnabled() {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	}
@@ -1858,7 +1867,6 @@ var dcgmExporterOperatorEnvNames = []string{
 	"DCGM_EXPORTER_COLLECTORS",
 	DCGMRemoteEngineEnvName,
 	"DCGM_HPC_JOB_MAPPING_DIR",
-	"KUBERNETES_ENABLE_DRA",
 	DCGMExporterPodLabelsEnvName,
 	DCGMExporterPodUIDEnvName,
 	DCGMExporterPodLabelAllowlistEnvName,
@@ -1870,7 +1878,7 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 	podSpec := &obj.Spec.Template.Spec
 	container := &podSpec.Containers[0]
 
-	configYAML, err := dcgmExporterConfig(config, podSpec.HostNetwork)
+	configYAML, err := dcgmExporterConfig(config)
 	if err != nil {
 		return err
 	}
@@ -1917,22 +1925,14 @@ func transformDCGMExporterConfigFile(obj *appsv1.DaemonSet, config *gpuv1.Cluste
 	return nil
 }
 
-// dcgmExporterConfig renders the generated exporter config for a ClusterPolicy.
-func dcgmExporterConfig(config *gpuv1.ClusterPolicySpec, hostNetwork bool) ([]byte, error) {
-	hostEngine := ""
+// dcgmExporterConfig renders the generated exporter config for a ClusterPolicy. The
+// ConfigMap sync and the config hash annotation both call it, so they always agree.
+func dcgmExporterConfig(config *gpuv1.ClusterPolicySpec) ([]byte, error) {
+	options := dcgmexporter.RenderOptions{HostNetwork: config.DCGMExporter.IsHostNetworkEnabled()}
 	if config.DCGM.IsEnabled() {
-		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
+		options.HostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
 	}
-	return dcgmexporter.RenderConfig(&config.DCGMExporter, hostEngine, hostNetwork, false)
-}
-
-// dcgmExporterHostNetwork reports whether the exporter runs on the node network: when the
-// user asks for it, or to reach a DCGM on the node's localhost (DGX BaseOS).
-func dcgmExporterHostNetwork(config *gpuv1.ClusterPolicySpec, exporter *corev1.Container) bool {
-	if config.DCGMExporter.IsHostNetworkEnabled() {
-		return true
-	}
-	return !config.DCGM.IsEnabled() && strings.HasPrefix(getContainerEnv(exporter, DCGMRemoteEngineEnvName), "localhost")
+	return dcgmexporter.RenderConfig(&config.DCGMExporter, options)
 }
 
 // dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes

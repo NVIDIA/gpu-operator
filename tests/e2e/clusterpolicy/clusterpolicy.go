@@ -295,7 +295,11 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 		}
 		configMap, err := clients.Kube.CoreV1().ConfigMaps(namespace).Get(ctx, dcgmexporter.ConfigMapName, metav1.GetOptions{})
 		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get ConfigMap %s", dcgmexporter.ConfigMapName)
-		g.Expect(configMap.Data[dcgmexporter.ConfigFileName]).To(gomega.ContainSubstring("hostengine: " + dcgmRemoteHostEngineEnvValue))
+		config := configMap.Data[dcgmexporter.ConfigFileName]
+		g.Expect(config).To(gomega.ContainSubstring("hostengine: " + dcgmRemoteHostEngineEnvValue))
+		// A matching hash means the DaemonSet rolls Pods that read this config, not the old one.
+		g.Expect(daemonSet.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(
+			dcgmexporter.ConfigHashAnnotation, dcgmexporter.ConfigHash([]byte(config))))
 	})
 	ginkgo.GinkgoWriter.Printf("Daemonset %s uses DCGM host engine %s (%s)\n", app, dcgmRemoteHostEngineEnvValue, elapsed.Round(time.Second))
 }

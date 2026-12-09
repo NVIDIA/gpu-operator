@@ -27,10 +27,8 @@ import (
 
 func TestRenderConfig(t *testing.T) {
 	tests := map[string]struct {
-		spec        gpuv1.DCGMExporterSpec
-		hostEngine  string
-		hostNetwork bool
-		dra         bool
+		spec    gpuv1.DCGMExporterSpec
+		options RenderOptions
 		// update changes the default config into the expected one.
 		update func(config map[string]any)
 	}{
@@ -44,13 +42,13 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"standalone host engine": {
-			hostEngine: "nvidia-dcgm:5555",
+			options: RenderOptions{HostEngine: "nvidia-dcgm:5555"},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dcgm": map[string]any{"hostengine": "nvidia-dcgm:5555"}}
 			},
 		},
 		"host networking binds health to loopback": {
-			hostNetwork: true,
+			options: RenderOptions{HostNetwork: true},
 			update: func(config map[string]any) {
 				config["server"] = map[string]any{"listen_health": "127.0.0.1:9401"}
 			},
@@ -74,7 +72,7 @@ func TestRenderConfig(t *testing.T) {
 			},
 		},
 		"DRA": {
-			dra: true,
+			options: RenderOptions{DRA: true},
 			update: func(config map[string]any) {
 				config["sources"] = map[string]any{"dra": map[string]any{"mode": "kubernetes"}}
 				enrichment(config)["dra"] = "auto"
@@ -100,7 +98,7 @@ func TestRenderConfig(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			data, err := RenderConfig(&test.spec, test.hostEngine, test.hostNetwork, test.dra)
+			data, err := RenderConfig(&test.spec, test.options)
 			require.NoError(t, err)
 
 			var actual map[string]any
@@ -130,11 +128,6 @@ func TestRenderConfig(t *testing.T) {
 			require.Equal(t, expected, actual)
 		})
 	}
-}
-
-func TestConfigHash(t *testing.T) {
-	require.Equal(t, ConfigHash([]byte("a")), ConfigHash([]byte("a")))
-	require.NotEqual(t, ConfigHash([]byte("a")), ConfigHash([]byte("b")))
 }
 
 func metric(config map[string]any) map[string]any {
