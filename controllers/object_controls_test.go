@@ -53,6 +53,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -1974,6 +1975,123 @@ func TestDCGMExporter(t *testing.T) {
 				t.Fatalf("error removing state %v:", err)
 			}
 			clusterPolicyController.idx--
+		})
+	}
+}
+
+// TestDCGMExporterGeneratedConfigMap checks that the ClusterPolicy writes and deletes the
+// generated exporter config only when it controls the ConfigMap.
+func TestDCGMExporterGeneratedConfigMap(t *testing.T) {
+	const namespace = "gpu-operator"
+	owner := &gpuv1.ClusterPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy", UID: "cluster-policy-uid"},
+	}
+	owned := []metav1.OwnerReference{{
+		APIVersion: "nvidia.com/v1", Kind: "ClusterPolicy", Name: owner.Name, UID: owner.UID, Controller: new(true),
+	}}
+	stale := map[string]string{dcgmexporter.ConfigFileName: "stale"}
+
+	tests := map[string]struct {
+		disabled bool
+		version  string
+		existing *corev1.ConfigMap
+		wantErr  string
+		// want is the ConfigMap left afterwards: generated, unchanged or absent.
+		want string
+	}{
+		"4.10 creates it": {
+			version: "4.10.0",
+			want:    "generated",
+		},
+		"4.10 updates an owned one": {
+			version:  "4.10.0",
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			want:     "generated",
+		},
+		"4.10 refuses a user ConfigMap": {
+			version:  "4.10.0",
+			existing: &corev1.ConfigMap{Data: stale},
+			wantErr:  "ConfigMap gpu-operator/nvidia-dcgm-exporter-generated-config already exists",
+			want:     "unchanged",
+		},
+		"4.9 deletes an owned one": {
+			version:  "4.9.0",
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			want:     "absent",
+		},
+		"4.9 keeps a user ConfigMap": {
+			version:  "4.9.0",
+			existing: &corev1.ConfigMap{Data: stale},
+			want:     "unchanged",
+		},
+		"disabled deletes an owned one": {
+			disabled: true,
+			existing: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{OwnerReferences: owned}, Data: stale},
+			want:     "absent",
+		},
+		"disabled keeps a user ConfigMap": {
+			disabled: true,
+			existing: &corev1.ConfigMap{Data: stale},
+			want:     "unchanged",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := runtime.NewScheme()
+			require.NoError(t, corev1.AddToScheme(s))
+			require.NoError(t, gpuv1.AddToScheme(s))
+			builder := fake.NewClientBuilder().WithScheme(s)
+			if test.existing != nil {
+				test.existing.Name = dcgmexporter.ConfigMapName
+				test.existing.Namespace = namespace
+				builder = builder.WithObjects(test.existing)
+			}
+			k8sClient := builder.Build()
+
+			cp := owner.DeepCopy()
+			cp.Spec.DCGMExporter = gpuv1.DCGMExporterSpec{
+				Enabled:    new(!test.disabled),
+				Repository: "nvcr.io/nvidia/k8s",
+				Image:      "dcgm-exporter",
+				Version:    test.version,
+			}
+			controller := &ClusterPolicyController{
+				ctx:               context.Background(),
+				client:            k8sClient,
+				logger:            ctrl.Log.WithName("test"),
+				singleton:         cp,
+				operatorNamespace: namespace,
+			}
+			resources, _ := addResourcesControls(controller, filepath.Join("..", dcgmExporterAssetsPath))
+			controller.resources = []Resources{resources}
+			controller.stateNames = []string{"state-dcgm-exporter"}
+
+			_, err := ConfigMaps(*controller)
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			actual := &corev1.ConfigMap{}
+			err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: namespace, Name: dcgmexporter.ConfigMapName}, actual)
+			switch test.want {
+			case "absent":
+				require.True(t, apierrors.IsNotFound(err), "ConfigMap must be absent, got %v", err)
+				return
+			case "unchanged":
+				require.NoError(t, err)
+				require.Equal(t, stale, actual.Data)
+				require.Empty(t, actual.OwnerReferences)
+				return
+			}
+			require.NoError(t, err)
+			configYAML, err := dcgmExporterConfig(&cp.Spec, false)
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{dcgmexporter.ConfigFileName: string(configYAML)}, actual.Data)
+			require.True(t, metav1.IsControlledBy(actual, cp), "the ClusterPolicy must control the ConfigMap")
 		})
 	}
 }

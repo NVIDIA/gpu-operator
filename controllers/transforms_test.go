@@ -41,6 +41,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -1466,6 +1467,147 @@ func TestTransformDCGMExporterOldCollectorsPath(t *testing.T) {
 			require.Equal(t, tc.expected, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], "DCGM_EXPORTER_COLLECTORS"))
 		})
 	}
+}
+
+// TestTransformDCGMExporterConfigModes checks that exporters before 4.10 keep the asset's
+// env vars and /health probes, and that later exporters read the generated config file
+// and use the health listener.
+func TestTransformDCGMExporterConfigModes(t *testing.T) {
+	data, err := os.ReadFile("../assets/state-dcgm-exporter/0800_daemonset.yaml")
+	require.NoError(t, err)
+	asset := &appsv1.DaemonSet{}
+	require.NoError(t, yaml.Unmarshal(data, asset))
+
+	tests := map[string]struct {
+		version     string
+		hostNetwork bool
+		env         []gpuv1.EnvVar
+		wantLegacy  bool
+		wantEnv     map[string]string
+	}{
+		"4.9 keeps the env vars": {
+			version:    "4.9.0",
+			wantLegacy: true,
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_LISTEN":        ":9400",
+				"DCGM_EXPORTER_KUBERNETES":    "true",
+				"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
+			},
+		},
+		"4.9 on the host network": {
+			version:     "4.7.0-4.9.0-distroless",
+			hostNetwork: true,
+			wantLegacy:  true,
+			wantEnv:     map[string]string{"DCGM_EXPORTER_LISTEN": ":9400"},
+		},
+		"4.10 reads the config file": {
+			version: "4.10.0",
+			wantEnv: map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.10 on the host network": {
+			version:     "4.10.0",
+			hostNetwork: true,
+			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
+		},
+		"4.10 passes user env vars through": {
+			version: "4.10.0",
+			env: []gpuv1.EnvVar{
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"},
+			},
+			wantEnv: map[string]string{
+				"DCGM_EXPORTER_LISTEN":         ":9500",
+				dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{
+				DCGM: gpuv1.DCGMSpec{Enabled: new(true)},
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:  "nvcr.io/nvidia/k8s",
+					Image:       "dcgm-exporter",
+					Version:     test.version,
+					HostNetwork: &test.hostNetwork,
+					Env:         test.env,
+				},
+				Validator: gpuv1.ValidatorSpec{Repository: "nvcr.io/nvidia/cloud-native", Image: "gpu-operator-validator", Version: "v1.0.0"},
+			}
+			ds := asset.DeepCopy()
+			require.NoError(t, TransformDCGMExporter(ds, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+
+			podSpec := ds.Spec.Template.Spec
+			container := podSpec.Containers[0]
+			require.Equal(t, test.hostNetwork, podSpec.HostNetwork)
+			for name, value := range test.wantEnv {
+				require.Equal(t, value, getContainerEnv(&container, name), "env var %s", name)
+			}
+
+			if test.wantLegacy {
+				// Legacy images run the asset's container settings unchanged.
+				expected := asset.Spec.Template.Spec.Containers[0]
+				require.Equal(t, expected.Ports, container.Ports)
+				require.Equal(t, expected.StartupProbe, container.StartupProbe)
+				require.Equal(t, expected.LivenessProbe, container.LivenessProbe)
+				require.Equal(t, expected.ReadinessProbe, container.ReadinessProbe)
+				require.NotContains(t, ds.Spec.Template.Annotations, dcgmexporter.ConfigHashAnnotation)
+				require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
+				return
+			}
+
+			for _, name := range dcgmExporterOperatorEnvNames {
+				if _, ok := test.wantEnv[name]; !ok {
+					require.Empty(t, getContainerEnv(&container, name), "env var %s overrides the config file", name)
+				}
+			}
+
+			configYAML, err := dcgmExporterConfig(spec, test.hostNetwork)
+			require.NoError(t, err)
+			require.Equal(t, dcgmexporter.ConfigHash(configYAML), ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation])
+			require.Contains(t, podSpec.Volumes, corev1.Volume{
+				Name: "generated-config",
+				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: dcgmexporter.ConfigMapName},
+				}},
+			})
+			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+				Name: "generated-config", ReadOnly: true, MountPath: dcgmexporter.ConfigDirectory,
+			})
+
+			require.Equal(t, []corev1.ContainerPort{
+				{Name: "metrics", ContainerPort: 9400},
+				{Name: "health", ContainerPort: 9401},
+			}, container.Ports)
+			host := ""
+			if test.hostNetwork {
+				host = "127.0.0.1"
+			}
+			healthGet := func(path string) corev1.ProbeHandler {
+				return corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health"), Host: host}}
+			}
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/healthz"), PeriodSeconds: 5, FailureThreshold: 60}, container.StartupProbe)
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/healthz"), PeriodSeconds: 5}, container.LivenessProbe)
+			require.Equal(t, &corev1.Probe{ProbeHandler: healthGet("/readyz")}, container.ReadinessProbe)
+		})
+	}
+}
+
+// TestTransformDCGMExporterConfigHash checks that a config change rolls the exporter Pods.
+func TestTransformDCGMExporterConfigHash(t *testing.T) {
+	hash := func(spec gpuv1.DCGMExporterSpec) string {
+		spec.Repository, spec.Image, spec.Version = "nvcr.io/nvidia/k8s", "dcgm-exporter", "4.10.0"
+		ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+		err := TransformDCGMExporter(ds.DaemonSet, &gpuv1.ClusterPolicySpec{DCGMExporter: spec},
+			ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+		require.NoError(t, err)
+		return ds.Spec.Template.Annotations[dcgmexporter.ConfigHashAnnotation]
+	}
+
+	require.NotEmpty(t, hash(gpuv1.DCGMExporterSpec{}))
+	require.Equal(t, hash(gpuv1.DCGMExporterSpec{}), hash(gpuv1.DCGMExporterSpec{}))
+	require.NotEqual(t, hash(gpuv1.DCGMExporterSpec{}), hash(gpuv1.DCGMExporterSpec{EnablePodLabels: new(true)}))
 }
 
 func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
