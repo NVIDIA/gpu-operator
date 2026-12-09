@@ -182,7 +182,10 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 	spec := &nvidiav1.DCGMExporterSpec{
 		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "counters"},
 		Args:          []string{"--collectors=/user/flags.csv"},
-		Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
+		Env: []nvidiav1.EnvVar{
+			{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
+			{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
+		},
 	}
 
 	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
@@ -190,17 +193,17 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 
 	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
 	assert.Equal(t, spec.Args, container.Args)
-	// Inspect the raw list because a map would hide duplicate names.
-	var collectors []corev1.EnvVar
+	// Kubelet expands references to earlier variables in the environment list.
+	var collectorEnv []corev1.EnvVar
 	for _, env := range container.Env {
-		if env.Name == "DCGM_EXPORTER_COLLECTORS" {
-			collectors = append(collectors, env)
+		if env.Name == "METRICS_DIR" || env.Name == "DCGM_EXPORTER_COLLECTORS" {
+			collectorEnv = append(collectorEnv, env)
 		}
 	}
-	assert.Equal(t, []corev1.EnvVar{{
-		Name:  "DCGM_EXPORTER_COLLECTORS",
-		Value: "/user/env.csv",
-	}}, collectors)
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
+	}, collectorEnv)
 
 	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
