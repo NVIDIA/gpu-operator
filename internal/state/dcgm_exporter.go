@@ -87,6 +87,15 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
 	}
 
+	// Keep an explicit collector setting in the user env list so it can refer
+	// to variables declared earlier in the container.
+	for _, env := range spec.Env {
+		if env.Name == "DCGM_EXPORTER_COLLECTORS" {
+			collectors = ""
+			break
+		}
+	}
+
 	hpcJobMappingDir := ""
 	if spec.IsHPCJobMappingEnabled() {
 		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()

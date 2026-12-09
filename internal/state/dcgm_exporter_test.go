@@ -190,7 +190,18 @@ func TestDCGMExporterCollectorOverrides(t *testing.T) {
 
 	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
 	assert.Equal(t, spec.Args, container.Args)
-	assert.Equal(t, "/user/env.csv", envMap(container.Env)["DCGM_EXPORTER_COLLECTORS"])
+	// Inspect the raw list because a map would hide duplicate names.
+	var collectors []corev1.EnvVar
+	for _, env := range container.Env {
+		if env.Name == "DCGM_EXPORTER_COLLECTORS" {
+			collectors = append(collectors, env)
+		}
+	}
+	assert.Equal(t, []corev1.EnvVar{{
+		Name:  "DCGM_EXPORTER_COLLECTORS",
+		Value: "/user/env.csv",
+	}}, collectors)
+
 	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
 		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
 	})
