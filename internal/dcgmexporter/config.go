@@ -34,18 +34,11 @@ const (
 	DefaultMetricsFilePath = "/etc/dcgm-exporter/default-counters.csv"
 	// CustomMetricsFilePath is the mounted location of a user-supplied metrics list.
 	CustomMetricsFilePath = consts.DCGMExporterMetricsConfigDir + "/dcgm-metrics.csv"
-	// HealthPortName is the named port used by the exporter HTTP probes.
-	HealthPortName = "health"
-	// HealthPort is the dedicated health listener port.
-	HealthPort int32 = 9401
 )
 
 const (
-	metricsListenAddress    = ":9400"
-	metricsPort             = 9400
 	metricsType             = "prometheus"
 	metricsSchema           = "dcgm/v1"
-	oldMetricsFilePath      = "/etc/dcgm-exporter/dcgm-metrics.csv"
 	remoteHostEngineEnvName = "DCGM_REMOTE_HOSTENGINE_INFO"
 	podLabelsEnvName        = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
 	podUIDEnvName           = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
@@ -103,6 +96,7 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 	if options.HostEngine != "" {
 		sources["dcgm"] = map[string]any{"hostengine": options.HostEngine}
 	}
+
 	if options.PodUID || options.PodLabels {
 		allow := append([]string{}, options.PodLabelAllow...)
 		// Users who enabled labels without an allowlist previously received every label.
@@ -117,22 +111,25 @@ func RenderConfig(options ConfigOptions) ([]byte, error) {
 			},
 		}
 	}
+
 	// DRA uses Kubernetes ResourceSlices to map allocated devices to the GPUs the exporter sees.
 	if options.DRA {
 		sources["dra"] = map[string]any{"mode": "kubernetes"}
 		enrichment["dra"] = "auto"
 	}
+
 	if options.HPCJobMappingDir != "" {
 		sources["hpc_jobs"] = map[string]any{"mapping_dir": options.HPCJobMappingDir}
 		enrichment["hpc_jobs"] = "auto"
 	}
+
 	if len(sources) > 0 {
 		config["sources"] = sources
 	}
 
 	outputs := config["outputs"].(map[string]any)
 	prometheus := outputs["prometheus"].(map[string]any)
-	prometheus["listen"] = metricsListenAddress
+	prometheus["listen"] = fmt.Sprintf(":%d", metricsPort)
 
 	healthListen := fmt.Sprintf(":%d", HealthPort)
 	// On the node network, bind health to loopback so kubelet can probe it locally.
@@ -161,12 +158,15 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if spec == nil {
 		return options
 	}
+
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		options.MetricsFilePath = CustomMetricsFilePath
 	}
+
 	options.PodUID = PodUIDEnabled(spec)
 	options.PodLabels = PodLabelsEnabled(spec)
 	options.PodLabelAllow = append([]string(nil), spec.PodLabelAllowlistRegex...)
+
 	if spec.IsHPCJobMappingEnabled() {
 		options.HPCJobMappingDir = spec.GetHPCJobMappingDirectory()
 		if options.HPCJobMappingDir == "" {
@@ -182,6 +182,7 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	if hasRemoteOverride {
 		remoteHostEngine = remoteOverride
 	}
+
 	// A Pod can reach a host engine on the node's loopback address only with host networking.
 	if isLoopbackHostEngine(remoteHostEngine) {
 		options.HostNetwork = true

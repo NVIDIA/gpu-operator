@@ -72,9 +72,9 @@ func usesDedicatedHealth(image string) bool {
 // Explicit user variables replace the corresponding defaults.
 func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
-		{Name: "DCGM_EXPORTER_LISTEN", Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
+		{Name: metricsListenEnvName, Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
-		{Name: "DCGM_EXPORTER_COLLECTORS", Value: options.MetricsFilePath},
+		{Name: metricsCollectorsEnvName, Value: options.MetricsFilePath},
 	}
 
 	if options.HostEngine != "" {

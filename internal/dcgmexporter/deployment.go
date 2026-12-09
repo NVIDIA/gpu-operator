@@ -44,6 +44,15 @@ const (
 	ConfigAnnotation = "nvidia.com/dcgm-exporter-config"
 )
 
+const (
+	// HealthPortName is the named port used by the exporter HTTP probes.
+	HealthPortName = "health"
+	// HealthPort is the dedicated health listener port.
+	HealthPort int32 = 9401
+
+	metricsPort = 9400
+)
+
 // ResolvedConfig contains the settings that both controllers use to build the exporter Pod.
 type ResolvedConfig struct {
 	Options           ConfigOptions

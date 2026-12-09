@@ -31,6 +31,8 @@ const (
 	metricsCollectorsEnvName = "DCGM_EXPORTER_COLLECTORS"
 )
 
+const oldMetricsFilePath = "/etc/dcgm-exporter/dcgm-metrics.csv"
+
 var kubernetesEnvExpansion = regexp.MustCompile(`\$\([A-Za-z_][A-Za-z0-9_]*\)`)
 
 // ValidateConfigFileSelection rejects user settings that replace the
