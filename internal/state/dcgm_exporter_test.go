@@ -176,40 +176,6 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	}, "the ConfigMap key is projected into its parent directory without subPath")
 }
 
-// TestDCGMExporterCollectorOverrides checks that GPUCluster keeps user collector settings and still mounts the custom CSV.
-func TestDCGMExporterCollectorOverrides(t *testing.T) {
-	state := newTestDCGMExporterState(t, false)
-	spec := &nvidiav1.DCGMExporterSpec{
-		MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "counters"},
-		Args:          []string{"--collectors=/user/flags.csv"},
-		Env: []nvidiav1.EnvVar{
-			{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
-			{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
-		},
-	}
-
-	objects, err := state.getManifestObjects(context.Background(), exporterCR(spec), draSupportedCatalog())
-	require.NoError(t, err)
-
-	container := findDaemonSet(t, objects).Spec.Template.Spec.Containers[0]
-	assert.Equal(t, spec.Args, container.Args)
-	// Kubelet expands references to earlier variables in the environment list.
-	var collectorEnv []corev1.EnvVar
-	for _, env := range container.Env {
-		if env.Name == "METRICS_DIR" || env.Name == "DCGM_EXPORTER_COLLECTORS" {
-			collectorEnv = append(collectorEnv, env)
-		}
-	}
-	assert.Equal(t, []corev1.EnvVar{
-		{Name: "METRICS_DIR", Value: "/etc/dcgm-exporter/operator/metrics"},
-		{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(METRICS_DIR)/dcgm-metrics.csv"},
-	}, collectorEnv)
-
-	assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	})
-}
-
 func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{

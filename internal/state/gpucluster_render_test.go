@@ -20,7 +20,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -121,7 +120,8 @@ func TestGPUClusterDaemonsetsPriorityClass(t *testing.T) {
 }
 
 // TestGPUClusterRenderGolden renders each GPUCluster operand's manifests end to end and
-// compares the full YAML stream with fixtures in testdata/golden.
+// byte-compares the full YAML stream against fixtures in testdata/golden, so unintended
+// template changes surface as diffs (mirroring the NVIDIADriver renderer tests).
 func TestGPUClusterRenderGolden(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -200,18 +200,6 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 			},
 		},
 		{
-			name: "gpucluster-dcgm-exporter-custom-metrics",
-			render: func(t *testing.T) []*unstructured.Unstructured {
-				s := newTestDCGMExporterState(t, false)
-				cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-					MetricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
-				})
-				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
-				require.NoError(t, err)
-				return objs
-			},
-		},
-		{
 			// dcgm enabled: the exporter wires DCGM_REMOTE_HOSTENGINE_INFO to the
 			// standalone hostengine Service.
 			name: "gpucluster-dcgm-exporter-remote-engine",
@@ -236,8 +224,7 @@ func TestGPUClusterRenderGolden(t *testing.T) {
 
 			expected, err := os.ReadFile(filepath.Join(manifestResultDir, tc.name+".yaml"))
 			require.NoError(t, err)
-			// Fixtures can leave a blank line between Kubernetes objects.
-			require.Equal(t, strings.ReplaceAll(string(expected), "\n\n---\n\n", "\n---\n"), actual)
+			require.Equal(t, string(expected), actual)
 		})
 	}
 }

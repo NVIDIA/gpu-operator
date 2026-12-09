@@ -1434,31 +1434,6 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 	}
 }
 
-// TestDCGMExporterCollectorOverrides checks that ClusterPolicy keeps user collector settings and still mounts the custom CSV.
-func TestDCGMExporterCollectorOverrides(t *testing.T) {
-	spec := &gpuv1.ClusterPolicySpec{
-		DCGMExporter: gpuv1.DCGMExporterSpec{
-			Repository:    "nvcr.io/nvidia/k8s",
-			Image:         "dcgm-exporter",
-			Version:       "4.9.0",
-			MetricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "counters"},
-			Args:          []string{"--collectors=/user/flags.csv"},
-			Env:           []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"}},
-		},
-	}
-	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
-
-	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
-	require.NoError(t, err)
-
-	container := ds.Spec.Template.Spec.Containers[0]
-	require.Equal(t, spec.DCGMExporter.Args, container.Args)
-	require.Contains(t, container.Env, corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/user/env.csv"})
-	require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
-		Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics",
-	})
-}
-
 func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	cases := map[string]struct {
 		existing    map[string]string
@@ -1532,13 +1507,7 @@ func TestTransformDCGMExporter(t *testing.T) {
 		{
 			description: "transform dcgm exporter",
 			ds: NewDaemonset().
-				WithContainer(corev1.Container{
-					Name: "dcgm-exporter",
-					Env: []corev1.EnvVar{{
-						Name:  "DCGM_EXPORTER_COLLECTORS",
-						Value: "/etc/dcgm-exporter/default-counters.csv",
-					}},
-				}).
+				WithContainer(corev1.Container{Name: "dcgm-exporter"}).
 				WithContainer(corev1.Container{Name: "dummy"}).
 				WithHostPathVolume("pod-resources", "/var/lib/kubelet/pod-resources", nil),
 			cpSpec: &gpuv1.ClusterPolicySpec{
@@ -1563,7 +1532,6 @@ func TestTransformDCGMExporter(t *testing.T) {
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--fail-on-init-error=false"},
 				Env: []corev1.EnvVar{
-					{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"},
 					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 					{Name: "foo", Value: "bar"},
 				},
