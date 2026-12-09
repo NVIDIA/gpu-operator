@@ -514,6 +514,11 @@ type NVIDIADriverStatus struct {
 	Namespace string `json:"namespace,omitempty"`
 	// Conditions is a list of conditions representing the NVIDIADriver's current state.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// AssignedNodeCount is the number of GPU-present nodes matched by nodeSelector
+	// and assigned to this NVIDIADriver during the last reconciliation, regardless
+	// of driver pod readiness.
+	// +kubebuilder:default=0
+	AssignedNodeCount int32 `json:"assignedNodeCount,omitempty"`
 }
 
 // +genclient
@@ -523,6 +528,7 @@ type NVIDIADriverStatus struct {
 //+kubebuilder:resource:scope=Cluster,shortName={"nvd","nvdriver","nvdrivers"}
 //+kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.state`,priority=0
 //+kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`,priority=0
+//+kubebuilder:printcolumn:name="Nodes",type=integer,JSONPath=`.status.assignedNodeCount`,priority=0
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,priority=0
 
 // NVIDIADriver is the Schema for the nvidiadrivers API
