@@ -140,8 +140,23 @@ func TestValidateUserOverrides(t *testing.T) {
 			args: []string{"--address", "$(EXPORTER_HOST):invalid"},
 			want: "--address",
 		},
-		"expanded listener in environment": {
-			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "$(EXPORTER_LISTEN_ADDRESS)"}},
+		"listener env expands to the wrong port": {
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: "9500"},
+				{Name: metricsListenEnvName, Value: ":$(EXPORTER_PORT)"},
+			},
+			want: metricsListenEnvName,
+		},
+		"listener flag expands to the wrong port": {
+			args: []string{"--address", ":$(EXPORTER_PORT)"},
+			env:  []gpuv1.EnvVar{{Name: "EXPORTER_PORT", Value: "9500"}},
+			want: "--address",
+		},
+		"escaped variable is literal": {
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: "9400"},
+				{Name: metricsListenEnvName, Value: ":$$(EXPORTER_PORT)"},
+			},
 			want: metricsListenEnvName,
 		},
 		"former CSV path needs migration": {
@@ -173,9 +188,20 @@ func TestValidateUserOverridesAllowsCompatibleOptions(t *testing.T) {
 	}{
 		{name: "no overrides"},
 		{name: "metrics wildcard listener", args: []string{"--address", ":9400"}},
+		{
+			name: "listener env expands an earlier port",
+			env: []gpuv1.EnvVar{
+				{Name: "EXPORTER_PORT", Value: "9400"},
+				{Name: metricsListenEnvName, Value: ":$(EXPORTER_PORT)"},
+			},
+		},
 		{name: "metrics IPv4 wildcard listener", env: []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "0.0.0.0:9400"}}},
 		{name: "metrics IPv6 wildcard listener", args: []string{"-a", "[::]:9400"}},
 		{name: "expanded IPv6 wildcard listener", args: []string{"-a", "[0:0:0:0:0:0:0:0]:9400"}},
+		{
+			name: "listener env supplied by kubelet",
+			env:  []gpuv1.EnvVar{{Name: metricsListenEnvName, Value: "$(EXPORTER_LISTEN_ADDRESS)"}},
+		},
 		{name: "Kubernetes-expanded listener", args: []string{"--address", "$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded listener equals form", args: []string{"--address=$(EXPORTER_LISTEN_ADDRESS)"}},
 		{name: "Kubernetes-expanded host with Service port", args: []string{"--address", "$(EXPORTER_HOST):9400"}},

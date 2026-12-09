@@ -295,6 +295,18 @@ func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clie
 
 		container := containers[index]
 		configYAML := ds.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation]
+
+		// Legacy exporters get the host engine through the environment.
+		startup := container.StartupProbe
+		if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/health" {
+			g.Expect(startup.HTTPGet.Port.IntValue()).To(gomega.Equal(9400))
+			g.Expect(configYAML).To(gomega.BeEmpty())
+			g.Expect(container.Env).To(gomega.ContainElement(corev1.EnvVar{
+				Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: dcgmRemoteHostEngineEnvValue,
+			}))
+			return
+		}
+
 		g.Expect(configYAML).NotTo(gomega.BeEmpty(), "daemonset %s must provide the exporter config", ds.Name)
 		g.Expect(ds.Spec.Template.Spec.Volumes).To(gomega.ContainElement(gomega.WithTransform(func(volume corev1.Volume) bool {
 			return volume.Name == dcgmexporter.ConfigVolumeName && volume.DownwardAPI != nil &&

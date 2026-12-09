@@ -31,6 +31,9 @@ import (
 
 const legacyMetricsPort int32 = 9400
 
+// exporter410Digest identifies the published 4.10.0 image pinned by the OLM bundle.
+const exporter410Digest = "sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed"
+
 var (
 	// Release tags use an exporter version (4.10.0) or a DCGM version followed by
 	// an exporter version (4.8.0-4.10.0). Either form can start with v (v4.10.0,
@@ -45,12 +48,15 @@ var (
 	dedicatedHealthVersion = semver.MustParse("4.10.0")
 )
 
-// usesDedicatedHealth reports whether the image tag selects the exporter health listener.
-// Untagged digests and opaque tags retain the existing metrics listener probes.
+// usesDedicatedHealth selects the health listener by release tag or known release digest.
 func usesDedicatedHealth(image string) bool {
 	reference, err := ref.New(image)
 	if err != nil {
 		return false
+	}
+
+	if reference.Tag == "" && reference.Digest == exporter410Digest {
+		return true
 	}
 
 	match := releaseTag.FindStringSubmatch(reference.Tag)

@@ -39,7 +39,8 @@ func TestUsesDedicatedHealth(t *testing.T) {
 		"dcgm-exporter:4.8.0-4.10.0-distroless":           true,
 		"dcgm-exporter:4.11.0@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed": true,
 		"dcgm-exporter:preview": false,
-		"dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed": false,
+		"dcgm-exporter@sha256:6cb85cec88759cd5c71565db2dc9b77588ab3a43981bdc87ac5258589bdee1ed": true,
+		"dcgm-exporter@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9": false,
 	} {
 		t.Run(image, func(t *testing.T) {
 			require.Equal(t, want, usesDedicatedHealth(image))

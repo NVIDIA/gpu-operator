@@ -70,17 +70,21 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 		return err
 	}
 
-	// Check listener values supplied through env before rendering. A flag can
-	// get its address from a Pod variable at startup.
 	listener, listenerSource, hasListener := effectiveStringOption(
 		args, env, metricsListenEnvName, "--address", "-address", "--a", "-a",
 	)
-	if hasListener && !serviceAddressOverride(listener, strings.HasPrefix(listenerSource, "-")) {
-		return fmt.Errorf(
-			"%s sets metrics listener %q, which conflicts with the Operator Service on port %d; keep a "+
-				"wildcard listener on port %d",
-			listenerSource, listener, metricsPort, metricsPort,
-		)
+	if hasListener {
+		expanded, err := expandListenerAddress(listener, strings.HasPrefix(listenerSource, "-"), env)
+		if err != nil {
+			return err
+		}
+		if !serviceAddressOverride(expanded.value, !expanded.known) {
+			return fmt.Errorf(
+				"%s sets metrics listener %q, which conflicts with the Operator Service on port %d; keep a "+
+					"wildcard listener on port %d",
+				listenerSource, expanded.value, metricsPort, metricsPort,
+			)
+		}
 	}
 
 	collector, collectorSource, hasCollector := effectiveStringOption(
@@ -179,8 +183,7 @@ func serviceAddress(address string) bool {
 	return wildcardHost(host)
 }
 
-// serviceAddressOverride also accepts command arguments whose address Kubernetes fills in when
-// the Pod starts.
+// serviceAddressOverride also accepts addresses that kubelet fills in when the Pod starts.
 func serviceAddressOverride(address string, allowKubernetesExpansion bool) bool {
 	if !allowKubernetesExpansion || !kubernetesEnvExpansion.MatchString(address) {
 		return serviceAddress(address)
