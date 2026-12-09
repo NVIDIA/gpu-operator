@@ -283,7 +283,8 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 func waitForDCGMExporterHostEngine(ctx context.Context, clients e2eoperator.Clients) {
 	ginkgo.GinkgoHelper()
 	const app = "nvidia-dcgm-exporter"
-	elapsed := framework.WaitFor(ctx, e2eoperands.DaemonSetUpdateTimeout, fmt.Sprintf("Waiting for %s to use DCGM host engine %s", app, dcgmRemoteHostEngineEnvValue), func(g gomega.Gomega) {
+	description := fmt.Sprintf("Waiting for %s to use DCGM host engine %s", app, dcgmRemoteHostEngineEnvValue)
+	elapsed := framework.WaitFor(ctx, e2eoperands.DaemonSetUpdateTimeout, description, func(g gomega.Gomega) {
 		ds, err := clients.DaemonSets.GetByLabel(ctx, e2eoperator.TestContext.OperatorNamespace, "app", app)
 		g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to get daemonset %s", app)
 		containers := ds.Spec.Template.Spec.Containers

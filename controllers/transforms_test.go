@@ -1766,7 +1766,12 @@ func TestTransformDCGMExporter(t *testing.T) {
 					{Name: "foo", Value: "bar"},
 					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
 				},
-			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
+			}).
+				WithContainer(corev1.Container{Name: "dummy"}).
+				WithPullSecret("pull-secret").
+				WithRuntimeClassName("nvidia").
+				WithHostNetwork(true).
+				WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
 		{
 			description: "transform dcgm exporter with hostNetwork disabled",
@@ -1826,7 +1831,12 @@ func TestTransformDCGMExporter(t *testing.T) {
 					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
 					{Name: "foo", Value: "bar"},
 				},
-			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
+			}).
+				WithContainer(corev1.Container{Name: "dummy"}).
+				WithPullSecret("pull-secret").
+				WithRuntimeClassName("nvidia").
+				WithHostNetwork(true).
+				WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
 		{
 			description: "transform dcgm exporter with dcgm running on the host itself(DGX BaseOS)",
@@ -1862,7 +1872,12 @@ func TestTransformDCGMExporter(t *testing.T) {
 					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "localhost:5555"},
 					{Name: "foo", Value: "bar"},
 				},
-			}).WithContainer(corev1.Container{Name: "dummy"}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithHostNetwork(true).WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
+			}).
+				WithContainer(corev1.Container{Name: "dummy"}).
+				WithPullSecret("pull-secret").
+				WithRuntimeClassName("nvidia").
+				WithHostNetwork(true).
+				WithDNSPolicy(corev1.DNSClusterFirstWithHostNet),
 		},
 		{
 			description: "transform dcgm exporter with HPC job mapping enabled",
@@ -2448,7 +2463,13 @@ func TestTransformDCGMExporter410RejectsReservedOrOversizedAnnotations(t *testin
 		want        string
 	}{
 		{name: "reserved config key", annotations: map[string]string{dcgmexporter.ConfigAnnotation: "user-value"}, want: "reserved"},
-		{name: "annotation size limit", annotations: map[string]string{"user.example/config": strings.Repeat("x", 300*1024)}, want: "reduce exporter settings or other Pod annotations"},
+		{
+			name: "annotation size limit",
+			annotations: map[string]string{
+				"user.example/config": strings.Repeat("x", 300*1024),
+			},
+			want: "reduce exporter settings or other Pod annotations",
+		},
 		{name: "invalid annotation key", annotations: map[string]string{"invalid key": "value"}, want: "invalid key"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

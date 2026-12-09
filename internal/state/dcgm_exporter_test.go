@@ -382,7 +382,13 @@ func TestDCGMExporterRejectsReservedOrOversizedPodAnnotations(t *testing.T) {
 		want        string
 	}{
 		{name: "reserved generated config key", annotations: map[string]string{dcgmexporter.ConfigAnnotation: "user-value"}, want: "reserved"},
-		{name: "annotation size limit", annotations: map[string]string{"user.example/config": strings.Repeat("x", 300*1024)}, want: "reduce exporter settings or other Pod annotations"},
+		{
+			name: "annotation size limit",
+			annotations: map[string]string{
+				"user.example/config": strings.Repeat("x", 300*1024),
+			},
+			want: "reduce exporter settings or other Pod annotations",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
@@ -433,7 +439,13 @@ func TestDCGMExporterRejectsManagedConfigOverrides(t *testing.T) {
 		spec *nvidiav1.DCGMExporterSpec
 		want string
 	}{
-		{name: "config selector env", spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}}}, want: dcgmexporter.ConfigFileEnvName},
+		{
+			name: "config selector env",
+			spec: &nvidiav1.DCGMExporterSpec{
+				Env: []nvidiav1.EnvVar{{Name: dcgmexporter.ConfigFileEnvName}},
+			},
+			want: dcgmexporter.ConfigFileEnvName,
+		},
 		{name: "listener conflict", spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--address", "127.0.0.1:9400"}}, want: "conflicts with the Operator Service"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

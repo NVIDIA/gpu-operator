@@ -37,7 +37,11 @@ var (
 	// v4.8.0-4.10.0) and can end in a base image suffix, for example
 	// 4.8.0-4.10.0-distroless, 4.4.2-4.7.0-ubuntu22.04, or 4.10.0-ubi10.
 	// Prerelease tags such as 4.10.0-rc.1 do not match.
-	releaseTag             = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+\.[0-9]+\.[0-9]+))?(?:-(?:distroless|ubuntu[0-9]+\.[0-9]+|ubi[0-9]+))?$`)
+	releaseTag = regexp.MustCompile(
+		`^v?([0-9]+\.[0-9]+\.[0-9]+)` +
+			`(?:-([0-9]+\.[0-9]+\.[0-9]+))?` +
+			`(?:-(?:distroless|ubuntu[0-9]+\.[0-9]+|ubi[0-9]+))?$`,
+	)
 	dedicatedHealthVersion = semver.MustParse("4.10.0")
 )
 
@@ -84,7 +88,10 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 		defaults = append(defaults, gpuv1.EnvVar{Name: podLabelsEnvName, Value: "true"})
 	}
 	if len(options.PodLabelAllow) > 0 {
-		defaults = append(defaults, gpuv1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: strings.Join(options.PodLabelAllow, ",")})
+		defaults = append(defaults, gpuv1.EnvVar{
+			Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
+			Value: strings.Join(options.PodLabelAllow, ","),
+		})
 	}
 
 	if options.DRA {

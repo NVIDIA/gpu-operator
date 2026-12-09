@@ -175,8 +175,12 @@ func ConfigOptionsFromSpec(spec *gpuv1.DCGMExporterSpec, hostEngine string, host
 	}
 
 	remoteHostEngine := hostEngine
-	if value, _, explicit := effectiveStringOption(spec.Args, spec.Env, remoteHostEngineEnvName, "--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r"); explicit {
-		remoteHostEngine = value
+	remoteOverride, _, hasRemoteOverride := effectiveStringOption(
+		spec.Args, spec.Env, remoteHostEngineEnvName,
+		"--remote-hostengine-info", "-remote-hostengine-info", "--r", "-r",
+	)
+	if hasRemoteOverride {
+		remoteHostEngine = remoteOverride
 	}
 	// A Pod can reach a host engine on the node's loopback address only with host networking.
 	if isLoopbackHostEngine(remoteHostEngine) {
@@ -192,7 +196,10 @@ func PodUIDEnabled(spec *gpuv1.DCGMExporterSpec) bool {
 	if spec == nil {
 		return false
 	}
-	return effectiveBoolOption(spec.IsPodUIDEnabled(), spec.Args, spec.Env, podUIDEnvName, "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid")
+	return effectiveBoolOption(
+		spec.IsPodUIDEnabled(), spec.Args, spec.Env, podUIDEnvName,
+		"--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid",
+	)
 }
 
 // PodLabelsEnabled returns whether the effective exporter settings enable pod-label enrichment.
@@ -202,7 +209,10 @@ func PodLabelsEnabled(spec *gpuv1.DCGMExporterSpec) bool {
 	if spec == nil {
 		return false
 	}
-	return effectiveBoolOption(spec.IsPodLabelsEnabled(), spec.Args, spec.Env, podLabelsEnvName, "--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels")
+	return effectiveBoolOption(
+		spec.IsPodLabelsEnabled(), spec.Args, spec.Env, podLabelsEnvName,
+		"--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels",
+	)
 }
 
 // PodMetadataEnabled reports whether either effective pod metadata option is enabled.

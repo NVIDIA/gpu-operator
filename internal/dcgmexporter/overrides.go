@@ -43,12 +43,19 @@ func ValidateConfigFileSelection(args []string, env []gpuv1.EnvVar) error {
 		}
 		if arg == "--config-file" || arg == "-config-file" ||
 			strings.HasPrefix(arg, "--config-file=") || strings.HasPrefix(arg, "-config-file=") {
-			return fmt.Errorf("dcgmExporter.args selects a separate config file with %s; remove it and move supported settings to GPU Operator fields", arg)
+			return fmt.Errorf(
+				"dcgmExporter.args selects a separate config file with %s; remove it and move supported settings "+
+					"to GPU Operator fields",
+				arg,
+			)
 		}
 	}
 	for _, variable := range env {
 		if variable.Name == ConfigFileEnvName {
-			return fmt.Errorf("dcgmExporter.env sets %s; remove it and move supported settings to GPU Operator fields", ConfigFileEnvName)
+			return fmt.Errorf(
+				"dcgmExporter.env sets %s; remove it and move supported settings to GPU Operator fields",
+				ConfigFileEnvName,
+			)
 		}
 	}
 	return nil
@@ -60,14 +67,30 @@ func ValidateUserOverrides(args []string, env []gpuv1.EnvVar) error {
 	if err := ValidateConfigFileSelection(args, env); err != nil {
 		return err
 	}
+
 	// Check listener values supplied through env before rendering. A flag can
 	// get its address from a Pod variable at startup.
-	if value, source, explicit := effectiveStringOption(args, env, metricsListenEnvName, "--address", "-address", "--a", "-a"); explicit && !serviceAddressOverride(value, strings.HasPrefix(source, "-")) {
-		return fmt.Errorf("%s sets metrics listener %q, which conflicts with the Operator Service on port %d; keep a wildcard listener on port %d", source, value, metricsPort, metricsPort)
+	listener, listenerSource, hasListener := effectiveStringOption(
+		args, env, metricsListenEnvName, "--address", "-address", "--a", "-a",
+	)
+	if hasListener && !serviceAddressOverride(listener, strings.HasPrefix(listenerSource, "-")) {
+		return fmt.Errorf(
+			"%s sets metrics listener %q, which conflicts with the Operator Service on port %d; keep a "+
+				"wildcard listener on port %d",
+			listenerSource, listener, metricsPort, metricsPort,
+		)
 	}
-	if value, source, explicit := effectiveStringOption(args, env, metricsCollectorsEnvName, "--collectors", "-collectors", "--f", "-f"); explicit && value == oldMetricsFilePath {
-		return fmt.Errorf("%s selects the former custom metrics path %q; use %q", source, oldMetricsFilePath, CustomMetricsFilePath)
+
+	collector, collectorSource, hasCollector := effectiveStringOption(
+		args, env, metricsCollectorsEnvName, "--collectors", "-collectors", "--f", "-f",
+	)
+	if hasCollector && collector == oldMetricsFilePath {
+		return fmt.Errorf(
+			"%s selects the former custom metrics path %q; use %q",
+			collectorSource, oldMetricsFilePath, CustomMetricsFilePath,
+		)
 	}
+
 	return nil
 }
 

@@ -151,7 +151,11 @@ func ValidateConfigAnnotation(config []byte, annotations map[string]string) erro
 	errs := apivalidation.ValidateAnnotations(combined, field.NewPath("spec", "template", "metadata", "annotations"))
 	for _, err := range errs {
 		if err.Type == field.ErrorTypeTooLong {
-			return fmt.Errorf("generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte annotation limit; reduce exporter settings or other Pod annotations: %w", apivalidation.TotalAnnotationSizeLimitB, err)
+			return fmt.Errorf(
+				"generated dcgm-exporter configuration and other Pod annotations exceed Kubernetes' %d-byte "+
+					"annotation limit; reduce exporter settings or other Pod annotations: %w",
+				apivalidation.TotalAnnotationSizeLimitB, err,
+			)
 		}
 	}
 	return errs.ToAggregate()
