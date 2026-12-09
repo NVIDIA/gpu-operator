@@ -21,11 +21,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
@@ -120,6 +122,37 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		}
 	}
 
+	env := []corev1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: collectors},
+		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+		}},
+	}
+	if remoteHostEngine != "" {
+		env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: remoteHostEngine})
+	}
+	if hpcJobMappingDir != "" {
+		env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: hpcJobMappingDir})
+	}
+	// The kubelet reports DRA-allocated devices as (pool, device) names rather
+	// than GPU UUIDs, so the exporter needs the ResourceSlice informer to resolve
+	// them. Without this the metrics carry no pod, namespace or container label.
+	env = append(env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+	if spec.IsPodLabelsEnabled() {
+		env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"})
+	}
+	if spec.IsPodUIDEnabled() {
+		env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"})
+	}
+	if len(spec.PodLabelAllowlistRegex) > 0 {
+		env = append(env, corev1.EnvVar{
+			Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
+			Value: strings.Join(spec.PodLabelAllowlistRegex, ","),
+		})
+	}
+
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
@@ -127,12 +160,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		RemoteHostEngine:             remoteHostEngine,
-		Collectors:                   collectors,
+		Env:                          mergeEnv(env, spec.Env),
 		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
-		EnablePodLabels:              spec.IsPodLabelsEnabled(),
-		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
@@ -141,6 +170,27 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
+}
+
+// mergeEnv applies user env to the operator's env. A user variable that the operator
+// already sets replaces that entry in place, as ClusterPolicy's setContainerEnv does,
+// so the container never carries two entries with the same name.
+func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
+	for _, u := range userEnv {
+		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
+		replaced := false
+		for i := range env {
+			if env[i].Name == u.Name {
+				env[i] = override
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			env = append(env, override)
+		}
+	}
+	return env
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com

@@ -189,6 +189,63 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
 }
 
+func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
+	// With the default spec the template sets, in order: DCGM_EXPORTER_LISTEN,
+	// DCGM_EXPORTER_KUBERNETES, DCGM_EXPORTER_COLLECTORS, NODE_NAME, KUBERNETES_ENABLE_DRA.
+	tests := map[string]struct {
+		env       []nvidiav1.EnvVar
+		name      string
+		wantIndex int
+		wantValue string
+	}{
+		"first template variable": {
+			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+			name:      "DCGM_EXPORTER_LISTEN",
+			wantIndex: 0,
+			wantValue: ":9500",
+		},
+		"collectors": {
+			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/custom/counters.csv"}},
+			name:      "DCGM_EXPORTER_COLLECTORS",
+			wantIndex: 2,
+			wantValue: "/etc/custom/counters.csv",
+		},
+		"variable set from a field reference": {
+			env:       []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			name:      "NODE_NAME",
+			wantIndex: 3,
+			wantValue: "node-a",
+		},
+		"new variable is appended": {
+			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+			name:      "DCGM_EXPORTER_INTERVAL",
+			wantIndex: 5,
+			wantValue: "10000",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Env: tc.env})
+
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			env := findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env
+			var indexes []int
+			for i, e := range env {
+				if e.Name == tc.name {
+					indexes = append(indexes, i)
+				}
+			}
+			require.Equal(t, []int{tc.wantIndex}, indexes, "%s must appear once, at the template's position", tc.name)
+			assert.Equal(t, tc.wantValue, env[tc.wantIndex].Value)
+			assert.Nil(t, env[tc.wantIndex].ValueFrom)
+		})
+	}
+}
+
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
 	s := newTestDCGMExporterState(t, false) // ServiceMonitor CRD not served
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
