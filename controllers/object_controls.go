@@ -38,6 +38,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	nodev1beta1 "k8s.io/api/node/v1beta1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,6 +52,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
 
@@ -340,98 +342,33 @@ type controlFunc []func(n ClusterPolicyController) (gpuv1.State, error)
 
 // ServiceAccount creates ServiceAccount resource
 func ServiceAccount(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].ServiceAccount.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	logger := n.logger.WithValues("ServiceAccount", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, skipping update")
-			return gpuv1.Ready, nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &corev1.ServiceAccount{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.Exists,
+	})
 }
 
 // Role creates Role resource
 func Role(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].Role.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	logger := n.logger.WithValues("Role", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, updating...")
-			err = n.client.Update(ctx, obj)
-			if err != nil {
-				logger.Info("Couldn't update", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return gpuv1.Ready, nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
-	}
-
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &rbacv1.Role{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.ContentEqual,
+	})
 }
 
 // RoleBinding creates RoleBinding resource
 func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].RoleBinding.DeepCopy()
 	obj.Namespace = n.operatorNamespace
-
-	logger := n.logger.WithValues("RoleBinding", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
 
 	for idx := range obj.Subjects {
 		// we don't want to update ALL the Subjects[].Namespace, eg we need to keep 'openshift-monitoring'
@@ -443,26 +380,10 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
 
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, updating...")
-			err = n.client.Update(ctx, obj)
-			if err != nil {
-				logger.Info("Couldn't update", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return gpuv1.Ready, nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
-	}
-
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &rbacv1.RoleBinding{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.ContentEqual,
+	})
 }
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
@@ -482,111 +403,30 @@ func isRBACEnabled(name string, config *gpuv1.ClusterPolicySpec) bool {
 
 // ClusterRole creates ClusterRole resource
 func ClusterRole(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].ClusterRole.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	logger := n.logger.WithValues("ClusterRole", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if !isRBACEnabled(obj.Name, &n.singleton.Spec) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Error(err, "Couldn't delete")
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, updating...")
-			err = n.client.Update(ctx, obj)
-			if err != nil {
-				logger.Info("Couldn't update", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return gpuv1.Ready, nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
-	}
-
-	return gpuv1.Ready, nil
+	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx]) || !isRBACEnabled(obj.Name, &n.singleton.Spec)
+	return n.syncObjectState(obj, &rbacv1.ClusterRole{}, objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.ContentEqual})
 }
 
 // ClusterRoleBinding creates ClusterRoleBinding resource
 func ClusterRoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].ClusterRoleBinding.DeepCopy()
 	obj.Namespace = n.operatorNamespace
-
-	logger := n.logger.WithValues("ClusterRoleBinding", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if !isRBACEnabled(obj.Name, &n.singleton.Spec) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Error(err, "Couldn't delete")
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
 
 	for idx := range obj.Subjects {
 		obj.Subjects[idx].Namespace = n.operatorNamespace
 	}
 
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, updating...")
-			err = n.client.Update(ctx, obj)
-			if err != nil {
-				logger.Info("Couldn't update", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return gpuv1.Ready, nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
-	}
-
-	return gpuv1.Ready, nil
+	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx]) || !isRBACEnabled(obj.Name, &n.singleton.Spec)
+	return n.syncObjectState(obj, &rbacv1.ClusterRoleBinding{}, objsync.Options{EnsureAbsent: ensureAbsent, UpToDate: objsync.ContentEqual})
 }
 
 // createConfigMap creates a ConfigMap resource
 func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	config := n.singleton.Spec
 	obj := n.resources[state].ConfigMaps[configMapIdx].DeepCopy()
@@ -596,12 +436,7 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
+		return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	// avoid creating default 'mig-parted-config' ConfigMap if custom one is provided
@@ -628,25 +463,7 @@ func createConfigMap(n ClusterPolicyController, configMapIdx int) (gpuv1.State, 
 		}
 	}
 
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-
-		logger.Info("Found Resource, updating...")
-		err = n.client.Update(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't update", "Error", err)
-			return gpuv1.NotReady, err
-		}
-	}
-
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 // ConfigMaps creates ConfigMap resource(s)
@@ -693,7 +510,7 @@ func (n ClusterPolicyController) getKernelVersionsMap() (map[string]string, erro
 	for _, node := range list.Items {
 		labels := node.GetLabels()
 		if kernelVersion, ok := labels[nfdKernelLabelKey]; ok {
-			logger.Info("Found kernel version label", "version", kernelVersion)
+			logger.V(consts.LogLevelDebug).Info("Found kernel version label", "version", kernelVersion)
 			// get OS version for this kernel
 			osType := labels[nfdOSReleaseIDLabelKey]
 			osVersion := labels[nfdOSVersionIDLabelKey]
@@ -4158,8 +3975,8 @@ func getPodsOwnedbyDaemonset(ds *appsv1.DaemonSet, pods []corev1.Pod, n ClusterP
 		n.logger.V(2).Info("Pod", "pod", pod.Name, "owner", pod.OwnerReferences[0].Name)
 
 		if ds.UID != pod.OwnerReferences[0].UID {
-			n.logger.Info("Driver Pod is not owned by a Driver DaemonSet",
-				"pod", pod, "actual owner", pod.OwnerReferences[0])
+			n.logger.V(consts.LogLevelDebug).Info("Driver Pod is not owned by a Driver DaemonSet",
+				"pod", pod.Name, "actual owner", pod.OwnerReferences[0])
 			continue
 		}
 		dsPodList = append(dsPodList, pod)
@@ -4211,40 +4028,14 @@ func getDaemonsetControllerRevisionHash(ctx context.Context, daemonset *appsv1.D
 
 // Deployment creates Deployment resource
 func Deployment(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].Deployment.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	logger := n.logger.WithValues("Deployment", obj.Name, "Namespace", obj.Namespace)
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	if err := n.client.Create(ctx, obj); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			logger.Info("Found Resource, updating...")
-			err = n.client.Update(ctx, obj)
-			if err != nil {
-				logger.Info("Couldn't update", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return isDeploymentReady(obj.Name, n), nil
-		}
-
-		logger.Info("Couldn't create", "Error", err)
-		return gpuv1.NotReady, err
+	ensureAbsent := !n.isStateEnabled(n.stateNames[n.idx])
+	opts := objsync.Options{EnsureAbsent: ensureAbsent}
+	if syncState, err := n.syncObjectState(obj, &appsv1.Deployment{}, opts); err != nil || ensureAbsent {
+		return syncState, err
 	}
 
 	return isDeploymentReady(obj.Name, n), nil
@@ -4713,12 +4504,7 @@ func DaemonSet(n ClusterPolicyController) (gpuv1.State, error) {
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
+		return n.syncObjectState(obj, &appsv1.DaemonSet{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	if !n.hasGPUNodes {
@@ -4903,22 +4689,9 @@ func isPodReady(name string, n ClusterPolicyController, phase corev1.PodPhase) g
 
 // SecurityContextConstraints creates SCC resources
 func SecurityContextConstraints(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].SecurityContextConstraints.DeepCopy()
 	obj.Namespace = n.operatorNamespace
-
-	logger := n.logger.WithValues("SecurityContextConstraints", obj.Name, "Namespace", "default")
-
-	// Check if state is disabled and cleanup resource if exists
-	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
 
 	for idx := range obj.Users {
 		if obj.Users[idx] != "FILLED BY THE OPERATOR" {
@@ -4927,38 +4700,15 @@ func SecurityContextConstraints(n ClusterPolicyController) (gpuv1.State, error) 
 		obj.Users[idx] = fmt.Sprintf("system:serviceaccount:%s:%s", obj.Namespace, obj.Name)
 	}
 
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	found := &secv1.SecurityContextConstraints{}
-	err := n.client.Get(ctx, types.NamespacedName{Namespace: "", Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	// OpenShift fills in SCC fields that the manifest leaves empty, so compare by hash.
+	return n.syncObjectState(obj, &secv1.SecurityContextConstraints{}, objsync.Options{
+		EnsureAbsent: !n.isStateEnabled(n.stateNames[n.idx]),
+		UpToDate:     objsync.HashEqual,
+	})
 }
 
 // Service creates Service object
 func Service(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].Service.DeepCopy()
 
@@ -4968,16 +4718,7 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 
 	// Check if state is disabled and cleanup resource if exists
 	if !n.isStateEnabled(n.stateNames[n.idx]) {
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
-	}
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
+		return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	err := preprocessService(obj, n)
@@ -4986,30 +4727,7 @@ func Service(n ClusterPolicyController) (gpuv1.State, error) {
 		return gpuv1.NotReady, err
 	}
 
-	found := &corev1.Service{}
-	err = n.client.Get(ctx, types.NamespacedName{Namespace: obj.Namespace, Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-	obj.Spec.ClusterIP = found.Spec.ClusterIP
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &corev1.Service{}, objsync.Options{})
 }
 
 func crdExists(n ClusterPolicyController, name string) (bool, error) {
@@ -5075,7 +4793,6 @@ func derefRelabelConfigs(in []*promv1.RelabelConfig) []promv1.RelabelConfig {
 
 // ServiceMonitor creates ServiceMonitor object
 func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].ServiceMonitor.DeepCopy()
 	obj.Namespace = n.operatorNamespace
@@ -5093,12 +4810,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		if !serviceMonitorCRDExists {
 			return gpuv1.Ready, nil
 		}
-		err := n.client.Delete(ctx, obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Disabled, nil
+		return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{EnsureAbsent: true})
 	}
 
 	if n.stateNames[state] == "state-dcgm-exporter" {
@@ -5108,12 +4820,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 			if !serviceMonitorCRDExists {
 				return gpuv1.Ready, nil
 			}
-			err := n.client.Delete(ctx, obj)
-			if err != nil && !apierrors.IsNotFound(err) {
-				logger.Info("Couldn't delete", "Error", err)
-				return gpuv1.NotReady, err
-			}
-			return gpuv1.Disabled, nil
+			return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{EnsureAbsent: true})
 		}
 
 		// If Prometheus CRD is missing, skip gracefully
@@ -5158,37 +4865,12 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 		obj.Spec.NamespaceSelector.MatchNames[idx] = obj.Namespace
 	}
 
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	found := &promv1.ServiceMonitor{}
-	err = n.client.Get(ctx, types.NamespacedName{Namespace: obj.Namespace, Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	// The ServiceMonitor CRD comes from the Prometheus installation, so the live object can have
+	// fields and defaults that the vendored type does not. Compare by hash.
+	return n.syncObjectState(obj, &promv1.ServiceMonitor{}, objsync.Options{UpToDate: objsync.HashEqual})
 }
 
 func transformRuntimeClassLegacy(n ClusterPolicyController, spec nodev1.RuntimeClass) (gpuv1.State, error) {
-	ctx := n.ctx
 	obj := &nodev1beta1.RuntimeClass{}
 
 	obj.Name = spec.Name
@@ -5203,39 +4885,10 @@ func transformRuntimeClassLegacy(n ClusterPolicyController, spec nodev1.RuntimeC
 
 	obj.Labels = spec.Labels
 
-	logger := n.logger.WithValues("RuntimeClass", obj.Name)
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	found := &nodev1beta1.RuntimeClass{}
-	err := n.client.Get(ctx, types.NamespacedName{Namespace: "", Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &nodev1beta1.RuntimeClass{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 func transformRuntimeClass(n ClusterPolicyController, spec nodev1.RuntimeClass) (gpuv1.State, error) {
-	ctx := n.ctx
 	obj := &nodev1.RuntimeClass{}
 
 	obj.Name = spec.Name
@@ -5250,35 +4903,7 @@ func transformRuntimeClass(n ClusterPolicyController, spec nodev1.RuntimeClass) 
 
 	obj.Labels = spec.Labels
 
-	logger := n.logger.WithValues("RuntimeClass", obj.Name)
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	found := &nodev1.RuntimeClass{}
-	err := n.client.Get(ctx, types.NamespacedName{Namespace: "", Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	return n.syncObjectState(obj, &nodev1.RuntimeClass{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
 
 func transformKataRuntimeClasses(n ClusterPolicyController) (gpuv1.State, error) {
@@ -5337,9 +4962,7 @@ func RuntimeClasses(n ClusterPolicyController) (gpuv1.State, error) {
 		// 'nvidia-legacy' runtime classes. Delete these objects if they were
 		// previously created.
 		if !n.singleton.Spec.CDI.IsEnabled() && (obj.Name == "nvidia-cdi" || obj.Name == "nvidia-legacy") {
-			err := n.client.Delete(n.ctx, &obj)
-			if err != nil && !apierrors.IsNotFound(err) {
-				n.logger.Info("Couldn't delete", "RuntimeClass", obj.Name, "Error", err)
+			if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, objsync.Options{EnsureAbsent: true}); err != nil {
 				return gpuv1.NotReady, err
 			}
 			continue
@@ -5357,40 +4980,13 @@ func RuntimeClasses(n ClusterPolicyController) (gpuv1.State, error) {
 
 // PrometheusRule creates PrometheusRule object
 func PrometheusRule(n ClusterPolicyController) (gpuv1.State, error) {
-	ctx := n.ctx
 	state := n.idx
 	obj := n.resources[state].PrometheusRule.DeepCopy()
 	obj.Namespace = n.operatorNamespace
 
-	logger := n.logger.WithValues("PrometheusRule", obj.Name)
-
-	if err := controllerutil.SetControllerReference(n.singleton, obj, n.scheme); err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	found := &promv1.PrometheusRule{}
-	err := n.client.Get(ctx, types.NamespacedName{Namespace: obj.Namespace, Name: obj.Name}, found)
-	if err != nil && apierrors.IsNotFound(err) {
-		logger.Info("Not found, creating...")
-		err = n.client.Create(ctx, obj)
-		if err != nil {
-			logger.Info("Couldn't create", "Error", err)
-			return gpuv1.NotReady, err
-		}
-		return gpuv1.Ready, nil
-	} else if err != nil {
-		return gpuv1.NotReady, err
-	}
-
-	logger.Info("Found Resource, updating...")
-	obj.ResourceVersion = found.ResourceVersion
-
-	err = n.client.Update(ctx, obj)
-	if err != nil {
-		logger.Info("Couldn't update", "Error", err)
-		return gpuv1.NotReady, err
-	}
-	return gpuv1.Ready, nil
+	// The PrometheusRule CRD comes from the Prometheus installation, so the live object can have
+	// fields and defaults that the vendored type does not. Compare by hash.
+	return n.syncObjectState(obj, &promv1.PrometheusRule{}, objsync.Options{UpToDate: objsync.HashEqual})
 }
 
 func clearRuntimeClasses(n ClusterPolicyController, runtimeClasses []nodev1.RuntimeClass) error {
@@ -5399,10 +4995,7 @@ func clearRuntimeClasses(n ClusterPolicyController, runtimeClasses []nodev1.Runt
 		if obj.Name == "FILLED_BY_OPERATOR" {
 			obj.Name = getRuntimeClassName(&n.singleton.Spec)
 		}
-		logger := n.logger.WithValues("RuntimeClass", obj.Name)
-		err := n.client.Delete(n.ctx, &obj)
-		if err != nil && !apierrors.IsNotFound(err) {
-			logger.Info("Couldn't delete", "Error", err)
+		if _, err := n.syncObjectState(&obj, &nodev1.RuntimeClass{}, objsync.Options{EnsureAbsent: true}); err != nil {
 			return err
 		}
 	}
@@ -5421,4 +5014,16 @@ func validateCDIDeviceListStrategy(container *corev1.Container) error {
 	}
 	return fmt.Errorf("%s %q must include \"cdi-annotations\" or \"cdi-cri\" when CDI is enabled",
 		DeviceListStrategyEnvName, value)
+}
+
+// syncObjectState calls objsync.Sync with the ClusterPolicy as the owner of desired,
+// for an object that is ready as soon as it is written.
+func (n ClusterPolicyController) syncObjectState(desired, live client.Object, opts objsync.Options) (gpuv1.State, error) {
+	if err := objsync.Sync(n.ctx, n.client, n.singleton, desired, live, opts); err != nil {
+		return gpuv1.NotReady, err
+	}
+	if opts.EnsureAbsent {
+		return gpuv1.Disabled, nil
+	}
+	return gpuv1.Ready, nil
 }
