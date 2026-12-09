@@ -52,7 +52,6 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
-	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -117,6 +116,8 @@ const (
 	MigPartedDefaultConfigMapName = "default-mig-parted-config"
 	// MigDefaultGPUClientsConfigMapName indicates name of ConfigMap containing default gpu-clients
 	MigDefaultGPUClientsConfigMapName = "default-gpu-clients"
+	// DCGMRemoteEngineEnvName indicates env name to specify remote DCGM host engine ip:port
+	DCGMRemoteEngineEnvName = "DCGM_REMOTE_HOSTENGINE_INFO"
 	// DCGMDefaultPort indicates default port bound to DCGM host engine
 	DCGMDefaultPort = 5555
 	// DCGMExporterConfigMapDataEnvName is the env name specifying the namespace:name
@@ -128,6 +129,8 @@ const (
 	DCGMExporterPodLabelsEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
 	// DCGMExporterPodUIDEnvName is the env name enabling the pod UID label on metrics
 	DCGMExporterPodUIDEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	// DCGMExporterPodLabelAllowlistEnvName is the env name holding the exported pod label allowlist
+	DCGMExporterPodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
 	// GPUDirectRDMAEnabledEnvName indicates if GPU direct RDMA is enabled through GPU operator
 	GPUDirectRDMAEnabledEnvName = "GPU_DIRECT_RDMA_ENABLED"
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
@@ -385,7 +388,8 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
-		return dcgmexporter.PodMetadataEnabled(&config.DCGMExporter)
+		return config.DCGMExporter.IsKubernetesPodMetadataEnabled() ||
+			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env)
 	},
 }
 
@@ -1650,37 +1654,21 @@ func TransformKataDevicePlugin(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolic
 
 // TransformDCGMExporter transforms dcgm exporter daemonset with required config as per ClusterPolicy
 func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec, n ClusterPolicyController) error {
-	if len(obj.Spec.Template.Spec.Containers) == 0 {
-		return fmt.Errorf("DCGM exporter DaemonSet %q has no containers", obj.Name)
+	// update validation container
+	err := transformValidationInitContainer(obj, config)
+	if err != nil {
+		return err
 	}
-	container := &obj.Spec.Template.Spec.Containers[0]
 
+	// update image
 	image, err := gpuv1.ImagePath(&config.DCGMExporter)
 	if err != nil {
 		return err
 	}
-	hostEngine := ""
-
-	// Use the Operator-managed DCGM Service as the default when standalone DCGM is enabled.
-	if config.DCGM.IsEnabled() {
-		hostEngine = fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort)
-	}
-
-	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(image, &config.DCGMExporter, hostEngine, false)
-	if err != nil {
-		return err
-	}
-
-	// update validation container
-	err = transformValidationInitContainer(obj, config)
-	if err != nil {
-		return err
-	}
-
-	container.Image = image
+	obj.Spec.Template.Spec.Containers[0].Image = image
 
 	// update image pull policy
-	container.ImagePullPolicy = gpuv1.ImagePullPolicy(config.DCGMExporter.ImagePullPolicy)
+	obj.Spec.Template.Spec.Containers[0].ImagePullPolicy = gpuv1.ImagePullPolicy(config.DCGMExporter.ImagePullPolicy)
 	// set image pull secrets
 	if len(config.DCGMExporter.ImagePullSecrets) > 0 {
 		addPullSecrets(&obj.Spec.Template.Spec, config.DCGMExporter.ImagePullSecrets)
@@ -1701,24 +1689,29 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 	// set arguments if specified for exporter container
 	if len(config.DCGMExporter.Args) > 0 {
-		container.Args = config.DCGMExporter.Args
+		obj.Spec.Template.Spec.Containers[0].Args = config.DCGMExporter.Args
 	}
 
-	// Keep cluster DNS available on the node network. The resolver selects host
-	// networking for an explicit request or a host engine on loopback.
-	if resolvedConfig.HostNetwork {
-		obj.Spec.Template.Spec.HostNetwork = true
-		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+	// check if DCGM hostengine is enabled as a separate Pod and setup env accordingly
+	if config.DCGM.IsEnabled() {
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName, fmt.Sprintf("nvidia-dcgm:%d", DCGMDefaultPort))
 	} else {
-		obj.Spec.Template.Spec.HostNetwork = false
-		// Restore the Pod-network DNS policy if the template still has the host-network policy.
-		if obj.Spec.Template.Spec.DNSPolicy == corev1.DNSClusterFirstWithHostNet {
-			obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirst
+		// case for DCGM running on the host itself(DGX BaseOS)
+		remoteEngine := getContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMRemoteEngineEnvName)
+		if remoteEngine != "" && strings.HasPrefix(remoteEngine, "localhost") {
+			// enable hostNetwork for communication with external DCGM using localhost
+			obj.Spec.Template.Spec.HostNetwork = true
+			obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 		}
 	}
-	resolvedConfig.ApplyContainerDefaults(container)
+	// set hostNetwork if specified for DCGM Exporter (if it is already enabled above,
+	// do not touch the value)
+	if config.DCGMExporter.IsHostNetworkEnabled() {
+		obj.Spec.Template.Spec.HostNetwork = true
+		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
+	}
 
-	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, container.Name)
+	setNRIPluginAnnotation(&obj.Spec.Template.ObjectMeta, &config.CDI, obj.Spec.Template.Spec.Containers[0].Name)
 	setRuntimeClassName(&obj.Spec.Template.Spec, config, n.runtime)
 
 	// set hostPID if specified for DCGM Exporter
@@ -1726,13 +1719,21 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.HostPID = true
 	}
 
-	// Mount the node directory that the exporter reads to label metrics with HPC job IDs.
-	if resolvedConfig.HPCJobMappingDir != "" {
-		jobMappingDir := resolvedConfig.HPCJobMappingDir
+	// configure HPC job mapping if enabled
+	if config.DCGMExporter.IsHPCJobMappingEnabled() {
+		jobMappingDir := config.DCGMExporter.GetHPCJobMappingDirectory()
+		if jobMappingDir == "" {
+			jobMappingDir = gpuv1.DefaultDCGMJobMappingDir
+		}
 
+		// set environment variable for DCGM Exporter
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_HPC_JOB_MAPPING_DIR", jobMappingDir)
+
+		// add volumeMount to main container
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
-		container.VolumeMounts = append(container.VolumeMounts, jobMappingVolMount)
+		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, jobMappingVolMount)
 
+		// add volume
 		jobMappingVolumeSource := corev1.VolumeSource{
 			HostPath: &corev1.HostPathVolumeSource{
 				Path: jobMappingDir,
@@ -1743,16 +1744,30 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, jobMappingVol)
 	}
 
-	// Pod metadata and API-backed metrics ConfigMaps require a service account token.
-	if dcgmexporter.PodMetadataEnabled(&config.DCGMExporter) || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
+	// Inject pod-metadata enrichment env vars; RBAC is provisioned via the
+	// 0210/0310 assets and the SA token is mounted below.
+	if config.DCGMExporter.IsPodLabelsEnabled() {
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodLabelsEnvName, "true")
+	}
+	if config.DCGMExporter.IsPodUIDEnabled() {
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodUIDEnvName, "true")
+	}
+	if len(config.DCGMExporter.PodLabelAllowlistRegex) > 0 {
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]),
+			DCGMExporterPodLabelAllowlistEnvName,
+			strings.Join(config.DCGMExporter.PodLabelAllowlistRegex, ","))
+	}
+
+	// Override the base asset's automountServiceAccountToken=false when the
+	// configuration reads from the Kubernetes API.
+	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
-	// Mount a user-supplied metrics list at its directory-based path so ConfigMap
-	// updates propagate without requiring generated config changes.
+	// mount configmap for custom metrics if provided by user
 	if config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
-		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: filepath.Dir(dcgmexporter.CustomMetricsFilePath)}
-		container.VolumeMounts = append(container.VolumeMounts, metricsConfigVolMount)
+		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterMetricsConfigDir}
+		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, metricsConfigVolMount)
 
 		metricsConfigVolumeSource := corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -1769,18 +1784,12 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
-	}
 
-	// Images using the v2 config read generated settings from a file projected
-	// from the Pod annotation. Legacy images receive their settings as environment variables.
-	if resolvedConfig.ConfigVolume != nil {
-		upsertPodVolume(&obj.Spec.Template.Spec, *resolvedConfig.ConfigVolume)
-		upsertContainerVolumeMount(container, *resolvedConfig.ConfigVolumeMount)
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName))
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
 	kubeletRootDir := config.HostPaths.KubeletRootDir
-	// Change the host path only so the exporter can use its usual socket path.
 	if len(kubeletRootDir) > 0 && kubeletRootDir != DefaultKubeletRootDir {
 		for i := range obj.Spec.Template.Spec.Volumes {
 			volume := &obj.Spec.Template.Spec.Volumes[i]
@@ -1791,65 +1800,43 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		}
 	}
 
-	for _, variable := range resolvedConfig.Env {
-		value := variable.Value
+	for _, env := range config.DCGMExporter.Env {
+		value := env.Value
 		// Keep existing values working after the custom CSV moved to its own directory.
-		if variable.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath &&
+		if env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath &&
 			config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
 			value = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
-			n.logger.Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", variable.Value, "to", value)
+			n.logger.Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", value)
 		}
-		setContainerEnv(container, variable.Name, value)
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, value)
 	}
-
-	// The legacy path is complete after applying its environment variables.
-	if resolvedConfig.ConfigVolume == nil {
-		return nil
-	}
-
-	if obj.Spec.Template.Annotations == nil {
-		obj.Spec.Template.Annotations = make(map[string]string)
-	}
-	// Global annotations take precedence when preProcessDaemonSet finishes.
-	// Check that the generated config fits and that no annotation overrides it.
-	maps.Copy(obj.Spec.Template.Annotations, config.Daemonsets.Annotations)
-	if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, obj.Spec.Template.Annotations); err != nil {
-		return err
-	}
-	obj.Spec.Template.Annotations[dcgmexporter.ConfigAnnotation] = string(resolvedConfig.ConfigYAML)
 
 	return nil
-}
-
-// upsertPodVolume replaces a volume by name or adds it to the Pod.
-func upsertPodVolume(podSpec *corev1.PodSpec, volume corev1.Volume) {
-	for i := range podSpec.Volumes {
-		if podSpec.Volumes[i].Name == volume.Name {
-			podSpec.Volumes[i] = volume
-			return
-		}
-	}
-	podSpec.Volumes = append(podSpec.Volumes, volume)
-}
-
-// upsertContainerVolumeMount replaces a mount by name or adds it to the container.
-func upsertContainerVolumeMount(container *corev1.Container, mount corev1.VolumeMount) {
-	for i := range container.VolumeMounts {
-		if container.VolumeMounts[i].Name == mount.Name {
-			container.VolumeMounts[i] = mount
-			return
-		}
-	}
-	container.VolumeMounts = append(container.VolumeMounts, mount)
 }
 
 // dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
 // dcgm-exporter read from the Kubernetes API.
 func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
+	if dcgmExporterEnvEnablesPodMetadata(envs) {
+		return true
+	}
 	for _, env := range envs {
 		if env.Name == DCGMExporterConfigMapDataEnvName {
 			// the exporter treats "none" and "" as no ConfigMap read
 			if env.Value != "" && env.Value != DCGMExporterUndefinedConfigMapData {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dcgmExporterEnvEnablesPodMetadata returns true if a user-provided env var turns
+// on pod metadata enrichment.
+func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
+	for _, env := range envs {
+		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
+			if strings.EqualFold(env.Value, "true") {
 				return true
 			}
 		}

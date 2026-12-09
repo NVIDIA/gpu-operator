@@ -53,7 +53,6 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
-	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -1788,7 +1787,7 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 	// Set some default values
 	cp.Spec.DCGMExporter.Repository = "nvcr.io/nvidia/k8s"
 	cp.Spec.DCGMExporter.Image = "dcgm-exporter"
-	cp.Spec.DCGMExporter.Version = "4.10.0"
+	cp.Spec.DCGMExporter.Version = "3.3.0-3.2.0-ubuntu22.04"
 	cp.Spec.DCGMExporter.ImagePullSecrets = []string{"ngc-secret"}
 
 	cp.Spec.Validator.Repository = "nvcr.io/nvidia/cloud-native"
@@ -1808,29 +1807,8 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 		cp.Spec.DCGMExporter.EnablePodUID = new(true)
 	case "pod-labels-env":
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
-			{Name: DCGMExporterPodLabelsEnvName, Value: "true"},
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
 		}
-	case "pod-labels-env-one":
-		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
-			{Name: DCGMExporterPodLabelsEnvName, Value: "1"},
-		}
-	case "pod-labels-args":
-		cp.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-pod-labels"}
-	case "pod-uid-args":
-		cp.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-pod-uid"}
-	case "pod-labels-arg-false":
-		cp.Spec.DCGMExporter.EnablePodLabels = new(true)
-		cp.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-pod-labels=false"}
-	case "pod-uid-env-false":
-		cp.Spec.DCGMExporter.EnablePodUID = new(true)
-		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
-			{Name: DCGMExporterPodUIDEnvName, Value: "false"},
-		}
-	case "pod-labels-arg-over-env-false":
-		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
-			{Name: DCGMExporterPodLabelsEnvName, Value: "false"},
-		}
-		cp.Spec.DCGMExporter.Args = []string{"--kubernetes-enable-pod-labels"}
 	case "configmap-data-env":
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "gpu-operator:custom-metrics"},
@@ -1848,7 +1826,7 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	// default output
 	output := map[string]any{
 		"numDaemonsets":     1,
-		"dcgmExporterImage": "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0",
+		"dcgmExporterImage": "nvcr.io/nvidia/k8s/dcgm-exporter:3.3.0-3.2.0-ubuntu22.04",
 		"imagePullSecret":   "ngc-secret",
 		"clusterRoleExists": false,
 		"automountToken":    false,
@@ -1856,67 +1834,32 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 
 	switch testCase {
 	case "default":
-		output["env"] = map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath}
+		output["env"] = map[string]string{}
 	case "standalone-dcgm":
 		output["env"] = map[string]string{
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
 		}
 	case "pod-labels-enabled":
 		output["env"] = map[string]string{
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS": "true",
 		}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
 	case "pod-uid-enabled":
 		output["env"] = map[string]string{
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID": "true",
 		}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
 	case "pod-labels-env":
 		output["env"] = map[string]string{
-			DCGMExporterPodLabelsEnvName:   "true",
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS": "true",
 		}
-		output["clusterRoleExists"] = true
-		output["automountToken"] = true
-	case "pod-labels-env-one":
-		output["env"] = map[string]string{
-			DCGMExporterPodLabelsEnvName:   "1",
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
-		}
-		output["clusterRoleExists"] = true
-		output["automountToken"] = true
-	case "pod-labels-args":
-		output["env"] = map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath}
-		output["args"] = []string{"--kubernetes-enable-pod-labels"}
-		output["clusterRoleExists"] = true
-		output["automountToken"] = true
-	case "pod-uid-args":
-		output["env"] = map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath}
-		output["args"] = []string{"--kubernetes-enable-pod-uid"}
-		output["clusterRoleExists"] = true
-		output["automountToken"] = true
-	case "pod-labels-arg-false":
-		output["env"] = map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath}
-		output["args"] = []string{"--kubernetes-enable-pod-labels=false"}
-	case "pod-uid-env-false":
-		output["env"] = map[string]string{
-			DCGMExporterPodUIDEnvName:      "false",
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
-		}
-	case "pod-labels-arg-over-env-false":
-		output["env"] = map[string]string{
-			DCGMExporterPodLabelsEnvName:   "false",
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
-		}
-		output["args"] = []string{"--kubernetes-enable-pod-labels"}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
 	case "configmap-data-env":
 		output["env"] = map[string]string{
 			"DCGM_EXPORTER_CONFIGMAP_DATA": "gpu-operator:custom-metrics",
-			dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
 		}
 		output["automountToken"] = true
 	default:
@@ -1960,36 +1903,6 @@ func TestDCGMExporter(t *testing.T) {
 			getDCGMExporterTestOutput("pod-labels-env"),
 		},
 		{
-			"PodLabelsViaEnvOne",
-			getDCGMExporterTestInput("pod-labels-env-one"),
-			getDCGMExporterTestOutput("pod-labels-env-one"),
-		},
-		{
-			"PodLabelsViaArgs",
-			getDCGMExporterTestInput("pod-labels-args"),
-			getDCGMExporterTestOutput("pod-labels-args"),
-		},
-		{
-			"PodUIDViaArgs",
-			getDCGMExporterTestInput("pod-uid-args"),
-			getDCGMExporterTestOutput("pod-uid-args"),
-		},
-		{
-			"PodLabelsArgFalseOverridesTypedField",
-			getDCGMExporterTestInput("pod-labels-arg-false"),
-			getDCGMExporterTestOutput("pod-labels-arg-false"),
-		},
-		{
-			"PodUIDEnvFalseOverridesTypedField",
-			getDCGMExporterTestInput("pod-uid-env-false"),
-			getDCGMExporterTestOutput("pod-uid-env-false"),
-		},
-		{
-			"PodLabelsArgOverridesEnvFalse",
-			getDCGMExporterTestInput("pod-labels-arg-over-env-false"),
-			getDCGMExporterTestOutput("pod-labels-arg-over-env-false"),
-		},
-		{
 			"ConfigMapDataViaEnv",
 			getDCGMExporterTestInput("configmap-data-env"),
 			getDCGMExporterTestOutput("configmap-data-env"),
@@ -2021,21 +1934,14 @@ func TestDCGMExporter(t *testing.T) {
 			for key, value := range tc.output["env"].(map[string]string) {
 				require.Equal(t, value, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], key), "unexpected value for env var %s on daemonset nvidia-dcgm-exporter", key)
 			}
-			if expectedArgs, ok := tc.output["args"]; ok {
-				require.Equal(t, expectedArgs, ds.Spec.Template.Spec.Containers[0].Args)
-			}
 
 			// A slow start gets up to 5 minutes before the liveness probe applies.
 			startupProbe := ds.Spec.Template.Spec.Containers[0].StartupProbe
 			require.NotNil(t, startupProbe, "dcgm-exporter must have a startup probe")
 			require.NotNil(t, startupProbe.HTTPGet)
-			require.Equal(t, "/healthz", startupProbe.HTTPGet.Path)
-			require.Equal(t, dcgmexporter.HealthPortName, startupProbe.HTTPGet.Port.String())
-			require.Equal(t, "/readyz", ds.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Path)
-			require.Equal(t, dcgmexporter.HealthPortName, ds.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Port.String())
+			require.Equal(t, "/health", startupProbe.HTTPGet.Path)
 			require.Equal(t, int32(5), startupProbe.PeriodSeconds)
 			require.Equal(t, int32(60), startupProbe.FailureThreshold)
-			require.Equal(t, dcgmexporter.HealthPort, ds.Spec.Template.Spec.Containers[0].Ports[1].ContainerPort)
 
 			// Liveness and readiness start once the startup probe succeeds, so a
 			// delay would only hold back a pod that is already serving.
@@ -2069,70 +1975,6 @@ func TestDCGMExporter(t *testing.T) {
 			}
 			clusterPolicyController.idx--
 		})
-	}
-}
-
-// TestDCGMExporterReconcileImageRollback checks both contracts on the same persisted DaemonSet.
-func TestDCGMExporterReconcileImageRollback(t *testing.T) {
-	const namespace = "operator"
-	const name = "nvidia-dcgm-exporter"
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, appsv1.AddToScheme(scheme))
-	require.NoError(t, gpuv1.AddToScheme(scheme))
-
-	policy := getDCGMExporterTestInput("default")
-	client := fake.NewClientBuilder().WithScheme(scheme).Build()
-	asset := NewDaemonset().WithName(name).WithContainer(corev1.Container{Name: name}).DaemonSet
-	controller := ClusterPolicyController{
-		client:            client,
-		ctx:               t.Context(),
-		singleton:         policy,
-		scheme:            scheme,
-		operatorNamespace: namespace,
-		resources:         []Resources{{DaemonSet: *asset}},
-		stateNames:        []string{"state-dcgm-exporter"},
-		hasGPUNodes:       true,
-		runtime:           gpuv1.Containerd,
-		logger:            ctrl.Log.WithName("test"),
-	}
-
-	_, err := DaemonSet(controller)
-	require.NoError(t, err)
-	key := types.NamespacedName{Namespace: namespace, Name: name}
-	current := &appsv1.DaemonSet{}
-	require.NoError(t, client.Get(t.Context(), key, current))
-	pod := current.Spec.Template
-	container := pod.Spec.Containers[0]
-	require.Contains(t, pod.Annotations, dcgmexporter.ConfigAnnotation)
-	require.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.10.0", container.Image)
-	require.Equal(t, "/healthz", container.StartupProbe.HTTPGet.Path)
-	require.Equal(t, "/healthz", container.LivenessProbe.HTTPGet.Path)
-	require.Equal(t, "/readyz", container.ReadinessProbe.HTTPGet.Path)
-	require.Equal(t, dcgmexporter.ConfigFilePath, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
-
-	policy.Spec.DCGMExporter.Version = "4.9.0"
-	_, err = DaemonSet(controller)
-	require.NoError(t, err)
-	rolledBack := &appsv1.DaemonSet{}
-	require.NoError(t, client.Get(t.Context(), key, rolledBack))
-	pod = rolledBack.Spec.Template
-	container = pod.Spec.Containers[0]
-
-	require.Equal(t, "nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0", container.Image)
-	for _, probe := range []*corev1.Probe{container.StartupProbe, container.LivenessProbe, container.ReadinessProbe} {
-		require.Equal(t, "/health", probe.HTTPGet.Path)
-		require.Equal(t, 9400, probe.HTTPGet.Port.IntValue())
-	}
-	require.NotContains(t, pod.Annotations, dcgmexporter.ConfigAnnotation)
-	require.Empty(t, getContainerEnv(&container, dcgmexporter.ConfigFileEnvName))
-	require.Equal(t, "true", getContainerEnv(&container, "DCGM_EXPORTER_KUBERNETES"))
-	for _, volume := range pod.Spec.Volumes {
-		require.NotEqual(t, dcgmexporter.ConfigVolumeName, volume.Name)
-	}
-	for _, mount := range container.VolumeMounts {
-		require.NotEqual(t, dcgmexporter.ConfigVolumeName, mount.Name)
 	}
 }
 

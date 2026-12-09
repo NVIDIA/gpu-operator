@@ -18,8 +18,8 @@ package state
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,7 +28,6 @@ import (
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
-	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -40,7 +39,10 @@ const (
 	// hostengine Service (manifests/state-dcgm/0600_service.yaml).
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
+	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
+	dcgmExporterCustomCollectorsKey   = "dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
+	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
 
 func NewStateDCGMExporter(
@@ -71,26 +73,36 @@ func NewStateDCGMExporter(
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
 	spec := cr.Spec.DCGMExporter
 
-	// Use the standalone DCGM Service as the default when the Operator manages it.
+	// When standalone DCGM is enabled the exporter targets it; otherwise it runs embedded.
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
 	}
 
-	// Mount a collector CSV only when the user selects a ConfigMap.
+	// Use the image's default CSV unless the user selects a custom ConfigMap.
+	collectors := dcgmExporterDefaultCollectors
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsConfigName = spec.MetricsConfig.Name
+		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, dcgmExporterCustomCollectorsKey)
 
 		// Keep existing values working after the custom CSV moved to its own directory.
 		// Work on a copy so the cached CR is not changed.
 		spec = spec.DeepCopy()
 		for i, env := range spec.Env {
 			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
-				spec.Env[i].Value = dcgmexporter.CustomMetricsFilePath
+				spec.Env[i].Value = collectors
 				log.FromContext(ctx).V(consts.LogLevelInfo).Info(
-					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", dcgmexporter.CustomMetricsFilePath)
+					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
 			}
+		}
+	}
+
+	hpcJobMappingDir := ""
+	if spec.IsHPCJobMappingEnabled() {
+		hpcJobMappingDir = spec.GetHPCJobMappingDirectory()
+		if hpcJobMappingDir == "" {
+			hpcJobMappingDir = dcgmExporterDefaultJobMappingDir
 		}
 	}
 
@@ -109,23 +121,6 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		serviceMonitorEnabled = false
 	}
 
-	resolvedConfig, err := dcgmexporter.ResolveExporterConfig(imagePath, spec, remoteHostEngine, true)
-	if err != nil {
-		return nil, err
-	}
-
-	podAnnotations := make(map[string]string, len(cr.Spec.Daemonsets.Annotations)+len(spec.Annotations)+1)
-	maps.Copy(podAnnotations, cr.Spec.Daemonsets.Annotations)
-	maps.Copy(podAnnotations, spec.Annotations)
-	// The v2 config volume reads the generated YAML from the Pod annotation.
-	// Check the final annotation set before rendering it.
-	if resolvedConfig.ConfigVolume != nil {
-		if err := dcgmexporter.ValidateConfigAnnotation(resolvedConfig.ConfigYAML, podAnnotations); err != nil {
-			return nil, err
-		}
-		podAnnotations[dcgmexporter.ConfigAnnotation] = string(resolvedConfig.ConfigYAML)
-	}
-
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
 	if spec.ServiceSpec != nil {
@@ -141,19 +136,19 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
 		Daemonsets:                   &daemonsets,
-		Env:                          resolvedConfig.Env,
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		ConfigVolume:                 resolvedConfig.ConfigVolume,
-		ConfigVolumeMount:            resolvedConfig.ConfigVolumeMount,
-		PodAnnotations:               podAnnotations,
-		HPCJobMappingDir:             resolvedConfig.HPCJobMappingDir,
+		RemoteHostEngine:             remoteHostEngine,
+		Collectors:                   collectors,
+		HPCJobMappingDir:             hpcJobMappingDir,
+		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
+		EnablePodLabels:              spec.IsPodLabelsEnabled(),
+		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
-		HostNetwork:                  resolvedConfig.HostNetwork,
+		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
-		MetricsConfigMountDirectory:  filepath.Dir(dcgmexporter.CustomMetricsFilePath),
-		ContainerDefaults:            &resolvedConfig.ContainerDefaults,
+		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceType:                  serviceType,

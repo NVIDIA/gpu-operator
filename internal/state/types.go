@@ -17,7 +17,6 @@
 package state
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -98,18 +97,17 @@ type dcgmExporterRenderData struct {
 	// on vanilla Kubernetes.
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
-	ResourceClaimAPIVersion string
-
-	Env                          []nvidiav1.EnvVar
-	ConfigVolume                 *corev1.Volume
-	ConfigVolumeMount            *corev1.VolumeMount
-	PodAnnotations               map[string]string
+	ResourceClaimAPIVersion      string
+	RemoteHostEngine             string
+	Collectors                   string
 	HPCJobMappingDir             string
+	PodLabelAllowlistRegex       string
+	EnablePodLabels              bool
+	EnablePodUID                 bool
 	HostPID                      bool
 	HostNetwork                  bool
 	MetricsConfigName            string
 	MetricsConfigMountDirectory  string
-	ContainerDefaults            *corev1.Container
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
 	ServiceType                  string
