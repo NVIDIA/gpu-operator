@@ -1790,6 +1790,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	// mount configmap for custom metrics if provided by user
+	customCollectors := ""
 	if config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
 		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterMetricsConfigDir}
 		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, metricsConfigVolMount)
@@ -1810,7 +1811,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName))
+		customCollectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", customCollectors)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1835,9 +1837,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	for _, env := range config.DCGMExporter.Env {
 		value := env.Value
 		// Keep existing values working after the custom CSV moved to its own directory.
-		if env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath &&
-			config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
-			value = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
+		if customCollectors != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {
+			value = customCollectors
 			n.logger.Info("Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", value)
 		}
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, value)
