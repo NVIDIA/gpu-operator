@@ -104,7 +104,7 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     needs: [variables, find-main-chart, run-e2e-tests]
-    if: ${{ always() && (needs.variables.result == 'failure' || needs.find-main-chart.result == 'failure' || needs.run-e2e-tests.result == 'failure') }}
+    if: ${{ always() && github.ref_name == 'main' && (needs.variables.result == 'failure' || needs.find-main-chart.result == 'failure' || needs.run-e2e-tests.result == 'failure') }}
     env:
       SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
     steps:

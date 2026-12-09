@@ -190,7 +190,7 @@ jobs:
           ./tests/scripts/pull.sh /tmp/logs logs
           exit $rc
       - name: Archive test logs
-        if: ${{ failure() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: containerd-e2e-test-logs

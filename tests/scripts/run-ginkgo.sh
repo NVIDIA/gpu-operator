@@ -32,6 +32,11 @@ fi
 
 mkdir -p "${LOG_DIR}"
 
+NODE_DIAGNOSTICS_DIR="${LOG_DIR}/node-diagnostics"
+sudo "${SCRIPT_DIR}"/watch-node-diagnostics.sh "${NODE_DIAGNOSTICS_DIR}" "${TEST_NAMESPACE}" "${KUBECONFIG:-${HOME}/.kube/config}" &
+node_diagnostics_pid=$!
+trap 'sudo touch "${NODE_DIAGNOSTICS_DIR}/.stop"; wait "${node_diagnostics_pid}"' EXIT
+
 OPERATOR_REPOSITORY=$(dirname "${OPERATOR_IMAGE}")
 OPERATOR_IMAGE_NAME=$(basename "${OPERATOR_IMAGE}")
 
