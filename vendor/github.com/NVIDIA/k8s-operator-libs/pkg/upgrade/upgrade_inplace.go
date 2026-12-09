@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
@@ -83,7 +84,7 @@ func (m *InplaceNodeStateManagerImpl) ProcessUpgradeRequiredNodes(
 			}
 		}
 		if m.SkipNodeUpgrade(nodeState.Node) {
-			m.Log.V(consts.LogLevelInfo).Info("Node is marked for skipping upgrades", "node", nodeState.Node.Name)
+			m.Log.V(consts.LogLevelDebug).Info("Node is marked for skipping upgrades", "node", nodeState.Node.Name)
 			continue
 		}
 
@@ -142,7 +143,7 @@ func (m *InplaceNodeStateManagerImpl) nextStateForUpgradeRequiredNode(
 	}
 	// Restart-only change: cordon the node so it stays unschedulable if the pod restart fails, as in
 	// the full upgrade flow, then restart the driver pod without evicting workloads.
-	m.Log.V(consts.LogLevelInfo).Info(
+	m.Log.V(consts.LogLevelDebug).Info(
 		"Restart-only change detected; cordoning node and restarting driver pod in place, "+
 			"skipping pod-deletion and drain", "node", nodeState.Node.Name)
 	if err := m.CordonManager.Cordon(ctx, nodeState.Node); err != nil {
@@ -169,8 +170,13 @@ func (m *InplaceNodeStateManagerImpl) shouldRestartOnly(
 	if waitingForSafeLoad {
 		return false, nil
 	}
-	restartOnly, err := m.restartOnlyPredicate(&nodeState.DriverPod.Spec,
-		&nodeState.DriverDaemonSet.Spec.Template.Spec)
+	// a cached DaemonSet can be older than the revision that marked the pod outdated
+	ds, err := m.K8sInterface.AppsV1().DaemonSets(nodeState.DriverDaemonSet.Namespace).Get(
+		ctx, nodeState.DriverDaemonSet.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to get driver DaemonSet: %w", err)
+	}
+	restartOnly, err := m.restartOnlyPredicate(&nodeState.DriverPod.Spec, &ds.Spec.Template.Spec)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate restart-only predicate: %w", err)
 	}
@@ -199,7 +205,7 @@ func (m *InplaceNodeStateManagerImpl) ProcessUncordonRequiredNodes(
 		err := m.CordonManager.Uncordon(ctx, nodeState.Node)
 		if err != nil {
 			m.Log.V(consts.LogLevelWarning).Error(
-				err, "Node uncordon failed", "node", nodeState.Node)
+				err, "Node uncordon failed", "node", nodeState.Node.Name)
 			return err
 		}
 		err = m.NodeUpgradeStateProvider.ChangeNodeUpgradeState(ctx, nodeState.Node, UpgradeStateDone)
