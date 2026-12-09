@@ -76,7 +76,7 @@ func usesDedicatedHealth(image string) bool {
 
 // legacyEnv passes the Operator's settings as environment variables for older images.
 // Explicit user variables replace the corresponding defaults.
-func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
+func legacyEnv(options configOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 	defaults := []gpuv1.EnvVar{
 		{Name: metricsListenEnvName, Value: ":" + strconv.Itoa(int(legacyMetricsPort))},
 		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
@@ -122,8 +122,12 @@ func legacyEnv(options ConfigOptions, overrides []gpuv1.EnvVar) []gpuv1.EnvVar {
 }
 
 // resolveLegacyConfig keeps the probes on the metrics listener and passes settings as env vars.
-func resolveLegacyConfig(options ConfigOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
-	resolvedConfig := ResolvedConfig{Options: options, Env: legacyEnv(options, overrides)}
+func resolveLegacyConfig(options configOptions, overrides []gpuv1.EnvVar) ResolvedConfig {
+	resolvedConfig := ResolvedConfig{
+		HostNetwork:      options.HostNetwork,
+		HPCJobMappingDir: options.HPCJobMappingDir,
+		Env:              legacyEnv(options, overrides),
+	}
 	resolvedConfig.ContainerDefaults = exporterProbes(intstr.FromInt32(legacyMetricsPort), "/health", "/health", "")
 	resolvedConfig.ContainerDefaults.Ports = []corev1.ContainerPort{{Name: "metrics", ContainerPort: legacyMetricsPort}}
 	return resolvedConfig

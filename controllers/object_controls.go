@@ -1706,7 +1706,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// Keep cluster DNS available on the node network. The resolver selects host
 	// networking for an explicit request or a host engine on loopback.
-	if resolvedConfig.Options.HostNetwork {
+	if resolvedConfig.HostNetwork {
 		obj.Spec.Template.Spec.HostNetwork = true
 		obj.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirstWithHostNet
 	} else {
@@ -1727,8 +1727,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	// Mount the node directory that the exporter reads to label metrics with HPC job IDs.
-	if resolvedConfig.Options.HPCJobMappingDir != "" {
-		jobMappingDir := resolvedConfig.Options.HPCJobMappingDir
+	if resolvedConfig.HPCJobMappingDir != "" {
+		jobMappingDir := resolvedConfig.HPCJobMappingDir
 
 		jobMappingVolMount := corev1.VolumeMount{Name: "hpc-job-mapping", ReadOnly: true, MountPath: jobMappingDir}
 		container.VolumeMounts = append(container.VolumeMounts, jobMappingVolMount)

@@ -28,7 +28,7 @@ import (
 
 // TestRenderConfigDefaults checks the settings written for an exporter with no user overrides.
 func TestRenderConfigDefaults(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{})
+	configYAML, err := renderConfig(configOptions{})
 	require.NoError(t, err)
 
 	config := parseConfig(t, configYAML)
@@ -55,7 +55,7 @@ func TestRenderConfigDefaults(t *testing.T) {
 // TestRenderConfigUsesOperatorInputs checks that the generated file includes the settings
 // selected by the Operator.
 func TestRenderConfigUsesOperatorInputs(t *testing.T) {
-	configYAML, err := RenderConfig(ConfigOptions{
+	configYAML, err := renderConfig(configOptions{
 		MetricsFilePath:  CustomMetricsFilePath,
 		HostEngine:       "nvidia-dcgm:5555",
 		HostNetwork:      true,
@@ -95,7 +95,7 @@ func TestConfigOptionsFromSpecPreservesOverrides(t *testing.T) {
 		},
 	}
 
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, true)
+	options := configOptionsFromSpec(spec, "nvidia-dcgm:5555", false, true)
 	assert.True(t, options.PodLabels)
 	assert.False(t, options.PodUID)
 	assert.Equal(t, []string{"^app$"}, options.PodLabelAllow)
@@ -109,7 +109,7 @@ func TestConfigOptionsRecognizeSingleDashLongHostEngineFlag(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		Args: []string{"-remote-hostengine-info", "localhost:5555"},
 	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
+	options := configOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
 	assert.True(t, options.HostNetwork, "the released CLI accepts the single-dash long flag")
 }
 
@@ -119,7 +119,7 @@ func TestConfigOptionsRecognizeDoubleDashRemoteAlias(t *testing.T) {
 	spec := &gpuv1.DCGMExporterSpec{
 		Args: []string{"--r", "localhost:5555"},
 	}
-	options := ConfigOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
+	options := configOptionsFromSpec(spec, "nvidia-dcgm:5555", false, false)
 	assert.True(t, options.HostNetwork, "a loopback hostengine passed with --r needs host networking")
 }
 

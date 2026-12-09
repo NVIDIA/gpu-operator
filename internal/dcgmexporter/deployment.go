@@ -55,7 +55,8 @@ const (
 
 // ResolvedConfig contains the settings that both controllers use to build the exporter Pod.
 type ResolvedConfig struct {
-	Options           ConfigOptions
+	HostNetwork       bool
+	HPCJobMappingDir  string
 	ContainerDefaults corev1.Container
 	Env               []gpuv1.EnvVar
 	ConfigVolume      *corev1.Volume
@@ -65,7 +66,7 @@ type ResolvedConfig struct {
 
 // ResolveExporterConfig selects matching probes and configuration for the resolved image.
 func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngine string, dra bool) (ResolvedConfig, error) {
-	options := ConfigOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
+	options := configOptionsFromSpec(spec, hostEngine, spec.IsHostNetworkEnabled(), dra)
 	// The older probe uses the metrics listener and the legacy settings do not need a file.
 	if !usesDedicatedHealth(image) {
 		return resolveLegacyConfig(options, spec.Env), nil
@@ -75,7 +76,10 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 		return ResolvedConfig{}, err
 	}
 
-	resolvedConfig := ResolvedConfig{Options: options}
+	resolvedConfig := ResolvedConfig{
+		HostNetwork:      options.HostNetwork,
+		HPCJobMappingDir: options.HPCJobMappingDir,
+	}
 	host := ""
 	if options.HostNetwork {
 		host = "127.0.0.1"
@@ -87,7 +91,7 @@ func ResolveExporterConfig(image string, spec *gpuv1.DCGMExporterSpec, hostEngin
 		{Name: HealthPortName, ContainerPort: HealthPort},
 	}
 
-	data, err := RenderConfig(options)
+	data, err := renderConfig(options)
 	if err != nil {
 		return ResolvedConfig{}, err
 	}
