@@ -18,6 +18,7 @@ package dcgmexporter
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
@@ -124,8 +125,8 @@ func expandListenerAddress(address string, fromFlag bool, env []gpuv1.EnvVar) (e
 	}
 
 	if !fromFlag {
-		for i := len(env) - 1; i >= 0; i-- {
-			if env[i].Name == metricsListenEnvName {
+		for i, variable := range slices.Backward(env) {
+			if variable.Name == metricsListenEnvName {
 				env = env[:i]
 				break
 			}
