@@ -130,6 +130,7 @@ type fakeUpgradeStateManager struct {
 	buildFilters    []upgrade.DaemonSetFilter
 	applyCalls      int
 	appliedState    *upgrade.ClusterUpgradeState
+	appliedStates   []*upgrade.ClusterUpgradeState
 	appliedPolicies []*upgrade_v1alpha1.DriverUpgradePolicySpec
 }
 
@@ -169,6 +170,7 @@ func (f *fakeUpgradeStateManager) BuildState(_ context.Context, namespace string
 func (f *fakeUpgradeStateManager) ApplyState(_ context.Context, state *upgrade.ClusterUpgradeState, upgradePolicy *upgrade_v1alpha1.DriverUpgradePolicySpec) error {
 	f.applyCalls++
 	f.appliedState = state
+	f.appliedStates = append(f.appliedStates, state)
 	f.appliedPolicies = append(f.appliedPolicies, upgradePolicy)
 	return nil
 }
@@ -303,6 +305,39 @@ func TestUpgradeReconcileNVIDIADriverAutoUpgradeDisabledScope(t *testing.T) {
 	assert.NotContains(t, updated.Labels, upgrade.GetUpgradeStateLabelKey())
 	require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: enabledNode.Name}, updated))
 	assert.Contains(t, updated.Labels, upgrade.GetUpgradeStateLabelKey())
+}
+
+func TestUpgradeReconcileNVIDIADriverMissingDriverPods(t *testing.T) {
+	ownedBy := func(uid types.UID, owner string) *appsv1.DaemonSet {
+		isController := true
+		return &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{UID: uid, OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: nvidiav1alpha1.SchemeGroupVersion.String(), Kind: nvidiav1alpha1.NVIDIADriverCRDName,
+			Name: owner, Controller: &isController}}}}
+	}
+	withNodes := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "driver-with-nodes"}}
+	withoutNodes := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "driver-without-nodes"}}
+	node := nodeWithUpgradeState("node-1", withNodes.Name)
+	r, stateManager := newTestUpgradeReconciler(t, withNodes, withoutNodes, node)
+	stateManager.state.NodeStates["upgrade-required"] = []*upgrade.NodeUpgradeState{{Node: node}}
+	stateManager.state.DriverDaemonSets = map[types.UID]*appsv1.DaemonSet{
+		"ds-with-nodes":    ownedBy("ds-with-nodes", withNodes.Name),
+		"ds-without-nodes": ownedBy("ds-without-nodes", withoutNodes.Name),
+		"ds-not-owned":     {ObjectMeta: metav1.ObjectMeta{UID: "ds-not-owned"}},
+	}
+	stateManager.state.NodesWithMissingDriverPods = map[types.UID]int{
+		"ds-with-nodes": 1, "ds-without-nodes": 2, "ds-not-owned": 3}
+
+	_, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
+	require.NoError(t, err)
+
+	// An NVIDIADriver whose desired nodes all miss a driver pod still gets ApplyState.
+	// A DaemonSet that no NVIDIADriver owns adds to no NVIDIADriver.
+	require.Equal(t, 2, stateManager.applyCalls)
+	var missing []map[types.UID]int
+	for _, state := range stateManager.appliedStates {
+		missing = append(missing, state.NodesWithMissingDriverPods)
+	}
+	assert.ElementsMatch(t, []map[types.UID]int{{"ds-with-nodes": 1}, {"ds-without-nodes": 2}}, missing)
 }
 
 func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {

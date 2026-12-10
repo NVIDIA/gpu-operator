@@ -72,6 +72,12 @@ func (m *InplaceNodeStateManagerImpl) ProcessUpgradeRequiredNodes(
 		"maximum nodes that can be unavailable", maxUnavailable)
 
 	for _, nodeState := range currentClusterState.NodeStates[UpgradeStateUpgradeRequired] {
+		if nodeState.UntoleratedTaint != nil {
+			m.Log.V(consts.LogLevelDebug).Info(
+				"Not starting the upgrade, the driver DaemonSet does not tolerate a node taint",
+				"node", nodeState.Node.Name, "taint", nodeState.UntoleratedTaint.ToString())
+			continue
+		}
 		upgradeRequested := m.IsUpgradeRequested(nodeState.Node)
 		if upgradeRequested {
 			// Make sure to remove the upgrade-requested annotation
