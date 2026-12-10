@@ -208,6 +208,17 @@ spec:
                 description: HostNetwork indicates whether the Driver pod uses the
                   host's network namespace.
                 type: boolean
+              hostPaths:
+                description: HostPaths configures host paths used by the driver DaemonSet.
+                properties:
+                  rootFS:
+                    description: |-
+                      RootFS is the path to the chroot-able host filesystem mounted by the driver DaemonSet.
+                      When a GPUCluster exists, its rootFS applies to all driver pools so they match
+                      the DRA validator and plugins. Otherwise, an empty value inherits the
+                      ClusterPolicy's rootFS if present. The default host filesystem is "/".
+                    type: string
+                type: object
               image:
                 default: nvcr.io/nvidia/driver
                 description: NVIDIA Driver container image name

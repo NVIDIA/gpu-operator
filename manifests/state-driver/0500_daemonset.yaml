@@ -689,7 +689,7 @@ spec:
             type: DirectoryOrCreate
         - name: host-root
           hostPath:
-            path: {{ .HostRoot | default "/" }}
+            path: {{ .HostRoot | default "/" | quote }}
         - name: host-sys
           hostPath:
             path: /sys

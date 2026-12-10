@@ -171,6 +171,33 @@ func TestDRADriverRenderGPUsCut(t *testing.T) {
 	assert.Equal(t, "nvidia.com/gpu", podSpec.Tolerations[0].Key)
 }
 
+func TestDRADriverHostRoot(t *testing.T) {
+	s := newTestDRAState(t)
+	for name, tc := range map[string]struct {
+		rootFS       string
+		expectedRoot string
+	}{
+		"omitted": {expectedRoot: "/"},
+		"default": {rootFS: "/", expectedRoot: "/"},
+		"custom":  {rootFS: "/custom host's root", expectedRoot: "/custom host's root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cr := sampleGPUCluster()
+			cr.Spec.HostPaths.RootFS = tc.rootFS
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			ds := findDaemonSet(t, objs)
+			hostRoot := findVolume(t, ds, "host-root").HostPath
+			require.NotNil(t, hostRoot)
+			assert.Equal(t, tc.expectedRoot, hostRoot.Path)
+			podSpec := ds.Spec.Template.Spec
+			assert.Equal(t, tc.expectedRoot, envMap(podSpec.InitContainers[0].Env)["HOST_ROOT"])
+			assert.Equal(t, "/host", envMap(podSpec.Containers[0].Env)["HOST_ROOT"])
+		})
+	}
+}
+
 func TestDRADriverHealthcheckPortOverride(t *testing.T) {
 	s := newTestDRAState(t)
 	cr := sampleGPUCluster()

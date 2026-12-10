@@ -246,10 +246,7 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
-// TestReconcileStandalone covers the no-ClusterPolicy path: the controller falls back
-// to the GPUCluster for the cluster-wide configuration, and fails early when
-// neither object exists.
-func TestReconcileStandalone(t *testing.T) {
+func TestReconcileHostRoot(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
@@ -266,20 +263,42 @@ func TestReconcileStandalone(t *testing.T) {
 	gpuCluster := &nvidiav1alpha1.GPUCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpu-cluster-config"},
 	}
+	gpuClusterWithRoot := gpuCluster.DeepCopy()
+	gpuClusterWithRoot.Spec.HostPaths.RootFS = "/dra-root"
+	cpWithoutRoot := cp.DeepCopy()
+	cpWithoutRoot.Spec.HostPaths.RootFS = ""
 
 	tests := []struct {
 		name             string
 		objects          []client.Object
+		driverRootFS     string
 		expectedHostRoot string
 	}{
 		{
-			name:             "GPUCluster present, host root hardcoded",
+			name:             "GPUCluster defaults to /",
 			objects:          []client.Object{gpuCluster},
 			expectedHostRoot: "/",
 		},
 		{
-			name:             "GPUCluster present alongside ClusterPolicy, host root hardcoded",
+			name:             "GPUCluster with empty root takes precedence over ClusterPolicy",
 			objects:          []client.Object{cp, gpuCluster},
+			expectedHostRoot: "/",
+		},
+		{
+			name:             "GPUCluster supplies a custom root",
+			objects:          []client.Object{gpuClusterWithRoot},
+			expectedHostRoot: "/dra-root",
+		},
+		{
+			name:             "GPUCluster custom root takes precedence over NVIDIADriver",
+			objects:          []client.Object{gpuClusterWithRoot},
+			driverRootFS:     "/",
+			expectedHostRoot: "/dra-root",
+		},
+		{
+			name:             "GPUCluster default root takes precedence over NVIDIADriver",
+			objects:          []client.Object{gpuCluster},
+			driverRootFS:     "/driver-root",
 			expectedHostRoot: "/",
 		},
 		{
@@ -288,8 +307,24 @@ func TestReconcileStandalone(t *testing.T) {
 			expectedHostRoot: "/cp-root",
 		},
 		{
+			name:             "Empty ClusterPolicy root preserves the legacy digest input",
+			objects:          []client.Object{cpWithoutRoot},
+			expectedHostRoot: "",
+		},
+		{
+			name:             "NVIDIADriver overrides ClusterPolicy",
+			objects:          []client.Object{cp},
+			driverRootFS:     "/driver-root",
+			expectedHostRoot: "/driver-root",
+		},
+		{
 			name:             "neither ClusterPolicy nor GPUCluster, host root defaults to /",
 			expectedHostRoot: "/",
+		},
+		{
+			name:             "NVIDIADriver supplies its own root without a stack",
+			driverRootFS:     "/driver-root",
+			expectedHostRoot: "/driver-root",
 		},
 	}
 
@@ -297,6 +332,9 @@ func TestReconcileStandalone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := &nvidiav1alpha1.NVIDIADriver{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+				Spec: nvidiav1alpha1.NVIDIADriverSpec{
+					HostPaths: nvidiav1alpha1.DriverHostPathsSpec{RootFS: tc.driverRootFS},
+				},
 			}
 
 			c := fake.NewClientBuilder().
