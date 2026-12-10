@@ -190,37 +190,50 @@ func TestDCGMExporterHPCJobMapping(t *testing.T) {
 }
 
 func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
-	// With the default spec the template sets, in order: DCGM_EXPORTER_LISTEN,
-	// DCGM_EXPORTER_KUBERNETES, DCGM_EXPORTER_COLLECTORS, NODE_NAME, KUBERNETES_ENABLE_DRA.
+	listen := corev1.EnvVar{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"}
+	kubernetes := corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}
+	collectors := corev1.EnvVar{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/default-counters.csv"}
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	dra := corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"}
+
 	tests := map[string]struct {
-		env       []nvidiav1.EnvVar
-		name      string
-		wantIndex int
-		wantValue string
+		env  []nvidiav1.EnvVar
+		want []corev1.EnvVar
 	}{
-		"first template variable": {
-			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
-			name:      "DCGM_EXPORTER_LISTEN",
-			wantIndex: 0,
-			wantValue: ":9500",
-		},
-		"collectors": {
-			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/custom/counters.csv"}},
-			name:      "DCGM_EXPORTER_COLLECTORS",
-			wantIndex: 2,
-			wantValue: "/etc/custom/counters.csv",
+		"template variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
+			want: []corev1.EnvVar{kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"}},
 		},
 		"variable set from a field reference": {
-			env:       []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
-			name:      "NODE_NAME",
-			wantIndex: 3,
-			wantValue: "node-a",
+			env: []nvidiav1.EnvVar{{Name: "NODE_NAME", Value: "node-a"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, dra,
+				{Name: "NODE_NAME", Value: "node-a"}},
 		},
-		"new variable is appended": {
-			env:       []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
-			name:      "DCGM_EXPORTER_INTERVAL",
-			wantIndex: 5,
-			wantValue: "10000",
+		"new variable": {
+			env: []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}},
+		},
+		// The kubelet expands $(COUNTER_FILE) only if COUNTER_FILE comes earlier in the list.
+		"override refers to an earlier user variable": {
+			env: []nvidiav1.EnvVar{
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"},
+			},
+			want: []corev1.EnvVar{listen, kubernetes, nodeName, dra,
+				{Name: "COUNTER_FILE", Value: "/x.csv"},
+				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
+		},
+		"variable listed twice": {
+			env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"},
+			},
+			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"}},
 		},
 	}
 
@@ -232,16 +245,7 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 			require.NoError(t, err)
 
-			env := findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env
-			var indexes []int
-			for i, e := range env {
-				if e.Name == tc.name {
-					indexes = append(indexes, i)
-				}
-			}
-			require.Equal(t, []int{tc.wantIndex}, indexes, "%s must appear once, at the template's position", tc.name)
-			assert.Equal(t, tc.wantValue, env[tc.wantIndex].Value)
-			assert.Nil(t, env[tc.wantIndex].ValueFrom)
+			assert.Equal(t, tc.want, findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env)
 		})
 	}
 }

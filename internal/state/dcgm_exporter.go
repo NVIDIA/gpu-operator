@@ -172,25 +172,34 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	}, nil
 }
 
-// mergeEnv applies user env to the operator's env. A user variable that the operator
-// already sets replaces that entry in place, as ClusterPolicy's setContainerEnv does,
-// so the container never carries two entries with the same name.
+// mergeEnv applies user env to the operator's env. Each operator variable the user also
+// sets is dropped, and the user's variables follow in the order given, so the container
+// never carries two entries with the same name. Keeping the user's order matters because
+// the kubelet expands $(VAR) only from variables defined earlier in the list.
 func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
+	userNames := make(map[string]bool, len(userEnv))
 	for _, u := range userEnv {
-		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
-		replaced := false
-		for i := range env {
-			if env[i].Name == u.Name {
-				env[i] = override
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			env = append(env, override)
+		userNames[u.Name] = true
+	}
+	merged := make([]corev1.EnvVar, 0, len(env)+len(userEnv))
+	for _, e := range env {
+		if !userNames[e.Name] {
+			merged = append(merged, e)
 		}
 	}
-	return env
+	// A name the user lists twice keeps its first position and its last value, so it
+	// still appears once.
+	userIndex := make(map[string]int, len(userEnv))
+	for _, u := range userEnv {
+		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
+		if i, ok := userIndex[u.Name]; ok {
+			merged[i] = override
+			continue
+		}
+		userIndex[u.Name] = len(merged)
+		merged = append(merged, override)
+	}
+	return merged
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
