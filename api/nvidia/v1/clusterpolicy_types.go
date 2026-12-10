@@ -1141,6 +1141,10 @@ type DCGMExporterMetricsConfig struct {
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter
 type DCGMExporterServiceConfig struct {
+	// Annotations adds custom annotations to the DCGM Exporter Service.
+	// Custom annotations override defaults with the same key.
+	Annotations map[string]string `json:"annotations,omitempty"`
+
 	// Type represents the ServiceType which describes ingress methods for a service
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceType for the DCGM Exporter K8s Service"
