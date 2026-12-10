@@ -23,12 +23,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
@@ -221,6 +223,48 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		generatedConfig, generatedConfigHash = string(data), dcgmexporter.ConfigHash(data)
 	}
 
+	nodeName := corev1.EnvVar{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+	}}
+	// Env vars override the generated config file, so set the settings as env vars only
+	// for older exporters.
+	env := []corev1.EnvVar{nodeName}
+	if legacy {
+		env = []corev1.EnvVar{
+			{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+			{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+			{Name: "DCGM_EXPORTER_COLLECTORS", Value: collectors},
+			nodeName,
+		}
+		if remoteHostEngine != "" {
+			env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: remoteHostEngine})
+		}
+		if hpcJobMappingDir != "" {
+			env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: hpcJobMappingDir})
+		}
+		// The kubelet reports DRA-allocated devices as (pool, device) names rather
+		// than GPU UUIDs, so the exporter needs the ResourceSlice informer to resolve
+		// them. Without this the metrics carry no pod, namespace or container label.
+		env = append(env, corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"})
+		if spec.IsPodLabelsEnabled() {
+			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"})
+		}
+		if spec.IsPodUIDEnabled() {
+			env = append(env, corev1.EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "true"})
+		}
+		if len(spec.PodLabelAllowlistRegex) > 0 {
+			env = append(env, corev1.EnvVar{
+				Name:  "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX",
+				Value: strings.Join(spec.PodLabelAllowlistRegex, ","),
+			})
+		}
+	}
+	env = mergeEnv(env, spec.Env)
+	if !legacy {
+		// DropManagedEnv removed any user config file setting, so this one is the only one.
+		env = append(env, corev1.EnvVar{Name: dcgmexporter.ConfigFileEnvName, Value: dcgmexporter.ConfigFilePath})
+	}
+
 	daemonsets := cr.Spec.Daemonsets
 	return &dcgmExporterRenderData{
 		DCGMExporter:                 &dcgmExporterSpec{Spec: spec, ImagePath: imagePath},
@@ -228,12 +272,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		RemoteHostEngine:             remoteHostEngine,
-		Collectors:                   collectors,
+		Env:                          env,
 		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
-		EnablePodLabels:              spec.IsPodLabelsEnabled(),
-		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
@@ -246,6 +286,36 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
+}
+
+// mergeEnv applies user env to the operator's env. Each operator variable the user also
+// sets is dropped, and the user's variables follow in the order given, so the container
+// never carries two entries with the same name. Keeping the user's order matters because
+// the kubelet expands $(VAR) only from variables defined earlier in the list.
+func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
+	userNames := make(map[string]bool, len(userEnv))
+	for _, u := range userEnv {
+		userNames[u.Name] = true
+	}
+	merged := make([]corev1.EnvVar, 0, len(env)+len(userEnv))
+	for _, e := range env {
+		if !userNames[e.Name] {
+			merged = append(merged, e)
+		}
+	}
+	// A name the user lists twice keeps its first position and its last value, so it
+	// still appears once.
+	userIndex := make(map[string]int, len(userEnv))
+	for _, u := range userEnv {
+		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
+		if i, ok := userIndex[u.Name]; ok {
+			merged[i] = override
+			continue
+		}
+		userIndex[u.Name] = len(merged)
+		merged = append(merged, override)
+	}
+	return merged
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com
