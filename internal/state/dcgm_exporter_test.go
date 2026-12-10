@@ -331,12 +331,12 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 		},
 		"merge custom annotations": {
 			annotations: map[string]string{
-				"prometheus.io/port": "9400",
+				"prometheus.io/port": "9500",
 				"prometheus.io/path": "/metrics",
 			},
 			expected: map[string]string{
 				"prometheus.io/scrape": "true",
-				"prometheus.io/port":   "9400",
+				"prometheus.io/port":   "9500",
 				"prometheus.io/path":   "/metrics",
 			},
 		},
@@ -352,14 +352,19 @@ func TestDCGMExporterServiceAnnotations(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newTestDCGMExporterState(t, false)
-			cr := exporterCR(&nvidiav1.DCGMExporterSpec{Annotations: tc.annotations})
+			podAnnotations := map[string]string{"prometheus.io/port": "9600"}
+			spec := &nvidiav1.DCGMExporterSpec{Annotations: podAnnotations}
+			if tc.annotations != nil {
+				spec.ServiceSpec = &nvidiav1.DCGMExporterServiceConfig{Annotations: tc.annotations}
+			}
+			cr := exporterCR(spec)
 			for range 2 {
 				objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
 				require.NoError(t, err)
 				svc := findByKind(objs, "Service")
 				require.NotNil(t, svc)
 				assert.Equal(t, tc.expected, svc.GetAnnotations())
-				assert.Equal(t, tc.annotations, findDaemonSet(t, objs).Spec.Template.Annotations)
+				assert.Equal(t, podAnnotations, findDaemonSet(t, objs).Spec.Template.Annotations)
 			}
 		})
 	}
