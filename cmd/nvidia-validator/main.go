@@ -23,8 +23,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/util/wait"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -75,14 +76,12 @@ type NvidiaPeermem struct{}
 
 // CUDA represents spec to run cuda workload
 type CUDA struct {
-	ctx        context.Context
-	kubeClient kubernetes.Interface
+	ctx context.Context
 }
 
 // Plugin component
 type Plugin struct {
-	ctx        context.Context
-	kubeClient kubernetes.Interface
+	ctx context.Context
 }
 
 // Toolkit component
@@ -90,8 +89,7 @@ type Toolkit struct{}
 
 // MOFED represents spec to validate MOFED driver installation
 type MOFED struct {
-	ctx        context.Context
-	kubeClient kubernetes.Interface
+	ctx context.Context
 }
 
 // Metrics represents spec to run metrics exporter
@@ -116,8 +114,7 @@ type VGPUDevices struct {
 
 // CCManager represents spec to validate CC Manager installation
 type CCManager struct {
-	ctx        context.Context
-	kubeClient kubernetes.Interface
+	ctx context.Context
 }
 
 var (
@@ -438,6 +435,9 @@ func validateFlags(ctx context.Context, cli *cli.Command) (context.Context, erro
 			return ctx, fmt.Errorf("invalid -n <node-name> flag: must not be empty string for metrics exporter")
 		}
 	}
+	if componentFlag == gpuConfigComponent && (nodeNameFlag == "" || namespaceFlag == "") {
+		return ctx, fmt.Errorf("invalid -n <node-name> or -ns <namespace> flag: both are required for %s", componentFlag)
+	}
 	if nodeNameFlag == "" && (componentFlag == "vfio-pci" || componentFlag == "vgpu-manager" || componentFlag == "vgpu-devices") {
 		return ctx, fmt.Errorf("invalid -n <node-name> flag: must not be empty string for %s validation", componentFlag)
 	}
@@ -467,6 +467,8 @@ func isValidComponent() bool {
 		fallthrough
 	case "cc-manager":
 		fallthrough
+	case gpuConfigComponent:
+		fallthrough
 	case NVIDIAFS:
 		fallthrough
 	case GDRCOPY:
@@ -490,17 +492,7 @@ func getWorkloadConfig(ctx context.Context) (string, error) {
 		defaultGPUWorkloadConfig = defaultGPUWorkloadConfigFlag
 	}
 
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		return "", fmt.Errorf("error getting cluster config - %s", err.Error())
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		return "", fmt.Errorf("error getting k8s client - %w", err)
-	}
-
-	node, err := getNode(ctx, kubeClient)
+	node, err := getNode(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error getting node labels - %w", err)
 	}
@@ -538,6 +530,21 @@ func start(ctx context.Context, cli *cli.Command) error {
 
 	return validateComponent(ctx, componentFlag)
 }
+
+// getKubeClient returns the in-cluster k8s client. The client is created lazily on first use
+// and the same client object then returned thereafter during subsequent calls of this method.
+var getKubeClient = sync.OnceValues(func() (kubernetes.Interface, error) {
+	kubeConfig, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("error getting cluster config: %w", err)
+	}
+
+	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
+	if err != nil {
+		return nil, fmt.Errorf("error getting k8s client: %w", err)
+	}
+	return kubeClient, nil
+})
 
 func validateComponent(ctx context.Context, componentFlag string) error {
 	switch componentFlag {
@@ -650,6 +657,15 @@ func validateComponent(ctx context.Context, componentFlag string) error {
 			return fmt.Errorf("error validating CC Manager installation: %w", err)
 		}
 		return nil
+	case gpuConfigComponent:
+		gpuConfig := &GPUConfig{
+			ctx:    ctx,
+			getenv: os.Getenv,
+		}
+		if err := gpuConfig.validate(); err != nil {
+			return fmt.Errorf("error waiting for the GPU configuration applier: %w", err)
+		}
+		return nil
 	default:
 		return fmt.Errorf("invalid component specified for validation: %s", componentFlag)
 	}
@@ -700,18 +716,13 @@ func assertDriverContainerReady(silent bool) error {
 // We check if at least one driver DaemonSet exists in the operator namespace that is
 // owned by the ClusterPolicy or NVIDIADriver controllers.
 func isDriverManagedByOperator(ctx context.Context) (bool, error) {
-	kubeConfig, err := rest.InClusterConfig()
+	client, err := getKubeClient()
 	if err != nil {
-		return false, fmt.Errorf("error getting cluster config: %w", err)
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		return false, fmt.Errorf("error getting k8s client: %w", err)
+		return false, err
 	}
 
 	opts := meta_v1.ListOptions{LabelSelector: labels.Set{appComponentLabelKey: "nvidia-driver"}.AsSelector().String()}
-	dsList, err := kubeClient.AppsV1().DaemonSets(namespaceFlag).List(ctx, opts)
+	dsList, err := client.AppsV1().DaemonSets(namespaceFlag).List(ctx, opts)
 	if err != nil {
 		return false, fmt.Errorf("error listing daemonsets: %w", err)
 	}
@@ -1151,21 +1162,6 @@ func (p *Plugin) validate() error {
 	}
 
 	// enumerate node resources and ensure GPU devices are discovered.
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		log.Errorf("Error getting config cluster - %s\n", err.Error())
-		return err
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		log.Errorf("Error getting k8s client - %s\n", err.Error())
-		return err
-	}
-
-	// update k8s client for the plugin
-	p.setKubeClient(kubeClient)
-
 	err = p.validateGPUResource()
 	if err != nil {
 		return err
@@ -1195,21 +1191,6 @@ func (m *MOFED) validate() error {
 	}
 
 	// Check node labels for Mellanox devices and MOFED driver status file
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		log.Errorf("Error getting config cluster - %s\n", err.Error())
-		return err
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		log.Errorf("Error getting k8s client - %s\n", err.Error())
-		return err
-	}
-
-	// update k8s client for the mofed driver validation
-	m.setKubeClient(kubeClient)
-
 	present, err := m.isMellanoxDevicePresent()
 	if err != nil {
 		log.Errorf("Error trying to retrieve Mellanox device - %s\n", err.Error())
@@ -1254,12 +1235,8 @@ func (m *MOFED) runValidation(silent bool) error {
 	return runCommand(command, args, silent)
 }
 
-func (m *MOFED) setKubeClient(kubeClient kubernetes.Interface) {
-	m.kubeClient = kubeClient
-}
-
 func (m *MOFED) isMellanoxDevicePresent() (bool, error) {
-	node, err := getNode(m.ctx, m.kubeClient)
+	node, err := getNode(m.ctx)
 	if err != nil {
 		return false, fmt.Errorf("unable to fetch node by name %s to check for Mellanox device label: %s", nodeNameFlag, err)
 	}
@@ -1301,7 +1278,12 @@ func (p *Plugin) runWorkload() error {
 		pod.Spec.RuntimeClassName = &runtimeClass
 	}
 
-	validatorDaemonset, err := p.kubeClient.AppsV1().DaemonSets(namespaceFlag).Get(ctx, "nvidia-operator-validator", meta_v1.GetOptions{})
+	kubeClient, err := getKubeClient()
+	if err != nil {
+		return err
+	}
+
+	validatorDaemonset, err := kubeClient.AppsV1().DaemonSets(namespaceFlag).Get(ctx, "nvidia-operator-validator", meta_v1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("unable to retrieve the operator validator daemonset: %w", err)
 	}
@@ -1328,7 +1310,7 @@ func (p *Plugin) runWorkload() error {
 		FieldSelector: fields.Set{"spec.nodeName": nodeNameFlag}.AsSelector().String()}
 
 	// check if plugin validation pod is already running and cleanup.
-	podList, err := p.kubeClient.CoreV1().Pods(namespaceFlag).List(ctx, opts)
+	podList, err := kubeClient.CoreV1().Pods(namespaceFlag).List(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("cannot list existing validation pods: %w", err)
 	}
@@ -1337,20 +1319,20 @@ func (p *Plugin) runWorkload() error {
 		propagation := meta_v1.DeletePropagationBackground
 		gracePeriod := int64(0)
 		options := meta_v1.DeleteOptions{PropagationPolicy: &propagation, GracePeriodSeconds: &gracePeriod}
-		err = p.kubeClient.CoreV1().Pods(namespaceFlag).Delete(ctx, podList.Items[0].Name, options)
+		err = kubeClient.CoreV1().Pods(namespaceFlag).Delete(ctx, podList.Items[0].Name, options)
 		if err != nil {
 			return fmt.Errorf("cannot delete previous validation pod: %w", err)
 		}
 	}
 
 	// wait for plugin validation pod to be ready.
-	newPod, err := p.kubeClient.CoreV1().Pods(namespaceFlag).Create(ctx, pod, meta_v1.CreateOptions{})
+	newPod, err := kubeClient.CoreV1().Pods(namespaceFlag).Create(ctx, pod, meta_v1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to create plugin validation pod %s, err %w", pod.Name, err)
 	}
 
 	// make sure it's available
-	err = waitForPod(ctx, p.kubeClient, newPod.Name, namespaceFlag)
+	err = waitForPod(ctx, kubeClient, newPod.Name, namespaceFlag)
 	if err != nil {
 		return err
 	}
@@ -1377,31 +1359,44 @@ func waitForPod(ctx context.Context, kubeClient kubernetes.Interface, name strin
 	return fmt.Errorf("gave up waiting for pod %s to be available", name)
 }
 
+// loadPodSpec loads a validator workload pod spec from podSpecPath.
+// Validator workloads run the validation in the first init container, so the
+// spec must have at least one init container and one container.
 func loadPodSpec(podSpecPath string) (*corev1.Pod, error) {
-	var pod corev1.Pod
 	manifest, err := os.ReadFile(podSpecPath)
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("failed to read pod spec %s: %w", podSpecPath, err)
+	}
+	var typeMeta meta_v1.TypeMeta
+	if err := k8syaml.Unmarshal(manifest, &typeMeta); err != nil {
+		return nil, fmt.Errorf("failed to decode pod spec from %s: %w", podSpecPath, err)
+	}
+	if typeMeta.Kind == "" {
+		return nil, fmt.Errorf("pod spec %s is missing kind", podSpecPath)
 	}
 	s := json.NewSerializerWithOptions(json.DefaultMetaFactory, scheme.Scheme,
 		scheme.Scheme, json.SerializerOptions{Yaml: true, Pretty: false, Strict: false})
-	reg := regexp.MustCompile(`\b(\w*kind:\w*)\B.*\b`)
-
-	kind := reg.FindString(string(manifest))
-	slice := strings.Split(kind, ":")
-	kind = strings.TrimSpace(slice[1])
-
-	log.Debugf("Decoding for Kind %s in path: %s", kind, podSpecPath)
-	_, _, err = s.Decode(manifest, nil, &pod)
+	decoded, gvk, err := s.Decode(manifest, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to decode pod spec from %s: %w", podSpecPath, err)
 	}
-	return &pod, nil
+	if gvk == nil || gvk.Kind != "Pod" {
+		return nil, fmt.Errorf("pod spec %s must have kind Pod", podSpecPath)
+	}
+	log.Debugf("Decoding for Kind %s in path: %s", gvk.Kind, podSpecPath)
+	pod, ok := decoded.(*corev1.Pod)
+	if !ok {
+		return nil, fmt.Errorf("pod spec %s decoded to %T instead of a Pod", podSpecPath, decoded)
+	}
+	if len(pod.Spec.InitContainers) == 0 || len(pod.Spec.Containers) == 0 {
+		return nil, fmt.Errorf("pod spec %s must have at least one init container and one container", podSpecPath)
+	}
+	return pod, nil
 }
 
 func (p *Plugin) countGPUResources() (int64, error) {
 	// get node info to check discovered GPU resources
-	node, err := getNode(p.ctx, p.kubeClient)
+	node, err := getNode(p.ctx)
 	if err != nil {
 		return -1, fmt.Errorf("unable to fetch node by name %s to check for GPU resources: %w", nodeNameFlag, err)
 	}
@@ -1421,7 +1416,7 @@ func (p *Plugin) countGPUResources() (int64, error) {
 func (p *Plugin) validateGPUResource() error {
 	for retry := 1; retry <= gpuResourceDiscoveryWaitRetries; retry++ {
 		// get node info to check discovered GPU resources
-		node, err := getNode(p.ctx, p.kubeClient)
+		node, err := getNode(p.ctx)
 		if err != nil {
 			return fmt.Errorf("unable to fetch node by name %s to check for GPU resources: %s", nodeNameFlag, err)
 		}
@@ -1462,7 +1457,7 @@ func (p *Plugin) availableGenericResourceName(resources corev1.ResourceList) cor
 
 func (p *Plugin) getGPUResourceName() (corev1.ResourceName, error) {
 	// get node info to check allocatable GPU resources
-	node, err := getNode(p.ctx, p.kubeClient)
+	node, err := getNode(p.ctx)
 	if err != nil {
 		return "", fmt.Errorf("unable to fetch node by name %s to check for GPU resources: %s", nodeNameFlag, err)
 	}
@@ -1479,11 +1474,12 @@ func (p *Plugin) getGPUResourceName() (corev1.ResourceName, error) {
 	return "", fmt.Errorf("unable to find any allocatable GPU resource")
 }
 
-func (p *Plugin) setKubeClient(kubeClient kubernetes.Interface) {
-	p.kubeClient = kubeClient
-}
+func getNode(ctx context.Context) (*corev1.Node, error) {
+	kubeClient, err := getKubeClient()
+	if err != nil {
+		return nil, err
+	}
 
-func getNode(ctx context.Context, kubeClient kubernetes.Interface) (*corev1.Node, error) {
 	node, err := kubeClient.CoreV1().Nodes().Get(ctx, nodeNameFlag, meta_v1.GetOptions{})
 	if err != nil {
 		log.Errorf("unable to get node with name %s, err %v", nodeNameFlag, err)
@@ -1500,21 +1496,6 @@ func (c *CUDA) validate() error {
 	}
 
 	// deploy workload pod for cuda validation
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		log.Errorf("Error getting config cluster - %s\n", err.Error())
-		return err
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		log.Errorf("Error getting k8s client - %s\n", err.Error())
-		return err
-	}
-
-	// update k8s client for the plugin
-	c.setKubeClient(kubeClient)
-
 	if withWorkloadFlag {
 		// workload test
 		err = c.runWorkload()
@@ -1529,10 +1510,6 @@ func (c *CUDA) validate() error {
 		return err
 	}
 	return nil
-}
-
-func (c *CUDA) setKubeClient(kubeClient kubernetes.Interface) {
-	c.kubeClient = kubeClient
 }
 
 func (c *CUDA) runWorkload() error {
@@ -1565,7 +1542,12 @@ func (c *CUDA) runWorkload() error {
 		pod.Spec.RuntimeClassName = &runtimeClass
 	}
 
-	validatorDaemonset, err := c.kubeClient.AppsV1().DaemonSets(namespaceFlag).Get(ctx, "nvidia-operator-validator", meta_v1.GetOptions{})
+	kubeClient, err := getKubeClient()
+	if err != nil {
+		return err
+	}
+
+	validatorDaemonset, err := kubeClient.AppsV1().DaemonSets(namespaceFlag).Get(ctx, "nvidia-operator-validator", meta_v1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("unable to retrieve the operator validator daemonset: %w", err)
 	}
@@ -1581,7 +1563,7 @@ func (c *CUDA) runWorkload() error {
 		FieldSelector: fields.Set{"spec.nodeName": nodeNameFlag}.AsSelector().String()}
 
 	// check if cuda workload pod is already running and cleanup.
-	podList, err := c.kubeClient.CoreV1().Pods(namespaceFlag).List(ctx, opts)
+	podList, err := kubeClient.CoreV1().Pods(namespaceFlag).List(ctx, opts)
 	if err != nil {
 		return fmt.Errorf("cannot list existing validation pods: %s", err)
 	}
@@ -1590,20 +1572,20 @@ func (c *CUDA) runWorkload() error {
 		propagation := meta_v1.DeletePropagationBackground
 		gracePeriod := int64(0)
 		options := meta_v1.DeleteOptions{PropagationPolicy: &propagation, GracePeriodSeconds: &gracePeriod}
-		err = c.kubeClient.CoreV1().Pods(namespaceFlag).Delete(ctx, podList.Items[0].Name, options)
+		err = kubeClient.CoreV1().Pods(namespaceFlag).Delete(ctx, podList.Items[0].Name, options)
 		if err != nil {
 			return fmt.Errorf("cannot delete previous validation pod: %s", err)
 		}
 	}
 
 	// wait for cuda workload pod to be ready.
-	newPod, err := c.kubeClient.CoreV1().Pods(namespaceFlag).Create(ctx, pod, meta_v1.CreateOptions{})
+	newPod, err := kubeClient.CoreV1().Pods(namespaceFlag).Create(ctx, pod, meta_v1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to create cuda validation pod %s, err %+v", pod.Name, err)
 	}
 
 	// make sure it's available
-	err = waitForPod(ctx, c.kubeClient, newPod.Name, namespaceFlag)
+	err = waitForPod(ctx, kubeClient, newPod.Name, namespaceFlag)
 	if err != nil {
 		return err
 	}
@@ -1831,20 +1813,6 @@ func (c *CCManager) validate() error {
 		return err
 	}
 
-	kubeConfig, err := rest.InClusterConfig()
-	if err != nil {
-		return fmt.Errorf("error getting cluster config - %w", err)
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(kubeConfig)
-	if err != nil {
-		log.Errorf("Error getting k8s client - %v\n", err)
-		return err
-	}
-
-	// update k8s client for fetching node labels
-	c.setKubeClient(kubeClient)
-
 	err = c.runValidation(false)
 	if err != nil {
 		fmt.Println("CC Manager is not ready")
@@ -1860,7 +1828,7 @@ func (c *CCManager) validate() error {
 }
 
 func (c *CCManager) runValidation(silent bool) error {
-	node, err := getNode(c.ctx, c.kubeClient)
+	node, err := getNode(c.ctx)
 	if err != nil {
 		return fmt.Errorf("unable to fetch node by name %s to check for %s label: %w",
 			nodeNameFlag, CCCapableLabelKey, err)
@@ -1879,10 +1847,6 @@ func (c *CCManager) runValidation(silent bool) error {
 		return err
 	}
 	return nil
-}
-
-func (c *CCManager) setKubeClient(kubeClient kubernetes.Interface) {
-	c.kubeClient = kubeClient
 }
 
 // Check that the ccManager container is ready after applying required ccMode

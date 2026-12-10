@@ -193,6 +193,16 @@ func TestNodeLabelUpdateReasonsDetectsLabelChanges(t *testing.T) {
 				assert.True(t, reasons.migCapableLabelChanged)
 			},
 		},
+		{
+			name: "GPU workload config label added",
+			old:  map[string]string{},
+			new: map[string]string{
+				gpuWorkloadConfigLabelKey: gpuWorkloadConfigVMPassthrough,
+			},
+			assert: func(t *testing.T, reasons nodeLabelUpdateReasons) {
+				assert.True(t, reasons.gpuWorkloadConfigChanged)
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -634,6 +644,83 @@ func TestUpdateGPUStateLabels(t *testing.T) {
 			),
 		},
 		{
+			name: "sandboxWorkloads enabled, defaultWorkload=vm-passthrough, no workloadConfig label",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+						Enabled:         new(true),
+						Mode:            string(gpuv1.KubeVirt),
+						DefaultWorkload: gpuWorkloadConfigVMPassthrough,
+					},
+				},
+			},
+			initialLabels: map[string]string{commonGPULabelKey: commonGPULabelValue},
+			expectedLabels: mergeLabels(
+				map[string]string{commonGPULabelKey: commonGPULabelValue},
+				getEffectiveStateLabels(gpuWorkloadConfigVMPassthrough, string(gpuv1.KubeVirt)),
+			),
+		},
+		{
+			name: "sandboxWorkloads enabled, defaultWorkload=vm-passthrough, existing passthrough labels kept",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+						Enabled:         new(true),
+						Mode:            string(gpuv1.KubeVirt),
+						DefaultWorkload: gpuWorkloadConfigVMPassthrough,
+					},
+				},
+			},
+			initialLabels: mergeLabels(
+				map[string]string{commonGPULabelKey: commonGPULabelValue},
+				getEffectiveStateLabels(gpuWorkloadConfigVMPassthrough, string(gpuv1.KubeVirt)),
+			),
+			expectedLabels: mergeLabels(
+				map[string]string{commonGPULabelKey: commonGPULabelValue},
+				getEffectiveStateLabels(gpuWorkloadConfigVMPassthrough, string(gpuv1.KubeVirt)),
+			),
+		},
+		{
+			name: "sandboxWorkloads enabled, defaultWorkload=vm-passthrough, workloadConfig label overrides default",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+						Enabled:         new(true),
+						Mode:            string(gpuv1.KubeVirt),
+						DefaultWorkload: gpuWorkloadConfigVMPassthrough,
+					},
+				},
+			},
+			initialLabels: map[string]string{
+				commonGPULabelKey:         commonGPULabelValue,
+				gpuWorkloadConfigLabelKey: gpuWorkloadConfigContainer,
+			},
+			expectedLabels: mergeLabels(
+				map[string]string{
+					commonGPULabelKey:         commonGPULabelValue,
+					gpuWorkloadConfigLabelKey: gpuWorkloadConfigContainer,
+				},
+				gpuStateLabels[gpuWorkloadConfigContainer],
+			),
+		},
+		{
+			name: "sandboxWorkloads enabled, invalid defaultWorkload falls back to container",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+						Enabled:         new(true),
+						Mode:            string(gpuv1.KubeVirt),
+						DefaultWorkload: "invalid",
+					},
+				},
+			},
+			initialLabels: map[string]string{commonGPULabelKey: commonGPULabelValue},
+			expectedLabels: mergeLabels(
+				map[string]string{commonGPULabelKey: commonGPULabelValue},
+				gpuStateLabels[gpuWorkloadConfigContainer],
+			),
+		},
+		{
 			name: "MIG-capable node, MIG manager deploy label added and mig.config set to all-disabled",
 			clusterPolicy: &gpuv1.ClusterPolicy{
 				Spec: gpuv1.ClusterPolicySpec{
@@ -774,6 +861,22 @@ func TestUpdateGPUStateLabelsModeSweep(t *testing.T) {
 			initialLabels: mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigVMVgpu]),
 			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels,
 				map[string]string{vgpuManagerDeployLabelKey: "true"}),
+		},
+		{
+			name:       "GPUCluster keeps the applier opt-out set under ClusterPolicy",
+			gpuCluster: gpuCluster,
+			initialLabels: mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigContainer],
+				map[string]string{gpuConfigManagerDeployLabelKey: "false"}),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels,
+				map[string]string{gpuConfigManagerDeployLabelKey: "false"}),
+		},
+		{
+			name:          "ClusterPolicy keeps the applier opt-out set under GPUCluster",
+			clusterPolicy: clusterPolicy,
+			initialLabels: mergeLabels(gpuBase, gpuClusterStateLabels,
+				map[string]string{gpuConfigManagerDeployLabelKey: "false"}),
+			expectedLabels: mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigContainer],
+				map[string]string{gpuConfigManagerDeployLabelKey: "false"}),
 		},
 		{
 			name:           "ClusterPolicy sweeps DRA leftovers",
@@ -1233,12 +1336,13 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			name:          "GPU node gets the DRA operand deploy labels",
 			initialLabels: map[string]string{commonGPULabelKey: commonGPULabelValue},
 			expectedLabels: map[string]string{
-				commonGPULabelKey:             commonGPULabelValue,
-				driverDeployLabelKey:          "true",
-				draDriverDeployLabelKey:       "true",
-				draValidatorDeployLabelKey:    "true",
-				draDCGMDeployLabelKey:         "true",
-				draDCGMExporterDeployLabelKey: "true",
+				commonGPULabelKey:              commonGPULabelValue,
+				driverDeployLabelKey:           "true",
+				draDriverDeployLabelKey:        "true",
+				draValidatorDeployLabelKey:     "true",
+				draDCGMDeployLabelKey:          "true",
+				draDCGMExporterDeployLabelKey:  "true",
+				gpuConfigManagerDeployLabelKey: "true",
 			},
 			expectModified: true,
 		},
@@ -1249,32 +1353,35 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 				driverDeployLabelKey: "true",
 			},
 			expectedLabels: map[string]string{
-				commonGPULabelKey:             commonGPULabelValue,
-				driverDeployLabelKey:          "true",
-				draDriverDeployLabelKey:       "true",
-				draValidatorDeployLabelKey:    "true",
-				draDCGMDeployLabelKey:         "true",
-				draDCGMExporterDeployLabelKey: "true",
+				commonGPULabelKey:              commonGPULabelValue,
+				driverDeployLabelKey:           "true",
+				draDriverDeployLabelKey:        "true",
+				draValidatorDeployLabelKey:     "true",
+				draDCGMDeployLabelKey:          "true",
+				draDCGMExporterDeployLabelKey:  "true",
+				gpuConfigManagerDeployLabelKey: "true",
 			},
 			expectModified: true,
 		},
 		{
 			name: "paused deploy labels are honored, not overwritten",
 			initialLabels: map[string]string{
-				commonGPULabelKey:             commonGPULabelValue,
-				driverDeployLabelKey:          "false",
-				draDriverDeployLabelKey:       "false",
-				draValidatorDeployLabelKey:    "false",
-				draDCGMDeployLabelKey:         "false",
-				draDCGMExporterDeployLabelKey: "false",
+				commonGPULabelKey:              commonGPULabelValue,
+				driverDeployLabelKey:           "false",
+				draDriverDeployLabelKey:        "false",
+				draValidatorDeployLabelKey:     "false",
+				draDCGMDeployLabelKey:          "false",
+				draDCGMExporterDeployLabelKey:  "false",
+				gpuConfigManagerDeployLabelKey: "false",
 			},
 			expectedLabels: map[string]string{
-				commonGPULabelKey:             commonGPULabelValue,
-				driverDeployLabelKey:          "false",
-				draDriverDeployLabelKey:       "false",
-				draValidatorDeployLabelKey:    "false",
-				draDCGMDeployLabelKey:         "false",
-				draDCGMExporterDeployLabelKey: "false",
+				commonGPULabelKey:              commonGPULabelValue,
+				driverDeployLabelKey:           "false",
+				draDriverDeployLabelKey:        "false",
+				draValidatorDeployLabelKey:     "false",
+				draDCGMDeployLabelKey:          "false",
+				draDCGMExporterDeployLabelKey:  "false",
+				gpuConfigManagerDeployLabelKey: "false",
 			},
 			expectModified: false,
 		},
@@ -1287,12 +1394,13 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 				draDCGMExporterDeployLabelKey: "paused-for-driver-upgrade",
 			},
 			expectedLabels: map[string]string{
-				commonGPULabelKey:             commonGPULabelValue,
-				driverDeployLabelKey:          "true",
-				draDriverDeployLabelKey:       "true",
-				draValidatorDeployLabelKey:    "true",
-				draDCGMDeployLabelKey:         "true",
-				draDCGMExporterDeployLabelKey: "paused-for-driver-upgrade",
+				commonGPULabelKey:              commonGPULabelValue,
+				driverDeployLabelKey:           "true",
+				draDriverDeployLabelKey:        "true",
+				draValidatorDeployLabelKey:     "true",
+				draDCGMDeployLabelKey:          "true",
+				draDCGMExporterDeployLabelKey:  "paused-for-driver-upgrade",
+				gpuConfigManagerDeployLabelKey: "true",
 			},
 			expectModified: true,
 		},

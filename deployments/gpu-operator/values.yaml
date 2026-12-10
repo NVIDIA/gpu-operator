@@ -84,8 +84,10 @@ operator:
   #version: ""
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
-  # leaderElection:
-  #   renewDeadline: 60s
+  replicaCount: 1
+  leaderElection:
+    # renewDeadline: 60s
+    warmup: false
   env: []
   priorityClassName: system-node-critical
   runtimeClass: nvidia
@@ -113,6 +115,12 @@ operator:
               - key: "node-role.kubernetes.io/control-plane"
                 operator: In
                 values: [""]
+  podAntiAffinity:
+    enabled: true
+  # Created when operator.replicaCount > 1.
+  # If only one node can run operator pods, this budget can block draining that node.
+  # Set operator.replicaCount to 1 or disable this podDisruptionBudget to allow draining.
+  podDisruptionBudget: {}
   logging:
     # Zap time encoding (one of 'epoch', 'millis', 'nano', 'iso8601', 'rfc3339' or 'rfc3339nano')
     timeEncoding: epoch
@@ -181,7 +189,7 @@ driver:
   usePrecompiled: false
   repository: nvcr.io/nvidia
   image: driver
-  version: "595.91.07"
+  version: "620.70.06"
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   startupProbe:
@@ -231,7 +239,7 @@ driver:
     image: k8s-driver-manager
     # When choosing a different version of k8s-driver-manager, DO NOT downgrade to a version lower than v0.6.4
     # to ensure k8s-driver-manager stays compatible with gpu-operator starting from v24.3.0
-    version: v0.12.1
+    version: v0.13.0
     imagePullPolicy: IfNotPresent
     env: []
   env: []
@@ -260,7 +268,7 @@ toolkit:
   enabled: true
   repository: nvcr.io/nvidia/k8s
   image: container-toolkit
-  version: v1.20.1
+  version: v1.20.2
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -272,7 +280,7 @@ devicePlugin:
   enabled: true
   repository: nvcr.io/nvidia
   image: k8s-device-plugin
-  version: v0.20.1
+  version: v0.20.2
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   args: []
@@ -319,7 +327,7 @@ dcgm:
   enabled: false
   repository: nvcr.io/nvidia/cloud-native
   image: dcgm
-  version: 4.6.1-1-ubuntu24.04
+  version: 4.7.0-ubuntu24.04
   imagePullPolicy: IfNotPresent
   args: []
   env: []
@@ -328,10 +336,11 @@ dcgm:
 
 dcgmExporter:
   enabled: true
+  # Annotations for DCGM Exporter pods.
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
-  version: 4.6.1-4.8.4-distroless
+  version: 4.9.0
   imagePullPolicy: IfNotPresent
   env: []
   resources: {}
@@ -352,6 +361,8 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   service:
+    # Annotations for the DCGM Exporter Service.
+    annotations: {}
     internalTrafficPolicy: Cluster
   serviceMonitor:
     enabled: true
@@ -390,13 +401,13 @@ dcgmExporter:
       # DCGM FIELD, Prometheus metric type, help message
 
       # Clocks
-      # DCGM_FI_DEV_SM_CLOCK,  gauge, SM clock frequency (in MHz).
-      # DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+      # DCGM_FI_DEV_SM_CLOCK_HERTZ, gauge, SM clock frequency (in Hz).
+      # DCGM_FI_DEV_MEMORY_CLOCK_HERTZ, gauge, Memory clock frequency (in Hz).
 gfd:
   enabled: true
   repository: nvcr.io/nvidia
   image: k8s-device-plugin
-  version: v0.20.1
+  version: v0.20.2
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -407,7 +418,7 @@ migManager:
   enabled: true
   repository: nvcr.io/nvidia/cloud-native
   image: k8s-mig-manager
-  version: v0.15.1
+  version: v0.15.2
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -511,7 +522,7 @@ vgpuManager:
     image: k8s-driver-manager
     # When choosing a different version of k8s-driver-manager, DO NOT downgrade to a version lower than v0.6.4
     # to ensure k8s-driver-manager stays compatible with gpu-operator starting from v24.3.0
-    version: v0.12.1
+    version: v0.13.0
     imagePullPolicy: IfNotPresent
     env: []
    # kernel module configuration for vGPU manager
@@ -523,7 +534,7 @@ vgpuDeviceManager:
   enabled: true
   repository: nvcr.io/nvidia/cloud-native
   image: vgpu-device-manager
-  version: v0.5.1
+  version: v0.5.2
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -536,7 +547,7 @@ vfioManager:
   enabled: true
   repository: nvcr.io/nvidia/cloud-native
   image: k8s-driver-manager
-  version: v0.12.1
+  version: v0.13.0
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -546,7 +557,7 @@ vfioManager:
     image: k8s-driver-manager
     # When choosing a different version of k8s-driver-manager, DO NOT downgrade to a version lower than v0.6.4
     # to ensure k8s-driver-manager stays compatible with gpu-operator starting from v24.3.0
-    version: v0.12.1
+    version: v0.13.0
     imagePullPolicy: IfNotPresent
     env: []
   hostNetwork: false
@@ -564,7 +575,7 @@ sandboxDevicePlugin:
   enabled: true
   repository: nvcr.io/nvidia
   image: kubevirt-gpu-device-plugin
-  version: v1.6.0
+  version: v1.6.1
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   args: []
@@ -577,7 +588,7 @@ kataSandboxDevicePlugin:
   enabled: true
   repository: nvcr.io/nvidia/cloud-native
   image: nvidia-sandbox-device-plugin
-  version: "v0.0.5"
+  version: "v0.0.7"
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   args: []
@@ -590,10 +601,25 @@ ccManager:
   defaultMode: "on"
   repository: nvcr.io/nvidia/cloud-native
   image: k8s-cc-manager
-  version: v0.4.4
+  version: v0.4.5
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   resources: {}
+  hostNetwork: false
+
+# GPU configuration manager: sets GPU power limit, locked clocks, ECC mode etc. on each node and
+# reapplies them after every driver load. Runs the validator image.
+gpuConfigManager:
+  enabled: false
+  config:
+    # Name of the ConfigMap (key config.yaml) with the GPU settings for all
+    # nodes. A gpu-config-node-<node name> or gpu-config-pool-<pool name>
+    # ConfigMap takes precedence for that node.
+    name: gpu-config
+  resources: {}
+  # The pool name is the value of the node label nvidia.com/gpu-config.pool.
+  # Set POOL_LABEL_KEY to use another node label, such as karpenter.sh/nodepool.
+  env: []
   hostNetwork: false
 
 # The ClusterPolicy CR stores the desired state of the GPU
@@ -656,6 +682,7 @@ node-feature-discovery:
   gc:
     enable: true
     replicaCount: 1
+    tolerations: []
     serviceAccount:
       name: node-feature-discovery
       create: false

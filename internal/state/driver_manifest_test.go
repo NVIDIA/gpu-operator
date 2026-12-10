@@ -22,7 +22,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-logr/logr/funcr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	configv1 "github.com/openshift/api/config/v1"
@@ -30,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
@@ -191,6 +190,60 @@ func envValue(container corev1.Container, name string) (string, bool) {
 	return "", false
 }
 
+func TestDriverGDSKernelModuleType(t *testing.T) {
+	for _, moduleType := range []string{"auto", "open", "proprietary", ""} {
+		t.Run("kernelModuleType="+moduleType, func(t *testing.T) {
+			scheme := driverTestScheme(t)
+			driver := newDriverCR("driver-a")
+			driver.Spec.Version = "595.91.07"
+			driver.Spec.KernelModuleType = moduleType
+			driver.Spec.GPUDirectStorage = &nvidiav1alpha1.GPUDirectStorageSpec{
+				Enabled: new(true), Repository: "nvcr.io/nvidia/cloud-native", Image: "nvidia-fs", Version: "2.29.4",
+			}
+			driver.Spec.GDRCopy = &nvidiav1alpha1.GDRCopySpec{
+				Enabled: new(true), Repository: "nvcr.io/nvidia/cloud-native", Image: "gdrdrv", Version: "v2.6",
+			}
+			c := newDriverFakeClient(scheme, newGPUNode("gpu-node", driver.Name))
+			driverState := newTestStateDriver(t, c, scheme)
+			catalog := driverInfoCatalog(fakeClusterInfo{})
+
+			objects, err := driverState.getManifestObjects(t.Context(), driver, catalog)
+			require.NoError(t, err)
+			daemonSet, err := getDaemonsetFromObjects(objects)
+			require.NoError(t, err)
+
+			containers := make(map[string]corev1.Container)
+			for _, container := range daemonSet.Spec.Template.Spec.Containers {
+				containers[container.Name] = container
+			}
+			require.Contains(t, containers, "nvidia-driver-ctr")
+			driverContainer := containers["nvidia-driver-ctr"]
+			value, present := envValue(driverContainer, "KERNEL_MODULE_TYPE")
+			require.Equal(t, moduleType != "", present)
+			require.Equal(t, moduleType, value)
+			value, present = envValue(driverContainer, "OPEN_KERNEL_MODULES_ENABLED")
+			require.Equal(t, moduleType == "open", present)
+			if present {
+				require.Equal(t, "true", value)
+			}
+			value, present = envValue(driverContainer, "GDS_ENABLED")
+			require.True(t, present)
+			require.Equal(t, "true", value)
+			require.Contains(t, containers, "nvidia-fs-ctr")
+			require.Equal(t, "nvcr.io/nvidia/cloud-native/nvidia-fs:2.29.4-ubuntu22.04", containers["nvidia-fs-ctr"].Image)
+			require.Equal(t, "nvcr.io/nvidia/driver:595.91.07-ubuntu22.04", driverContainer.Image)
+			require.Contains(t, containers, "nvidia-gdrcopy-ctr")
+			require.Equal(t, "nvcr.io/nvidia/cloud-native/gdrdrv:v2.6-ubuntu22.04", containers["nvidia-gdrcopy-ctr"].Image)
+
+			repeatedObjects, err := driverState.getManifestObjects(t.Context(), driver, catalog)
+			require.NoError(t, err)
+			repeatedDaemonSet, err := getDaemonsetFromObjects(repeatedObjects)
+			require.NoError(t, err)
+			require.Equal(t, daemonSet, repeatedDaemonSet, "rendering the same configuration must be idempotent")
+		})
+	}
+}
+
 func TestNewStateDriverBadManifestDir(t *testing.T) {
 	_, err := NewStateDriver(nil, "", nil, "/nonexistent/manifest/dir")
 	require.ErrorContains(t, err, "failed to get files from manifest directory")
@@ -319,6 +372,70 @@ func TestGetManifestObjectsRuntimeSpecError(t *testing.T) {
 
 	require.ErrorContains(t, err, "failed to construct cluster runtime spec")
 	require.ErrorContains(t, err, errOpenshiftVersion.Error())
+}
+
+func TestGetManifestObjectsContainerRuntimeError(t *testing.T) {
+	scheme := driverTestScheme(t)
+	errRuntime := errors.New("injected container runtime error")
+	catalog := driverInfoCatalog(fakeClusterInfo{containerRuntimeErr: errRuntime})
+
+	t.Run("no node pools", func(t *testing.T) {
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme), scheme)
+
+		objects, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+
+		require.NoError(t, err)
+		assert.Empty(t, objects)
+	})
+
+	t.Run("one node pool", func(t *testing.T) {
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme, newGPUNode("gpu-node", "driver-a")), scheme)
+
+		_, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+
+		require.ErrorIs(t, err, errRuntime)
+		require.ErrorContains(t, err, "failed to retrieve container runtime")
+	})
+
+	t.Run("precompiled drivers", func(t *testing.T) {
+		node := newGPUNode("gpu-node", "driver-a")
+		node.Labels[nfdKernelLabelKey] = "5.14.0-427.el9.x86_64"
+		driverState := newTestStateDriver(t, newDriverFakeClient(scheme, node), scheme)
+		driverCR := newDriverCR("driver-a")
+		driverCR.Spec.UsePrecompiled = new(true)
+
+		_, err := driverState.getManifestObjects(context.Background(), driverCR, catalog)
+
+		require.NoError(t, err)
+	})
+}
+
+func TestGetManifestObjectsRHELSubscriptionByRuntime(t *testing.T) {
+	scheme := driverTestScheme(t)
+	testCases := []struct {
+		runtime            string
+		expectSubscription bool
+	}{
+		{runtime: consts.Containerd, expectSubscription: true},
+		{runtime: consts.CRIO, expectSubscription: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.runtime, func(t *testing.T) {
+			node := newGPUNodeOS("gpu-node", "driver-a", "rhel", "9.4")
+			node.Labels[nfdOSVersionIDMajorLabelKey] = "9"
+			driverState := newTestStateDriver(t, newDriverFakeClient(scheme, node), scheme)
+			catalog := driverInfoCatalog(fakeClusterInfo{containerRuntime: tc.runtime})
+
+			objects, err := driverState.getManifestObjects(context.Background(), newDriverCR("driver-a"), catalog)
+			require.NoError(t, err)
+
+			daemonSet, err := getDaemonsetFromObjects(objects)
+			require.NoError(t, err)
+			driverContainer := containerByName(t, daemonSet, "nvidia-driver-ctr")
+			assert.Equal(t, tc.expectSubscription, hasSubscriptionVolumeMount(driverContainer.VolumeMounts))
+		})
+	}
 }
 
 func TestGetManifestObjectsNodeListError(t *testing.T) {
@@ -523,7 +640,7 @@ func TestGetManifestObjectsMultipleNodePools(t *testing.T) {
 	})
 }
 
-func TestGetManifestObjectsAdditionalConfigsErrorIsLogged(t *testing.T) {
+func TestGetManifestObjectsAdditionalConfigsError(t *testing.T) {
 	scheme := driverTestScheme(t)
 	fakeClient := newDriverFakeClient(scheme, newGPUNode("gpu-node", "driver-a"))
 	driverState := newTestStateDriver(t, fakeClient, scheme)
@@ -531,22 +648,14 @@ func TestGetManifestObjectsAdditionalConfigsErrorIsLogged(t *testing.T) {
 	driverCR := newDriverCR("driver-a")
 	driverCR.Spec.RepoConfig = &nvidiav1alpha1.DriverRepoConfigSpec{Name: "missing-repo-config"}
 
-	var logs strings.Builder
-	logger := funcr.New(func(_, args string) { logs.WriteString(args + "\n") }, funcr.Options{})
-	ctx := log.IntoContext(context.Background(), logger)
+	objects, err := driverState.getManifestObjects(context.Background(), driverCR,
+		driverInfoCatalog(fakeClusterInfo{}))
 
-	objects, err := driverState.getManifestObjects(ctx, driverCR, driverInfoCatalog(fakeClusterInfo{}))
-	require.NoError(t, err)
-	require.NotEmpty(t, objects)
-	assert.Contains(t, logs.String(), "error rendering addition driver volume")
-	assert.Contains(t, logs.String(), "missing-repo-config")
-
-	// The driver is still deployed, silently without the repo config the user asked for.
-	daemonSet, err := getDaemonsetFromObjects(objects)
-	require.NoError(t, err)
-	for _, volume := range daemonSet.Spec.Template.Spec.Volumes {
-		assert.NotEqual(t, "missing-repo-config", volume.Name, "unresolved repo config must not be mounted")
-	}
+	// Rendering the driver without the repo config the user asked for would
+	// deploy it against the wrong package repository, so the node pool has to
+	// fail instead.
+	require.ErrorContains(t, err, "missing-repo-config")
+	assert.Empty(t, objects)
 }
 
 func TestGetManifestObjectsHandleDefaultImagesError(t *testing.T) {
@@ -573,7 +682,8 @@ func TestGetManifestObjectsHandleDefaultImagesError(t *testing.T) {
 }
 
 func TestSyncGetManifestObjectsError(t *testing.T) {
-	driverState := newTestStateDriver(t, nil, driverTestScheme(t))
+	scheme := driverTestScheme(t)
+	driverState := newTestStateDriver(t, newDriverFakeClient(scheme), scheme)
 
 	syncState, err := driverState.Sync(context.Background(), newDriverCR("driver-a"), NewInfoCatalog())
 
@@ -581,7 +691,7 @@ func TestSyncGetManifestObjectsError(t *testing.T) {
 	assert.Equal(t, SyncState(SyncStateNotReady), syncState)
 }
 
-func TestSyncCleanupError(t *testing.T) {
+func TestSyncDriverDaemonSetsWithoutOwnerSelectorError(t *testing.T) {
 	scheme := driverTestScheme(t)
 	errDaemonSetList := errors.New("injected daemonset list error")
 	fakeClient := newDriverClientWithInterceptors(scheme,
@@ -592,8 +702,34 @@ func TestSyncCleanupError(t *testing.T) {
 	syncState, err := driverState.Sync(context.Background(), newDriverCR("driver-a"), driverInfoCatalog(fakeClusterInfo{}))
 
 	require.ErrorIs(t, err, errDaemonSetList)
+	require.ErrorContains(t, err, "failed to check for driver DaemonSets without an owner selector")
+	assert.Equal(t, SyncState(SyncStateNotReady), syncState)
+}
+
+func TestSyncCleanupError(t *testing.T) {
+	scheme := driverTestScheme(t)
+	errDaemonSetList := errors.New("injected daemonset list error")
+	daemonSetLists := 0
+	fakeClient := newDriverClientWithInterceptors(scheme, interceptor.Funcs{
+		List: func(ctx context.Context, wrappedClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*appsv1.DaemonSetList); ok {
+				daemonSetLists++
+				// Allow the ownership check to finish before failing cleanup.
+				if daemonSetLists == 2 {
+					return errDaemonSetList
+				}
+			}
+			return wrappedClient.List(ctx, list, opts...)
+		},
+	}, newGPUNode("gpu-node", "driver-a"))
+	driverState := newTestStateDriver(t, fakeClient, scheme)
+
+	syncState, err := driverState.Sync(t.Context(), newDriverCR("driver-a"), driverInfoCatalog(fakeClusterInfo{}))
+
+	require.ErrorIs(t, err, errDaemonSetList)
 	require.ErrorContains(t, err, "failed to cleanup stale driver DaemonSets")
 	assert.Equal(t, SyncState(SyncStateNotReady), syncState)
+	assert.Equal(t, 2, daemonSetLists)
 }
 
 func TestSyncCreateOrUpdateError(t *testing.T) {
@@ -611,11 +747,26 @@ func TestSyncCreateOrUpdateError(t *testing.T) {
 
 func TestSyncGetSyncStateError(t *testing.T) {
 	scheme := driverTestScheme(t)
-	// getSyncState reads back the applied objects as unstructured, so failing only
-	// those Gets leaves the earlier Sync steps working.
-	fakeClient := newDriverClientWithInterceptors(scheme,
-		failingGetInterceptor[*unstructured.Unstructured](errors.New("injected get error")),
-		newGPUNode("gpu-node", "driver-a"))
+	// The cache misses the ServiceAccount and the API reports it already exists.
+	// getSyncState must read it again because Create returned no object.
+	serviceAccountReads := 0
+	fakeClient := newDriverClientWithInterceptors(scheme, interceptor.Funcs{
+		Get: func(ctx context.Context, wrappedClient client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+			if _, ok := object.(*corev1.ServiceAccount); ok {
+				serviceAccountReads++
+				if serviceAccountReads == 2 {
+					return errors.New("injected get error")
+				}
+			}
+			return wrappedClient.Get(ctx, key, object, opts...)
+		},
+		Create: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.CreateOption) error {
+			if object.GetObjectKind().GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("ServiceAccount") {
+				return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "serviceaccounts"}, object.GetName())
+			}
+			return wrappedClient.Create(ctx, object, opts...)
+		},
+	}, newGPUNode("gpu-node", "driver-a"))
 	driverState := newTestStateDriver(t, fakeClient, scheme)
 
 	syncState, err := driverState.Sync(context.Background(), newDriverCR("driver-a"), driverInfoCatalog(fakeClusterInfo{}))
