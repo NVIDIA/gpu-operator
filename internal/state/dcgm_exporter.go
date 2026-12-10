@@ -130,6 +130,7 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 	for _, obj := range objs {
 		if obj.GetKind() == "ConfigMap" && obj.GetName() == dcgmexporter.ConfigMapName {
 			// The API server rejects the update if the ConfigMap was replaced after the check.
+			// The object hash includes the UID, so the sync after creation updates it once.
 			obj.SetUID(configMapUID)
 		}
 	}
@@ -151,7 +152,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 			// Work on a copy so the cached CR is not changed.
 			spec = spec.DeepCopy()
 			spec.Env = env
-			log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+			// Debug level: this repeats on every reconcile while the values stay in the CR.
+			log.FromContext(ctx).V(consts.LogLevelDebug).Info(
 				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
 		}
 	}

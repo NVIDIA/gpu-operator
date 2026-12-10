@@ -504,6 +504,8 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}
+	// The API server rejects the update if the ConfigMap was replaced after the check. The
+	// object hash includes the UID, so the sync after creation updates the ConfigMap once.
 	obj.UID = uid
 	obj.Data = map[string]string{dcgmexporter.ConfigFileName: string(configYAML)}
 	return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{UpToDate: objsync.ContentEqual})
@@ -1857,7 +1859,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		var dropped []string
 		userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv)
 		if len(dropped) > 0 {
-			n.logger.Info("Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
+			// Debug level: this repeats on every reconcile while the values stay in the CR.
+			n.logger.V(consts.LogLevelDebug).Info("Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
 		}
 	}
 	for _, env := range userEnv {
