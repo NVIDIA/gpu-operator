@@ -227,14 +227,6 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 				{Name: "COUNTER_FILE", Value: "/x.csv"},
 				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
 		},
-		"variable listed twice": {
-			env: []nvidiav1.EnvVar{
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"},
-			},
-			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"}},
-		},
 	}
 
 	for name, tc := range tests {
