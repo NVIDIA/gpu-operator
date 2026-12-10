@@ -336,6 +336,7 @@ dcgm:
 
 dcgmExporter:
   enabled: true
+  # Annotations for DCGM Exporter pods.
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
@@ -360,6 +361,8 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   service:
+    # Annotations for the DCGM Exporter Service.
+    annotations: {}
     internalTrafficPolicy: Cluster
   serviceMonitor:
     enabled: true
