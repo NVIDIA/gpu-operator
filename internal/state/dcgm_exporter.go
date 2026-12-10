@@ -171,7 +171,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		for i, env := range spec.Env {
 			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
 				spec.Env[i].Value = collectors
-				log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+				log.FromContext(ctx).V(consts.LogLevelDebug).Info(
 					"Rewriting DCGM_EXPORTER_COLLECTORS to the new custom metrics path", "from", env.Value, "to", collectors)
 			}
 		}
