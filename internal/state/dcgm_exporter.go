@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -80,7 +81,9 @@ type dcgmExporterState struct {
 }
 
 // Sync refuses to overwrite a generated config ConfigMap that this GPUCluster does not
-// control, and deletes an owned one that is no longer needed.
+// control, and deletes an owned one that is no longer needed. It runs these checks before
+// it changes any object, and syncs the objects itself instead of calling
+// configurableState.Sync so that the update can require the checked ConfigMap UID.
 func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
 	cr, ok := customResource.(*nvidiav1alpha1.GPUCluster)
 	if !ok {
@@ -93,18 +96,41 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 		if err != nil {
 			return SyncStateNotReady, err
 		}
-		usesConfigFile = !dcgmexporter.IsLegacyImage(imagePath)
+		legacy, versionKnown := dcgmexporter.ImageMode(imagePath)
+		usesConfigFile = !legacy
+		if usesConfigFile && !versionKnown {
+			log.FromContext(ctx).V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", imagePath)
+		}
 	}
 
+	var configMapUID types.UID
 	if usesConfigFile {
-		if err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr); err != nil {
+		if err := dcgmexporter.CheckArgs(cr.Spec.DCGMExporter.Args); err != nil {
 			return SyncStateNotReady, err
 		}
+		uid, err := dcgmexporter.CheckConfigMapOwner(ctx, s.client, s.namespace, cr)
+		if err != nil {
+			return SyncStateNotReady, err
+		}
+		configMapUID = uid
 	} else if err := dcgmexporter.DeleteOwnedConfigMap(ctx, s.client, s.namespace, cr); err != nil {
 		return SyncStateNotReady, fmt.Errorf("failed to delete the generated dcgm-exporter config: %w", err)
 	}
 
-	return s.configurableState.Sync(ctx, cr, infoCatalog)
+	objs, err := s.getManifestObjects(ctx, cr, infoCatalog)
+	if err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to create k8s objects from manifests: %w", err)
+	}
+	if len(objs) == 0 {
+		return s.handleStateObjectsDeletion(ctx)
+	}
+	for _, obj := range objs {
+		if obj.GetKind() == "ConfigMap" && obj.GetName() == dcgmexporter.ConfigMapName {
+			// The API server rejects the update if the ConfigMap was replaced after the check.
+			obj.SetUID(configMapUID)
+		}
+	}
+	return s.syncObjects(ctx, cr, objs)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
@@ -114,6 +140,17 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 	remoteHostEngine := ""
 	if dcgmEnabled(cr) {
 		remoteHostEngine = dcgmRemoteHostEngine
+	}
+
+	legacy := dcgmexporter.IsLegacyImage(imagePath)
+	if !legacy {
+		if env, dropped := dcgmexporter.DropManagedEnv(spec.Env); len(dropped) > 0 {
+			// Work on a copy so the cached CR is not changed.
+			spec = spec.DeepCopy()
+			spec.Env = env
+			log.FromContext(ctx).V(consts.LogLevelInfo).Info(
+				"Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
+		}
 	}
 
 	// Use the image's default CSV unless the user selects a custom ConfigMap.
@@ -171,7 +208,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Exporters from 4.10 read the settings from the generated config instead of env vars.
 	generatedConfig, generatedConfigHash := "", ""
-	if !dcgmexporter.IsLegacyImage(imagePath) {
+	if !legacy {
 		data, err := dcgmexporter.RenderConfig(spec, dcgmexporter.RenderOptions{
 			HostEngine: remoteHostEngine, HostNetwork: spec.IsHostNetworkEnabled(), DRA: true,
 		})

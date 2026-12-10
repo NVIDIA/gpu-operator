@@ -29,6 +29,8 @@ func TestIsLegacyImage(t *testing.T) {
 	tests := map[string]struct {
 		image string
 		want  bool
+		// unknown means the tag does not name an exporter version.
+		unknown bool
 	}{
 		"release":                {image: repo + ":4.9.0", want: true},
 		"release with v prefix":  {image: repo + ":v4.9.0", want: true},
@@ -38,20 +40,23 @@ func TestIsLegacyImage(t *testing.T) {
 		"mirror with port":       {image: "mirror:5000/gpu/exporter:4.7.0-4.9.0-distroless", want: true},
 		"4.10 release":           {image: repo + ":4.10.0", want: false},
 		"4.10 paired":            {image: repo + ":4.8.0-4.10.0-distroless", want: false},
-		"4.10 prerelease":        {image: repo + ":4.10.0-rc.1", want: false},
-		"4.10 dotted prerelease": {image: repo + ":4.10.0.rc5", want: false},
+		"4.10 prerelease":        {image: repo + ":4.10.0-rc.1", want: false, unknown: true},
+		"4.10 dotted prerelease": {image: repo + ":4.10.0.rc5", want: false, unknown: true},
 		"4.10 tag and digest":    {image: repo + ":4.10.0" + digest, want: false},
 		"later major":            {image: repo + ":5.0.0", want: false},
-		"unknown suffix":         {image: repo + ":4.9.0-custom", want: false},
-		"latest":                 {image: repo + ":latest", want: false},
-		"no tag":                 {image: repo, want: false},
-		"digest only":            {image: repo + digest, want: false},
-		"unparseable reference":  {image: "Not A Reference", want: false},
+		"unknown suffix":         {image: repo + ":4.9.0-custom", want: false, unknown: true},
+		"latest":                 {image: repo + ":latest", want: false, unknown: true},
+		"no tag":                 {image: repo, want: false, unknown: true},
+		"digest only":            {image: repo + digest, want: false, unknown: true},
+		"unparseable reference":  {image: "Not A Reference", want: false, unknown: true},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, test.want, IsLegacyImage(test.image))
+			legacy, versionKnown := ImageMode(test.image)
+			require.Equal(t, test.want, legacy)
+			require.Equal(t, !test.unknown, versionKnown)
 		})
 	}
 }

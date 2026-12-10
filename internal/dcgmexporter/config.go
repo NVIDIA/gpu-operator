@@ -23,6 +23,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 
@@ -150,4 +152,43 @@ func RenderConfig(spec *gpuv1.DCGMExporterSpec, options RenderOptions) ([]byte, 
 func ConfigHash(config []byte) string {
 	sum := sha256.Sum256(config)
 	return hex.EncodeToString(sum[:])
+}
+
+// The exporter prefers env vars and args over its config file. These would move the metrics
+// listener away from the port that the Service targets, or replace the generated config.
+var (
+	managedEnvNames = []string{"DCGM_EXPORTER_LISTEN", ConfigFileEnvName}
+	// managedArgNames are the exporter flags behind managedEnvNames, with their short forms.
+	managedArgNames = []string{"address", "a", "config-file"}
+)
+
+// DropManagedEnv returns env without the variables that would override the generated
+// config, and the names it dropped. Dropping them instead of failing lets values written
+// for older exporters keep working. env is not changed.
+func DropManagedEnv(env []gpuv1.EnvVar) (kept []gpuv1.EnvVar, dropped []string) {
+	for _, e := range env {
+		if slices.Contains(managedEnvNames, e.Name) {
+			dropped = append(dropped, e.Name)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, dropped
+}
+
+// CheckArgs returns an error if args set the metrics listen address or the config file,
+// which the generated config manages. The exporter parses flags with one or two leading
+// dashes, and with the value either in the same arg after = or in the next arg.
+func CheckArgs(args []string) error {
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if slices.Contains(managedArgNames, name) {
+			return fmt.Errorf("remove the dcgm-exporter arg %q: the Operator sets the metrics listen address "+
+				"and the config file in the generated config for DCGM Exporter 4.10 and later", arg)
+		}
+	}
+	return nil
 }

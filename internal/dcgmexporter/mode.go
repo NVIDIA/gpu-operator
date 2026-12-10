@@ -32,19 +32,32 @@ var releaseTag = regexp.MustCompile(
 		`(?:-(?:distroless|ubuntu[0-9]+\.[0-9]+|ubi[0-9]+))?$`,
 )
 
+// UnknownVersionMessage is the warning for an image whose tag does not name an exporter
+// version.
+const UnknownVersionMessage = "Could not read the DCGM Exporter version from the image tag, " +
+	"so the Operator assumes DCGM Exporter 4.10 or later. A DCGM Exporter 4.9 or older image needs a version tag."
+
 // IsLegacyImage reports whether image is an exporter release before 4.10. Those releases
 // take their settings from env vars and serve /health on the metrics port. Every other
 // image, including prereleases, unknown tags and digest-only references, uses the
 // version 2 config file and the dedicated health listener, so future releases work
 // without changes here.
 func IsLegacyImage(image string) bool {
+	legacy, _ := ImageMode(image)
+	return legacy
+}
+
+// ImageMode is IsLegacyImage that also reports whether the image tag named an exporter
+// version. When it did not, the image gets version 2 mode by assumption, and an older
+// image would fail to start, so callers warn about it.
+func ImageMode(image string) (legacy, versionKnown bool) {
 	reference, err := ref.New(image)
 	if err != nil {
-		return false
+		return false, false
 	}
 	match := releaseTag.FindStringSubmatch(reference.Tag)
 	if match == nil {
-		return false
+		return false, false
 	}
 
 	major, minor := match[1], match[2]
@@ -54,5 +67,5 @@ func IsLegacyImage(image string) bool {
 	}
 	majorVersion, _ := strconv.Atoi(major)
 	minorVersion, _ := strconv.Atoi(minor)
-	return majorVersion < 4 || (majorVersion == 4 && minorVersion < 10)
+	return majorVersion < 4 || (majorVersion == 4 && minorVersion < 10), true
 }

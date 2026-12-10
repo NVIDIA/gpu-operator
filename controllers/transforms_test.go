@@ -1509,14 +1509,15 @@ func TestTransformDCGMExporterConfigModes(t *testing.T) {
 			hostNetwork: true,
 			wantEnv:     map[string]string{dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath},
 		},
-		"4.10 passes user env vars through": {
+		"4.10 drops user env vars that override the generated config": {
 			version: "4.10.0",
 			env: []gpuv1.EnvVar{
 				{Name: "DCGM_EXPORTER_LISTEN", Value: ":9500"},
+				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
 				{Name: dcgmexporter.ConfigFileEnvName, Value: "/tmp/user.yaml"},
 			},
 			wantEnv: map[string]string{
-				"DCGM_EXPORTER_LISTEN":         ":9500",
+				"DCGM_EXPORTER_INTERVAL":       "10000",
 				dcgmexporter.ConfigFileEnvName: dcgmexporter.ConfigFilePath,
 			},
 		},

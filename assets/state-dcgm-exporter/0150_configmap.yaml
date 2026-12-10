@@ -1,3 +1,5 @@
+# This file sorts before the RBAC files so that the ConfigMap step, which checks the
+# exporter settings, fails before a bad edit changes the RBAC that running Pods use.
 apiVersion: v1
 kind: ConfigMap
 metadata:

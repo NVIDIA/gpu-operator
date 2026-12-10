@@ -485,17 +485,26 @@ func syncDCGMExporterConfigMap(n ClusterPolicyController, obj *corev1.ConfigMap)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}
-	if dcgmexporter.IsLegacyImage(image) {
+	legacy, versionKnown := dcgmexporter.ImageMode(image)
+	if legacy {
 		return gpuv1.Ready, dcgmexporter.DeleteOwnedConfigMap(n.ctx, n.client, obj.Namespace, n.singleton)
 	}
+	if !versionKnown {
+		n.logger.V(consts.LogLevelWarning).Info(dcgmexporter.UnknownVersionMessage, "image", image)
+	}
 
-	if err := dcgmexporter.CheckConfigMapOwner(n.ctx, n.client, obj.Namespace, n.singleton); err != nil {
+	if err := dcgmexporter.CheckArgs(config.DCGMExporter.Args); err != nil {
+		return gpuv1.NotReady, err
+	}
+	uid, err := dcgmexporter.CheckConfigMapOwner(n.ctx, n.client, obj.Namespace, n.singleton)
+	if err != nil {
 		return gpuv1.NotReady, err
 	}
 	configYAML, err := dcgmExporterConfig(config)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}
+	obj.UID = uid
 	obj.Data = map[string]string{dcgmexporter.ConfigFileName: string(configYAML)}
 	return n.syncObjectState(obj, &corev1.ConfigMap{}, objsync.Options{UpToDate: objsync.ContentEqual})
 }
@@ -1843,7 +1852,15 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 			func(env corev1.EnvVar) bool { return slices.Contains(dcgmExporterOperatorEnvNames, env.Name) })
 	}
 
-	for _, env := range config.DCGMExporter.Env {
+	userEnv := config.DCGMExporter.Env
+	if !legacy {
+		var dropped []string
+		userEnv, dropped = dcgmexporter.DropManagedEnv(userEnv)
+		if len(dropped) > 0 {
+			n.logger.Info("Ignoring dcgm-exporter env vars that the generated config sets", "names", dropped)
+		}
+	}
+	for _, env := range userEnv {
 		value := env.Value
 		// Keep existing values working after the custom CSV moved to its own directory.
 		if customCollectors != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {

@@ -137,3 +137,51 @@ func metric(config map[string]any) map[string]any {
 func enrichment(config map[string]any) map[string]any {
 	return metric(config)["enrichment"].(map[string]any)
 }
+
+func TestDropManagedEnv(t *testing.T) {
+	env := []gpuv1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9600"},
+		{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
+		{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/custom.yaml"},
+	}
+	kept, dropped := DropManagedEnv(env)
+	require.Equal(t, []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"}}, kept)
+	require.Equal(t, []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_CONFIG_FILE"}, dropped)
+	require.Len(t, env, 3, "the input must not change")
+}
+
+func TestCheckArgs(t *testing.T) {
+	tests := map[string]struct {
+		args    []string
+		wantErr string
+	}{
+		"no args":            {},
+		"other flags":        {args: []string{"-f", "/etc/custom.csv", "--collect-interval=10000"}},
+		"address value only": {args: []string{"--web-config-file", "address"}},
+		"long address":       {args: []string{"--address", ":9600"}, wantErr: `"--address"`},
+		"long address equals": {
+			args: []string{"--address=:9600"}, wantErr: `"--address=:9600"`,
+		},
+		"single dash address": {args: []string{"-address=:9600"}, wantErr: `"-address=:9600"`},
+		"short address":       {args: []string{"-a", ":9600"}, wantErr: `"-a"`},
+		"short address equals": {
+			args: []string{"-a=:9600"}, wantErr: `"-a=:9600"`,
+		},
+		"double dash short address": {args: []string{"--a", ":9600"}, wantErr: `"--a"`},
+		"config file":               {args: []string{"--config-file", "/custom.yaml"}, wantErr: `"--config-file"`},
+		"config file equals": {
+			args: []string{"-config-file=/custom.yaml"}, wantErr: `"-config-file=/custom.yaml"`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := CheckArgs(test.args)
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "remove the dcgm-exporter arg "+test.wantErr)
+		})
+	}
+}
