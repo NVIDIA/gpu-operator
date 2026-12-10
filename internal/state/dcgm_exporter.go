@@ -291,8 +291,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 }
 
 // mergeEnv applies user env to the operator's env. Each operator variable the user also
-// sets is dropped, and the user's variables follow in the order given, so the container
-// never carries two entries with the same name. Keeping the user's order matters because
+// sets is dropped, so the user's entry is not a second one with the same name, and the
+// user's variables follow in the order given. Keeping the user's order matters because
 // the kubelet expands $(VAR) only from variables defined earlier in the list.
 func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
 	userNames := make(map[string]bool, len(userEnv))
@@ -305,17 +305,8 @@ func mergeEnv(env []corev1.EnvVar, userEnv []nvidiav1.EnvVar) []corev1.EnvVar {
 			merged = append(merged, e)
 		}
 	}
-	// A name the user lists twice keeps its first position and its last value, so it
-	// still appears once.
-	userIndex := make(map[string]int, len(userEnv))
 	for _, u := range userEnv {
-		override := corev1.EnvVar{Name: u.Name, Value: u.Value}
-		if i, ok := userIndex[u.Name]; ok {
-			merged[i] = override
-			continue
-		}
-		userIndex[u.Name] = len(merged)
-		merged = append(merged, override)
+		merged = append(merged, corev1.EnvVar{Name: u.Name, Value: u.Value})
 	}
 	return merged
 }

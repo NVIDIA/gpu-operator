@@ -276,14 +276,6 @@ func TestDCGMExporterUserEnvOverridesTemplateEnv(t *testing.T) {
 				{Name: "COUNTER_FILE", Value: "/x.csv"},
 				{Name: "DCGM_EXPORTER_COLLECTORS", Value: "$(COUNTER_FILE)"}},
 		},
-		"variable listed twice": {
-			env: []nvidiav1.EnvVar{
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "10000"},
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"},
-			},
-			want: []corev1.EnvVar{listen, kubernetes, collectors, nodeName, dra,
-				{Name: "DCGM_EXPORTER_INTERVAL", Value: "20000"}},
-		},
 		// Exporters from 4.10 get the listener from the generated config, and the config
 		// file setting stays last so nothing after it can replace it.
 		"exporter that reads the generated config": {
