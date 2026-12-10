@@ -60,6 +60,11 @@ type NodeUpgradeState struct {
 	DriverPod       *corev1.Pod
 	DriverDaemonSet *appsv1.DaemonSet
 	NodeMaintenance client.Object
+	// UntoleratedTaint is a NoSchedule or NoExecute node taint that DriverDaemonSet does not tolerate.
+	// While it is set, the DaemonSet would not create a new driver pod on the node, so the upgrade does
+	// not start on the node and does not delete its driver pod. BuildState sets it only for nodes in
+	// upgrade-required and pod-restart-required, and never for orphaned pods.
+	UntoleratedTaint *corev1.Taint
 }
 
 // IsOrphanedPod returns true if Pod is not associated to a DaemonSet
@@ -72,13 +77,32 @@ func (nus *NodeUpgradeState) IsOrphanedPod() bool {
 // This state is then used as an input for the ClusterUpgradeStateManager
 type ClusterUpgradeState struct {
 	NodeStates map[string][]*NodeUpgradeState
+	// NodesWithMissingDriverPods counts, per driver DaemonSet UID, the desired nodes that have no driver pod
+	// bound to them, for example while the DaemonSet controller recreates a deleted driver pod.
+	// The upgrade counts each of these nodes as in progress and unavailable.
+	NodesWithMissingDriverPods map[types.UID]int
+	// DriverDaemonSets indexes the driver DaemonSets by UID.
+	DriverDaemonSets map[types.UID]*appsv1.DaemonSet
 	// revisionHashes holds the DaemonSet revision hashes read while this state is applied.
 	revisionHashes map[types.UID]string
 }
 
 // NewClusterUpgradeState creates an empty ClusterUpgradeState object
 func NewClusterUpgradeState() ClusterUpgradeState {
-	return ClusterUpgradeState{NodeStates: make(map[string][]*NodeUpgradeState)}
+	return ClusterUpgradeState{
+		NodeStates:                 make(map[string][]*NodeUpgradeState),
+		NodesWithMissingDriverPods: make(map[types.UID]int),
+		DriverDaemonSets:           make(map[types.UID]*appsv1.DaemonSet),
+	}
+}
+
+// TotalNodesWithMissingDriverPods returns the sum of NodesWithMissingDriverPods over all driver DaemonSets.
+func (s *ClusterUpgradeState) TotalNodesWithMissingDriverPods() int {
+	total := 0
+	for _, n := range s.NodesWithMissingDriverPods {
+		total += n
+	}
+	return total
 }
 
 // driverPodCounts returns the number of driver DaemonSets, the driver pods they own and the orphaned driver pods
@@ -190,6 +214,8 @@ func (m *CommonUpgradeManagerImpl) GetCurrentUnavailableNodes(
 			}
 		}
 	}
+	// A desired node without a driver pod is usually waiting for its new driver pod; count it as unavailable.
+	unavailableNodes += currentState.TotalNodesWithMissingDriverPods()
 	return unavailableNodes
 }
 
@@ -534,6 +560,13 @@ func (m *CommonUpgradeManagerImpl) ProcessPodRestartNodes(
 			// To determinate terminating state we need to check for deletion timestamp which will be set
 			// once pod termination process started
 			if nodeState.DriverPod.DeletionTimestamp.IsZero() {
+				if nodeState.UntoleratedTaint != nil {
+					m.Log.V(consts.LogLevelInfo).Info(
+						"Not deleting the driver pod, the driver DaemonSet does not tolerate a node taint",
+						"node", nodeState.Node.Name, "pod", nodeState.DriverPod.Name,
+						"taint", nodeState.UntoleratedTaint.ToString())
+					continue
+				}
 				pods = append(pods, nodeState.DriverPod)
 			}
 		} else {
@@ -788,7 +821,8 @@ func (m *CommonUpgradeManagerImpl) GetTotalManagedNodes(
 		len(currentState.NodeStates[UpgradeStateDrainRequired]) +
 		len(currentState.NodeStates[UpgradeStatePodRestartRequired]) +
 		len(currentState.NodeStates[UpgradeStateUncordonRequired]) +
-		len(currentState.NodeStates[UpgradeStateValidationRequired])
+		len(currentState.NodeStates[UpgradeStateValidationRequired]) +
+		currentState.TotalNodesWithMissingDriverPods()
 
 	return totalNodes
 }
@@ -797,9 +831,18 @@ func (m *CommonUpgradeManagerImpl) GetTotalManagedNodes(
 func (m *CommonUpgradeManagerImpl) GetUpgradesInProgress(
 	currentState *ClusterUpgradeState) int {
 	totalNodes := m.GetTotalManagedNodes(currentState)
-	return totalNodes - (len(currentState.NodeStates[UpgradeStateUnknown]) +
+	inProgress := totalNodes - (len(currentState.NodeStates[UpgradeStateUnknown]) +
 		len(currentState.NodeStates[UpgradeStateDone]) +
 		len(currentState.NodeStates[UpgradeStateUpgradeRequired]))
+	// A node in pod-restart-required with an untolerated taint waits until someone removes the
+	// taint, so it does not use a maxParallelUpgrades slot. It still counts as unavailable. When the taint
+	// is removed, the node continues even if no slot is free.
+	for _, nodeState := range currentState.NodeStates[UpgradeStatePodRestartRequired] {
+		if nodeState.UntoleratedTaint != nil {
+			inProgress--
+		}
+	}
+	return inProgress
 }
 
 // GetUpgradesDone returns count of nodes on which upgrade is complete
