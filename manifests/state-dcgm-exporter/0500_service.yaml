@@ -7,7 +7,9 @@ metadata:
     app: nvidia-dcgm-exporter-dra
     app.kubernetes.io/component: nvidia-dcgm-exporter
   annotations:
-    prometheus.io/scrape: "true"
+    {{- range $k, $v := .ServiceAnnotations }}
+    {{ $k | quote }}: {{ $v | quote }}
+    {{- end }}
 spec:
   type: {{ .ServiceType }}
   {{- if .ServiceInternalTrafficPolicy }}

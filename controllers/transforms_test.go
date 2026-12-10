@@ -17,6 +17,7 @@
 package controllers
 
 import (
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -920,6 +921,7 @@ func TestTransformToolkit(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 						{Name: "foo", Value: "bar"},
 						{Name: "RUNTIME", Value: "containerd"},
 						{Name: "CONTAINERD_RUNTIME_CLASS", Value: "nvidia"},
@@ -999,6 +1001,7 @@ func TestTransformToolkit(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 						{Name: "CONTAINERD_CONFIG", Value: "/runtime/config-dir/config.toml"},
 						{Name: "CONTAINERD_SOCKET", Value: "/runtime/sock-dir/containerd.sock"},
 						{Name: "CONTAINERD_RUNTIME_CLASS", Value: "nvidia"},
@@ -1042,6 +1045,7 @@ func TestTransformToolkit(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 						{Name: "RUNTIME", Value: gpuv1.CRIO.String()},
 						{Name: "RUNTIME_CONFIG", Value: "/runtime/config-dir/config.toml"},
 						{Name: "CRIO_CONFIG", Value: "/runtime/config-dir/config.toml"},
@@ -1141,6 +1145,7 @@ func TestTransformToolkit(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 						{Name: "ENABLE_NRI_PLUGIN", Value: "true"},
 						{Name: "RUNTIME", Value: "containerd"},
 						{Name: "NRI_SOCKET", Value: path.Join(DefaultRuntimeNRISocketTargetDir, path.Base(DefaultRuntimeNRISocketFile))},
@@ -1173,6 +1178,7 @@ func TestTransformDevicePlugin(t *testing.T) {
 		ds          Daemonset                // Input DaemonSet
 		cpSpec      *gpuv1.ClusterPolicySpec // Input configuration
 		expectedDs  Daemonset                // Expected output DaemonSet
+		expectedErr string
 	}{
 		{
 			description: "transform device plugin",
@@ -1249,6 +1255,49 @@ func TestTransformDevicePlugin(t *testing.T) {
 				},
 			}).WithRuntimeClassName("nvidia"),
 		},
+		{
+			description: "cdi enabled, env overrides device list strategy without a cdi strategy",
+			ds: NewDaemonset().
+				WithContainer(corev1.Container{Name: "nvidia-device-plugin"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DevicePlugin: gpuv1.DevicePluginSpec{
+					Repository: "nvcr.io/nvidia/cloud-native",
+					Image:      "nvidia-device-plugin",
+					Version:    "v1.0.0",
+					Env: []gpuv1.EnvVar{
+						{Name: DeviceListStrategyEnvName, Value: "envvar"},
+					},
+				},
+			},
+			expectedErr: `DEVICE_LIST_STRATEGY "envvar" must include "cdi-annotations" or "cdi-cri" when CDI is enabled`,
+		},
+		{
+			description: "cdi disabled, env overrides device list strategy without a cdi strategy",
+			ds: NewDaemonset().
+				WithContainer(corev1.Container{Name: "nvidia-device-plugin"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DevicePlugin: gpuv1.DevicePluginSpec{
+					Repository: "nvcr.io/nvidia/cloud-native",
+					Image:      "nvidia-device-plugin",
+					Version:    "v1.0.0",
+					Env: []gpuv1.EnvVar{
+						{Name: DeviceListStrategyEnvName, Value: "envvar"},
+					},
+				},
+				CDI: gpuv1.CDIConfigSpec{
+					Enabled: newBoolPtr(false),
+				},
+			},
+			expectedDs: NewDaemonset().WithContainer(corev1.Container{
+				Name:            "nvidia-device-plugin",
+				Image:           "nvcr.io/nvidia/cloud-native/nvidia-device-plugin:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: []corev1.EnvVar{
+					{Name: "NVIDIA_MIG_MONITOR_DEVICES", Value: "all"},
+					{Name: DeviceListStrategyEnvName, Value: "envvar"},
+				},
+			}).WithRuntimeClassName("nvidia"),
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1257,8 +1306,56 @@ func TestTransformDevicePlugin(t *testing.T) {
 				runtime: gpuv1.Containerd,
 				logger:  ctrl.Log.WithName("test"),
 			})
+			if tc.expectedErr != "" {
+				require.EqualError(t, err, tc.expectedErr)
+				return
+			}
 			require.NoError(t, err)
 			require.EqualValues(t, tc.expectedDs, tc.ds)
+		})
+	}
+}
+
+func TestValidateCDIDeviceListStrategy(t *testing.T) {
+	testCases := map[string]struct {
+		env         []corev1.EnvVar
+		expectedErr string
+	}{
+		"default cdi strategies": {
+			env: []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: "cdi-annotations,cdi-cri"}},
+		},
+		"single cdi strategy": {
+			env: []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: "cdi-cri"}},
+		},
+		"mixed strategies with whitespace": {
+			env: []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: "envvar, cdi-annotations"}},
+		},
+		"non-cdi strategy": {
+			env:         []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: "envvar"}},
+			expectedErr: `DEVICE_LIST_STRATEGY "envvar" must include "cdi-annotations" or "cdi-cri" when CDI is enabled`,
+		},
+		"empty strategy": {
+			env:         []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: ""}},
+			expectedErr: `DEVICE_LIST_STRATEGY "" must include "cdi-annotations" or "cdi-cri" when CDI is enabled`,
+		},
+		"unset strategy": {
+			expectedErr: `DEVICE_LIST_STRATEGY "" must include "cdi-annotations" or "cdi-cri" when CDI is enabled`,
+		},
+		"unknown cdi-prefixed strategy": {
+			env:         []corev1.EnvVar{{Name: DeviceListStrategyEnvName, Value: "cdi-annotation"}},
+			expectedErr: `DEVICE_LIST_STRATEGY "cdi-annotation" must include "cdi-annotations" or "cdi-cri" when CDI is enabled`,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			container := &corev1.Container{Env: tc.env}
+			err := validateCDIDeviceListStrategy(container)
+			if tc.expectedErr != "" {
+				require.EqualError(t, err, tc.expectedErr)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }
@@ -1333,6 +1430,63 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.EqualValues(t, tc.expectedDaemonset.DaemonSet, tc.daemonset.DaemonSet)
+		})
+	}
+}
+
+func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
+	cases := map[string]struct {
+		existing    map[string]string
+		annotations map[string]string
+		expected    map[string]string
+	}{
+		"no annotations": {},
+		"preserve defaults without custom annotations": {
+			existing: map[string]string{"prometheus.io/scrape": "true"},
+			expected: map[string]string{"prometheus.io/scrape": "true"},
+		},
+		"initialize annotations": {
+			annotations: map[string]string{"prometheus.io/port": "9500"},
+			expected:    map[string]string{"prometheus.io/port": "9500"},
+		},
+		"merge custom annotations with defaults": {
+			existing: map[string]string{"prometheus.io/scrape": "true"},
+			annotations: map[string]string{
+				"prometheus.io/port": "9400",
+				"prometheus.io/path": "/metrics",
+			},
+			expected: map[string]string{
+				"prometheus.io/scrape": "true",
+				"prometheus.io/port":   "9400",
+				"prometheus.io/path":   "/metrics",
+			},
+		},
+		"custom annotations override defaults": {
+			existing:    map[string]string{"prometheus.io/scrape": "true"},
+			annotations: map[string]string{"prometheus.io/scrape": "false"},
+			expected:    map[string]string{"prometheus.io/scrape": "false"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+			}
+			service = service.DeepCopy()
+			config := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Annotations: map[string]string{"prometheus.io/port": "9600"},
+				},
+			}
+			if tc.annotations != nil {
+				config.DCGMExporter.ServiceSpec = &gpuv1.DCGMExporterServiceConfig{
+					Annotations: tc.annotations,
+				}
+			}
+			for range 2 {
+				require.NoError(t, TransformDCGMExporterService(service, config))
+				assert.Equal(t, tc.expected, service.Annotations)
+			}
 		})
 	}
 }
@@ -2305,12 +2459,6 @@ func TestTransformCCManager(t *testing.T) {
 }
 
 func TestTransformVGPUDeviceManager(t *testing.T) {
-	originalDefaultWorkload := defaultGPUWorkloadConfig
-	defaultGPUWorkloadConfig = "container"
-	t.Cleanup(func() {
-		defaultGPUWorkloadConfig = originalDefaultWorkload
-	})
-
 	resources := corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("100m"),
@@ -2988,7 +3136,7 @@ func TestTransformValidatorComponent(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: defaultGPUWorkloadConfig},
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: "container"},
 					{Name: "foo", Value: "bar"},
 				},
 				SecurityContext: &corev1.SecurityContext{
@@ -3044,8 +3192,36 @@ func TestTransformValidatorComponent(t *testing.T) {
 				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: defaultGPUWorkloadConfig},
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: "container"},
 					{Name: "foo", Value: "bar"},
+				},
+				SecurityContext: &corev1.SecurityContext{
+					RunAsUser: rootUID,
+				},
+			}),
+		},
+		{
+			description: "vfio-pci validation with sandbox defaultWorkload override",
+			pod:         NewPod().WithInitContainer(corev1.Container{Name: "vfio-pci-validation"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				SandboxWorkloads: gpuv1.SandboxWorkloadsSpec{
+					Enabled:         new(true),
+					DefaultWorkload: gpuWorkloadConfigVMPassthrough,
+				},
+				Validator: gpuv1.ValidatorSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "gpu-operator-validator",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+				},
+			},
+			component: "vfio-pci",
+			expectedPod: NewPod().WithInitContainer(corev1.Container{
+				Name:            "vfio-pci-validation",
+				Image:           "nvcr.io/nvidia/cloud-native/gpu-operator-validator:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: []corev1.EnvVar{
+					{Name: "DEFAULT_GPU_WORKLOAD_CONFIG", Value: gpuWorkloadConfigVMPassthrough},
 				},
 				SecurityContext: &corev1.SecurityContext{
 					RunAsUser: rootUID,
@@ -3604,6 +3780,7 @@ func TestTransformToolkitCtrForCDI(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 					},
 				}),
 		},
@@ -3624,6 +3801,7 @@ func TestTransformToolkitCtrForCDI(t *testing.T) {
 						{Name: NvidiaRuntimeSetAsDefaultEnvName, Value: "false"},
 						{Name: NvidiaCtrRuntimeModeEnvName, Value: "cdi"},
 						{Name: CRIOConfigModeEnvName, Value: "config"},
+						{Name: NvidiaCtrRuntimeCDIPrefixesEnvName, Value: "cdi.k8s.io/"},
 						{Name: CDIEnableNRIPlugin, Value: "true"},
 					},
 				}),
@@ -4769,41 +4947,72 @@ func TestTransformDriverSubscriptionMounts(t *testing.T) {
 			Namespace: "test-ns",
 		},
 		Data: map[string]string{
-			"redhat.repo": "[test-repo]",
+			"custom.repo": "[test-repo]",
 		},
 	}
 	mockClient := fake.NewFakeClient(repoConfigMap)
 
-	testCases := []struct {
-		description                 string
+	rhelHostPaths := map[string]corev1.HostPathType{
+		"/etc/pki/entitlement":         corev1.HostPathDirectoryOrCreate,
+		"/etc/yum.repos.d/redhat.repo": corev1.HostPathFileOrCreate,
+		"/etc/rhsm":                    corev1.HostPathDirectoryOrCreate,
+		"/etc/yum.repos.d":             corev1.HostPathDirectoryOrCreate,
+	}
+	rhelDriverMounts := []corev1.VolumeMount{
+		{Name: "subscription-config-0", MountPath: "/run/secrets/etc-pki-entitlement", ReadOnly: true},
+		{Name: "subscription-config-1", MountPath: "/run/secrets/redhat.repo", ReadOnly: true},
+		{Name: "subscription-config-2", MountPath: "/run/secrets/rhsm", ReadOnly: true},
+	}
+	suseDriverMounts := []corev1.VolumeMount{
+		{Name: "subscription-config-0", MountPath: "/etc/SUSEConnect", ReadOnly: true},
+		{Name: "subscription-config-1", MountPath: "/etc/zypp/credentials.d", ReadOnly: true},
+	}
+	testCases := map[string]struct {
 		osRelease                   string
 		osTag                       string
+		runtime                     string
 		repoConfigEnabled           bool
-		expectSubscriptionMounts    bool
 		expectedSubscriptionHostMap map[string]corev1.HostPathType
+		expectedSubscriptionMounts  []corev1.VolumeMount
 	}{
-		{
-			description:              "rhel with repo config skips host subscription mounts",
-			osRelease:                "rhel",
-			osTag:                    "rhel8.10",
-			repoConfigEnabled:        true,
-			expectSubscriptionMounts: false,
+		"rhel with custom repositories retains subscription mounts": {
+			osRelease: "rhel", osTag: "rhel8.10", runtime: "containerd",
+			repoConfigEnabled: true, expectedSubscriptionHostMap: rhelHostPaths, expectedSubscriptionMounts: rhelDriverMounts,
 		},
-		{
-			description:              "rhel without repo config mounts host subscription paths",
-			osRelease:                "rhel",
-			osTag:                    "rhel8.10",
-			expectSubscriptionMounts: true,
+		"rhel without custom repositories mounts subscription paths": {
+			osRelease: "rhel", osTag: "rhel8.10", runtime: "containerd",
+			expectedSubscriptionHostMap: rhelHostPaths, expectedSubscriptionMounts: rhelDriverMounts,
+		},
+		"rhel with docker mounts subscription paths": {
+			osRelease: "rhel", osTag: "rhel8.10", runtime: "docker",
+			repoConfigEnabled: true, expectedSubscriptionHostMap: rhelHostPaths, expectedSubscriptionMounts: rhelDriverMounts,
+		},
+		"rhel with crio skips subscription mounts": {
+			osRelease: "rhel", osTag: "rhel8.10", runtime: "crio", repoConfigEnabled: true,
+		},
+		"ubuntu skips subscription mounts": {
+			osRelease: "ubuntu", osTag: "ubuntu22.04", runtime: "containerd", repoConfigEnabled: true,
+		},
+		"sles creates missing subscription paths": {
+			osRelease: "sles", osTag: "sles15.6", runtime: "containerd", repoConfigEnabled: true,
+			expectedSubscriptionMounts: suseDriverMounts,
 			expectedSubscriptionHostMap: map[string]corev1.HostPathType{
-				"/etc/pki/entitlement":         corev1.HostPathDirectory,
-				"/etc/yum.repos.d/redhat.repo": corev1.HostPathFile,
-				"/etc/rhsm":                    corev1.HostPathDirectory,
+				"/etc/zypp/credentials.d": corev1.HostPathDirectoryOrCreate,
+				"/etc/SUSEConnect":        corev1.HostPathFileOrCreate,
+			},
+		},
+		"sl-micro creates missing subscription paths": {
+			osRelease: "sl-micro", osTag: "sl-micro6.1", runtime: "containerd", repoConfigEnabled: true,
+			expectedSubscriptionMounts: suseDriverMounts,
+			expectedSubscriptionHostMap: map[string]corev1.HostPathType{
+				"/etc/zypp/credentials.d": corev1.HostPathDirectoryOrCreate,
+				"/etc/SUSEConnect":        corev1.HostPathFileOrCreate,
 			},
 		},
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.description, func(t *testing.T) {
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
 			ds := NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-driver-ctr"}).
 				WithInitContainer(corev1.Container{Name: "k8s-driver-manager"})
 			cpSpec := &gpuv1.ClusterPolicySpec{
@@ -4826,7 +5035,7 @@ func TestTransformDriverSubscriptionMounts(t *testing.T) {
 
 			err := TransformDriver(ds.DaemonSet, cpSpec, ClusterPolicyController{
 				client:            mockClient,
-				runtime:           gpuv1.Containerd,
+				runtime:           gpuv1.Runtime(tc.runtime),
 				operatorNamespace: "test-ns",
 				logger:            ctrl.Log.WithName("test"),
 				gpuNodeOSRelease:  tc.osRelease,
@@ -4837,7 +5046,32 @@ func TestTransformDriverSubscriptionMounts(t *testing.T) {
 			driverContainer := findContainerByName(ds.Spec.Template.Spec.Containers, "nvidia-driver-ctr")
 			require.NotNil(t, driverContainer)
 			assertSubscriptionHostPathVolumesForTransform(t, ds.Spec.Template.Spec.Volumes, tc.expectedSubscriptionHostMap)
-			assert.Equal(t, tc.expectSubscriptionMounts, hasSubscriptionVolumeMountForTransform(driverContainer.VolumeMounts))
+			expectedAdditionalMounts := append([]corev1.VolumeMount{}, tc.expectedSubscriptionMounts...)
+			if tc.repoConfigEnabled {
+				repoPaths := map[string]string{
+					"rhel":     "/etc/yum.repos.d/custom.repo",
+					"ubuntu":   "/etc/apt/sources.list.d/custom.repo",
+					"sles":     "/etc/zypp/repos.d/custom.repo",
+					"sl-micro": "/etc/zypp/repos.d/custom.repo",
+				}
+				expectedAdditionalMounts = append(expectedAdditionalMounts, corev1.VolumeMount{
+					Name: "test-repo-config", MountPath: repoPaths[tc.osRelease],
+					SubPath: "custom.repo", ReadOnly: true,
+				})
+			}
+			assert.ElementsMatch(t, expectedAdditionalMounts, driverContainer.VolumeMounts)
+			expectedManagerMounts := []corev1.VolumeMount{}
+			if tc.osRelease == "rhel" && len(tc.expectedSubscriptionMounts) > 0 {
+				expectedManagerMounts = append(expectedManagerMounts, corev1.VolumeMount{
+					Name: "subscription-config-3", MountPath: "/run/secrets/yum.repos.d", ReadOnly: true,
+				})
+			}
+
+			manager := findContainerByName(ds.Spec.Template.Spec.InitContainers, "k8s-driver-manager")
+			require.NotNil(t, manager)
+			assert.ElementsMatch(t, expectedManagerMounts, manager.VolumeMounts)
+
+			assert.Equal(t, len(tc.expectedSubscriptionHostMap) > 0, hasSubscriptionVolumeMountForTransform(driverContainer.VolumeMounts))
 		})
 	}
 }
@@ -5282,4 +5516,31 @@ func TestApplyCommonDaemonsetMetadataLogging(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The upgrade controller selects ClusterPolicy driver pods by the component label, so DTK must
+// keep it even though it renames the app label per RHCOS version.
+func TestTransformOpenShiftDriverToolkitKeepsComponentLabel(t *testing.T) {
+	driverLabels := map[string]string{
+		DriverLabelKey:       DriverLabelValue,
+		AppComponentLabelKey: DriverAppComponentLabelValue,
+	}
+	ds := NewDaemonset().
+		WithName(commonDriverDaemonsetName).
+		WithContainer(corev1.Container{Name: "nvidia-driver-ctr"}).
+		WithContainer(corev1.Container{Name: "openshift-driver-toolkit-ctr"})
+	ds.Labels = maps.Clone(driverLabels)
+	ds.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{DriverLabelKey: DriverLabelValue}}
+	ds.Spec.Template.Labels = maps.Clone(driverLabels)
+	ds.Spec.Template.Spec.NodeSelector = map[string]string{}
+
+	n := ClusterPolicyController{}
+	n.ocpDriverToolkit.enabled = true
+	n.ocpDriverToolkit.currentRhcosVersion = "413.92.202304252344-0"
+
+	require.NoError(t, transformOpenShiftDriverToolkitContainer(ds.DaemonSet, &gpuv1.ClusterPolicySpec{}, n, "nvidia-driver-ctr"))
+
+	require.NotEqual(t, DriverLabelValue, ds.Spec.Template.Labels[DriverLabelKey])
+	require.Equal(t, DriverAppComponentLabelValue, ds.Labels[AppComponentLabelKey])
+	require.Equal(t, DriverAppComponentLabelValue, ds.Spec.Template.Labels[AppComponentLabelKey])
 }

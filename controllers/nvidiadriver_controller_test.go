@@ -29,16 +29,19 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/conditions"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/state"
 	"github.com/NVIDIA/gpu-operator/internal/validator"
 )
@@ -329,6 +332,182 @@ func TestReconcileStandalone(t *testing.T) {
 	}
 }
 
+func TestReconcileGDSKernelModuleType(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	for name, tc := range map[string]struct {
+		version                string
+		enabled                bool
+		precompiled            bool
+		gdrcopy                bool
+		requiresOpen           bool
+		omitGDS                bool
+		enabledUnspecified     bool
+		precompiledUnspecified bool
+		legacyOpen             *bool
+	}{
+		"deprecated open modules true":             {version: "2.29.4", enabled: true, requiresOpen: true, legacyOpen: new(true)},
+		"deprecated open modules false":            {version: "2.29.4", enabled: true, requiresOpen: true, legacyOpen: new(false)},
+		"reported version":                         {version: "2.29.4", enabled: true, requiresOpen: true},
+		"minimum version":                          {version: "2.17.5", enabled: true, requiresOpen: true},
+		"prefixed version":                         {version: "v2.29.4", enabled: true, requiresOpen: true},
+		"image digest":                             {version: "sha256:abcdef", enabled: true, requiresOpen: true},
+		"older version":                            {version: "2.17.4", enabled: true},
+		"GDS unspecified":                          {omitGDS: true},
+		"GDS enabled unspecified":                  {version: "2.29.4", enabledUnspecified: true},
+		"prefixed older version":                   {version: "v2.17.4", enabled: true},
+		"prefixed minimum version":                 {version: "v2.17.5", enabled: true, requiresOpen: true},
+		"prerelease below minimum":                 {version: "2.17.5-rc.1", enabled: true},
+		"precompiled unspecified":                  {version: "2.29.4", enabled: true, requiresOpen: true, precompiledUnspecified: true},
+		"GDS and GDRCopy":                          {version: "2.29.4", enabled: true, gdrcopy: true, requiresOpen: true},
+		"precompiled with GDS and GDRCopy":         {version: "2.29.4", enabled: true, gdrcopy: true, precompiled: true},
+		"precompiled with GDS unspecified":         {precompiled: true, omitGDS: true},
+		"precompiled with GDS enabled unspecified": {precompiled: true, version: "2.29.4", enabledUnspecified: true},
+		"GDS disabled":                             {version: "2.29.4"},
+		"precompiled with GDS":                     {version: "2.29.4", enabled: true, precompiled: true},
+		"precompiled with GDRCopy":                 {precompiled: true, gdrcopy: true},
+		"precompiled without GDS or GDRCopy":       {precompiled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, moduleType := range []string{"auto", "open", "proprietary", ""} {
+				t.Run("kernelModuleType="+moduleType, func(t *testing.T) {
+					driver := &nvidiav1alpha1.NVIDIADriver{
+						ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+						Spec: nvidiav1alpha1.NVIDIADriverSpec{
+							Version:              "595.91.07",
+							KernelModuleType:     moduleType,
+							UseOpenKernelModules: tc.legacyOpen, //nolint:staticcheck // Verify the deprecated field cannot override kernelModuleType validation.
+							UsePrecompiled:       new(tc.precompiled),
+							GDRCopy:              &nvidiav1alpha1.GDRCopySpec{Enabled: new(tc.gdrcopy)},
+							GPUDirectStorage: &nvidiav1alpha1.GPUDirectStorageSpec{
+								Enabled: new(tc.enabled),
+								Version: tc.version,
+							},
+						},
+					}
+					if tc.omitGDS {
+						driver.Spec.GPUDirectStorage = nil
+					} else if tc.enabledUnspecified {
+						driver.Spec.GPUDirectStorage.Enabled = nil
+					}
+					if tc.precompiledUnspecified {
+						driver.Spec.UsePrecompiled = nil
+					}
+					cp := &gpuv1.ClusterPolicy{
+						ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
+						Spec: gpuv1.ClusterPolicySpec{
+							Driver: gpuv1.DriverSpec{UseNvidiaDriverCRD: new(true)},
+						},
+					}
+					c := fake.NewClientBuilder().WithScheme(scheme).
+						WithObjects(cp, driver).
+						WithStatusSubresource(&nvidiav1alpha1.NVIDIADriver{}).Build()
+					updater := conditions.NewNvDriverUpdater(c)
+					// Existing CRs may retain an error from the obsolete GDS validation.
+					driver.Status.State = nvidiav1alpha1.NotReady
+					require.NoError(t, updater.SetConditionsError(t.Context(), driver, conditions.ReconcileFailed, "previous GDS validation failure"))
+					manager := &fakeStateManager{results: state.Results{Status: state.SyncStateReady}}
+					reconciler := &NVIDIADriverReconciler{
+						Client:                c,
+						Scheme:                scheme,
+						conditionUpdater:      updater,
+						nodeSelectorValidator: &FakeNodeSelectorValidator{},
+						stateManager:          manager,
+					}
+
+					_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+						NamespacedName: types.NamespacedName{Name: driver.Name},
+					})
+					require.NoError(t, err)
+
+					instance := &nvidiav1alpha1.NVIDIADriver{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), instance))
+
+					expectedError := ""
+					if tc.precompiled && (tc.enabled || tc.gdrcopy) {
+						expectedError = "not supported along with pre-compiled NVIDIA drivers"
+					} else if tc.requiresOpen && moduleType == "proprietary" {
+						expectedError = "kernelModuleType=open"
+					}
+					if expectedError != "" {
+						require.Nil(t, manager.lastCatalog, "incompatible settings must not reach state synchronization")
+						require.Equal(t, nvidiav1alpha1.NotReady, instance.Status.State)
+						errorCondition := meta.FindStatusCondition(instance.Status.Conditions, conditions.Error)
+						require.NotNil(t, errorCondition)
+						require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+						require.Equal(t, conditions.ReconcileFailed, errorCondition.Reason)
+						require.Contains(t, errorCondition.Message, expectedError)
+						if !tc.precompiled {
+							require.Contains(t, errorCondition.Message, "cannot be used with 'kernelModuleType=proprietary'")
+							require.Contains(t, errorCondition.Message, "kernelModuleType=auto")
+							require.Contains(t, errorCondition.Message, "based on the GPU and driver branch")
+						}
+						require.NotContains(t, errorCondition.Message, "useOpenKernelModules")
+						require.True(t, meta.IsStatusConditionFalse(instance.Status.Conditions, conditions.Ready))
+						// Rejected settings must stay rejected on retries without syncing resources.
+						_, err = reconciler.Reconcile(t.Context(), ctrl.Request{
+							NamespacedName: types.NamespacedName{Name: driver.Name},
+						})
+						require.NoError(t, err)
+						require.Nil(t, manager.lastCatalog)
+						if tc.precompiled {
+							return
+						}
+
+						// Correcting the explicit module type must clear the error and resume synchronization.
+						require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), instance))
+						instance.Spec.KernelModuleType = "auto"
+						require.NoError(t, c.Update(t.Context(), instance))
+						_, err = reconciler.Reconcile(t.Context(), ctrl.Request{
+							NamespacedName: types.NamespacedName{Name: driver.Name},
+						})
+						require.NoError(t, err)
+						require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), instance))
+					}
+
+					require.NotNil(t, manager.lastCatalog, "accepted settings must reach state synchronization")
+					require.Equal(t, nvidiav1alpha1.Ready, instance.Status.State)
+					require.True(t, meta.IsStatusConditionTrue(instance.Status.Conditions, conditions.Ready))
+					require.True(t, meta.IsStatusConditionFalse(instance.Status.Conditions, conditions.Error))
+
+					_, err = reconciler.Reconcile(t.Context(), ctrl.Request{
+						NamespacedName: types.NamespacedName{Name: driver.Name},
+					})
+					require.NoError(t, err)
+					repeatedInstance := &nvidiav1alpha1.NVIDIADriver{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), repeatedInstance))
+					require.Equal(t, instance.Status, repeatedInstance.Status)
+
+					// Passing validation must not hide an unready driver pod, and readiness must recover.
+					for _, syncStatus := range []state.SyncState{state.SyncStateNotReady, state.SyncStateReady} {
+						manager.results.Status = syncStatus
+						result, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+							NamespacedName: types.NamespacedName{Name: driver.Name},
+						})
+						require.NoError(t, err)
+						require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), repeatedInstance))
+						require.Equal(t, nvidiav1alpha1.State(syncStatus), repeatedInstance.Status.State)
+						if syncStatus == state.SyncStateNotReady {
+							require.Positive(t, result.RequeueAfter)
+							errorCondition := meta.FindStatusCondition(repeatedInstance.Status.Conditions, conditions.Error)
+							require.NotNil(t, errorCondition)
+							require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+							require.Equal(t, conditions.DriverNotReady, errorCondition.Reason)
+							require.True(t, meta.IsStatusConditionFalse(repeatedInstance.Status.Conditions, conditions.Ready))
+						} else {
+							require.Zero(t, result.RequeueAfter)
+							require.True(t, meta.IsStatusConditionTrue(repeatedInstance.Status.Conditions, conditions.Ready))
+							require.True(t, meta.IsStatusConditionFalse(repeatedInstance.Status.Conditions, conditions.Error))
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
@@ -500,4 +679,162 @@ func TestEnqueueNVIDIADriverReconcilersDedupesEventDriver(t *testing.T) {
 
 	require.Len(t, requests, 1)
 	require.Equal(t, "default/driver-a", requests[0].String())
+}
+
+func TestNVIDIADriverNodeUpdateRequiresReconcile(t *testing.T) {
+	const gpuLabel = "feature.node.kubernetes.io/pci-10de.present"
+	const selectorLabel = "example.com/pool"
+	base := map[string]string{gpuLabel: "true", consts.NVIDIADriverOwnerLabel: "default"}
+
+	tests := map[string]struct {
+		oldLabels      map[string]string
+		newLabels      map[string]string
+		deletingDriver bool
+		listError      bool
+		wantReconcile  bool
+		wantList       bool
+	}{
+		"unrelated label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "1"}),
+			newLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "2"}),
+			wantReconcile: false,
+			wantList:      true,
+		},
+		"labels unchanged": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base),
+			wantReconcile: false,
+			wantList:      false,
+		},
+		"non-GPU node label changed": {
+			oldLabels:     map[string]string{selectorLabel: "a"},
+			newLabels:     map[string]string{selectorLabel: "b"},
+			wantReconcile: false,
+			wantList:      false,
+		},
+		"GPU label removed": {
+			oldLabels:     base,
+			newLabels:     map[string]string{consts.NVIDIADriverOwnerLabel: "default"},
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"owner label changed": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{consts.NVIDIADriverOwnerLabel: "pool-driver"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"gpu.present label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{consts.GPUPresentLabel: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{consts.GPUPresentLabel: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"driver deploy label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{driverDeployLabelKey: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{driverDeployLabelKey: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"vGPU manager deploy label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{vgpuManagerDeployLabelKey: "true"}),
+			newLabels:     mergeLabels(base, map[string]string{vgpuManagerDeployLabelKey: "false"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS version label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{nfdOSVersionIDLabelKey: "22.04"}),
+			newLabels:     mergeLabels(base, map[string]string{nfdOSVersionIDLabelKey: "24.04"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS major version label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{"feature.node.kubernetes.io/system-os_release.VERSION_ID.major": "9"}),
+			newLabels:     mergeLabels(base, map[string]string{"feature.node.kubernetes.io/system-os_release.VERSION_ID.major": "10"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD kernel label changed": {
+			oldLabels:     mergeLabels(base, map[string]string{nfdKernelLabelKey: "6.8.0-1"}),
+			newLabels:     mergeLabels(base, map[string]string{nfdKernelLabelKey: "6.8.0-2"}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"NFD OS label added with an empty value": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{nfdOSReleaseIDLabelKey: ""}),
+			wantReconcile: true,
+			wantList:      false,
+		},
+		"selector label of a driver that does not own the node added": {
+			oldLabels:     base,
+			newLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label removed": {
+			oldLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			newLabels:     base,
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label value changed": {
+			oldLabels:     mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			newLabels:     mergeLabels(base, map[string]string{selectorLabel: "b"}),
+			wantReconcile: true,
+			wantList:      true,
+		},
+		"selector label of a deleting driver added": {
+			oldLabels:      base,
+			newLabels:      mergeLabels(base, map[string]string{selectorLabel: "a"}),
+			deletingDriver: true,
+			wantReconcile:  true,
+			wantList:       true,
+		},
+		"list failure passes the update on": {
+			oldLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "1"}),
+			newLabels:     mergeLabels(base, map[string]string{"example.com/heartbeat": "2"}),
+			listError:     true,
+			wantReconcile: true,
+			wantList:      true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+			defaultDriver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{Default: true},
+			}
+			poolDriver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "pool-driver"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{selectorLabel: "a"}},
+			}
+			if tc.deletingDriver {
+				now := metav1.Now()
+				poolDriver.DeletionTimestamp = &now
+				poolDriver.Finalizers = []string{"test-finalizer"}
+			}
+			listCalls := 0
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(defaultDriver, poolDriver).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						listCalls++
+						if tc.listError {
+							return errors.New("list failed")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).Build()
+			r := &NVIDIADriverReconciler{Client: fakeClient}
+			oldNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node", Labels: tc.oldLabels}}
+			newNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-node", Labels: tc.newLabels}}
+
+			require.Equal(t, tc.wantReconcile, r.nodeUpdateRequiresReconcile(context.Background(), oldNode, newNode))
+			require.Equal(t, tc.wantList, listCalls > 0)
+		})
+	}
 }

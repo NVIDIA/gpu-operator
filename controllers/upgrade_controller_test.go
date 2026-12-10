@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/go-logr/logr"
 	promcli "github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,7 +130,9 @@ type fakeUpgradeStateManager struct {
 	buildLabels     map[string]string
 	daemonSets      []*appsv1.DaemonSet
 	selectedDSNames []string
+	buildFilters    []upgrade.DaemonSetFilter
 	applyCalls      int
+	appliedState    *upgrade.ClusterUpgradeState
 	appliedPolicies []*upgrade_v1alpha1.DriverUpgradePolicySpec
 }
 
@@ -160,28 +161,39 @@ func (f *fakeUpgradeStateManager) WithRestartOnlyPredicate(upgrade.RestartOnlyPr
 	return f
 }
 
-func (f *fakeUpgradeStateManager) BuildState(_ context.Context, namespace string, driverLabels map[string]string) (*upgrade.ClusterUpgradeState, error) {
+func (f *fakeUpgradeStateManager) BuildState(_ context.Context, namespace string, driverLabels map[string]string, filters ...upgrade.DaemonSetFilter) (*upgrade.ClusterUpgradeState, error) {
 	f.buildCalls++
 	f.buildNamespace = namespace
 	f.buildLabels = driverLabels
+	f.buildFilters = filters
 	f.selectedDSNames = nil
 	selector := labels.Set(driverLabels).AsSelector()
 	for _, daemonSet := range f.daemonSets {
-		if selector.Matches(labels.Set(daemonSet.Labels)) {
+		if !selector.Matches(labels.Set(daemonSet.Labels)) {
+			continue
+		}
+		selected := true
+		for _, filter := range filters {
+			if !filter(daemonSet) {
+				selected = false
+				break
+			}
+		}
+		if selected {
 			f.selectedDSNames = append(f.selectedDSNames, daemonSet.Name)
 		}
 	}
 	return &f.state, nil
 }
 
-func (f *fakeUpgradeStateManager) ApplyState(_ context.Context, _ *upgrade.ClusterUpgradeState, upgradePolicy *upgrade_v1alpha1.DriverUpgradePolicySpec) error {
+func (f *fakeUpgradeStateManager) ApplyState(_ context.Context, state *upgrade.ClusterUpgradeState, upgradePolicy *upgrade_v1alpha1.DriverUpgradePolicySpec) error {
 	f.applyCalls++
+	f.appliedState = state
 	f.appliedPolicies = append(f.appliedPolicies, upgradePolicy)
 	return nil
 }
 
-// newTestOperatorMetrics builds the gauges the upgrade reconciler touches without
-// registering them; InitOperatorMetrics panics when registered twice per binary.
+// newTestOperatorMetrics builds only the gauges the upgrade reconciler touches.
 func newTestOperatorMetrics() *OperatorMetrics {
 	newGauge := func(name string) promcli.Gauge {
 		return promcli.NewGauge(promcli.GaugeOpts{Name: name})
@@ -211,7 +223,6 @@ func newTestUpgradeReconciler(t *testing.T, objs ...client.Object) (*UpgradeReco
 	stateManager := &fakeUpgradeStateManager{state: upgrade.NewClusterUpgradeState()}
 	r := &UpgradeReconciler{
 		Client:            fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(),
-		Log:               logr.Discard(),
 		Scheme:            scheme,
 		StateManager:      stateManager,
 		OperatorMetrics:   newTestOperatorMetrics(),
@@ -283,6 +294,7 @@ func TestUpgradeReconcileNVIDIADriverWithoutClusterPolicy(t *testing.T) {
 	assert.Equal(t, 1, stateManager.buildCalls)
 	assert.Equal(t, testOperatorNamespace, stateManager.buildNamespace)
 	assert.Equal(t, map[string]string{AppComponentLabelKey: DriverAppComponentLabelValue}, stateManager.buildLabels)
+	assert.Empty(t, stateManager.buildFilters)
 
 	require.Len(t, stateManager.appliedPolicies, 1)
 	assert.True(t, stateManager.appliedPolicies[0].AutoUpgrade, "nil upgradePolicy must default to autoUpgrade enabled")
@@ -314,21 +326,97 @@ func TestUpgradeReconcileNVIDIADriverAutoUpgradeDisabledScope(t *testing.T) {
 }
 
 func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {
-	t.Run("legacy driver selects all driver daemonsets", func(t *testing.T) {
-		for _, tt := range []struct {
-			name          string
-			openshift     string
-			driverToolkit bool
-			expectedDS    []string
+	// Set the driver label prefix before constructing test nodes.
+	upgrade.SetDriverName("gpu")
+	componentLabel := map[string]string{"app.kubernetes.io/component": "nvidia-driver"}
+	requeue := ctrl.Result{RequeueAfter: plannedRequeueInterval}
+
+	testCases := map[string]struct {
+		openshift          string
+		dtkEnabled         bool
+		sandbox            bool
+		useNvidiaDriverCRD bool
+		wantResult         ctrl.Result
+		wantBuildLabels    map[string]string
+		wantApplyCalls     int
+		wantLabelRemoved   bool
+	}{
+		"before first ClusterPolicy reconcile": {
+			wantResult:      requeue,
+			wantBuildLabels: componentLabel,
+			wantApplyCalls:  1,
+		},
+		"OpenShift with DTK enabled": {
+			openshift:       "4.17",
+			dtkEnabled:      true,
+			wantResult:      requeue,
+			wantBuildLabels: componentLabel,
+			wantApplyCalls:  1,
+		},
+		"OpenShift without DTK": {
+			openshift:       "4.17",
+			wantResult:      requeue,
+			wantBuildLabels: componentLabel,
+			wantApplyCalls:  1,
+		},
+		"sandbox workloads clean up and skip": {
+			sandbox:          true,
+			wantResult:       ctrl.Result{},
+			wantLabelRemoved: true,
+		},
+		"useNvidiaDriverCRD takes the NVIDIADriver path": {
+			useNvidiaDriverCRD: true,
+			wantResult:         requeue,
+			wantBuildLabels:    componentLabel,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			prevOpenshift, prevDTK := clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled
+			t.Cleanup(func() {
+				clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled = prevOpenshift, prevDTK
+			})
+			clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled = tc.openshift, tc.dtkEnabled
+
+			cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
+			cp.Spec.Driver.UpgradePolicy = &upgrade_v1alpha1.DriverUpgradePolicySpec{AutoUpgrade: true}
+			cp.Spec.SandboxWorkloads.Enabled = &tc.sandbox
+			cp.Spec.Driver.UseNvidiaDriverCRD = &tc.useNvidiaDriverCRD
+			node := nodeWithUpgradeState("node-1", "")
+			nvd := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "gpu-driver"}}
+			r, stateManager := newTestUpgradeReconciler(t, cp, node, nvd)
+
+			result, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantResult, result)
+			assert.Equal(t, tc.wantBuildLabels, stateManager.buildLabels)
+			assert.Equal(t, tc.wantApplyCalls, stateManager.applyCalls)
+
+			updated := &corev1.Node{}
+			require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: node.Name}, updated))
+			if tc.wantLabelRemoved {
+				assert.NotContains(t, updated.Labels, upgrade.GetUpgradeStateLabelKey())
+			} else {
+				assert.Contains(t, updated.Labels, upgrade.GetUpgradeStateLabelKey())
+			}
+		})
+	}
+
+	t.Run("selects ClusterPolicy driver DaemonSets and filters NVIDIADriver leftovers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			openshift string
+			dtk       bool
 		}{
-			{name: "before cluster policy initialization", expectedDS: []string{"cluster-policy-driver", "driver-toolkit-4.19"}},
-			{name: "OpenShift Driver Toolkit", openshift: "4.19", driverToolkit: true, expectedDS: []string{"cluster-policy-driver", "driver-toolkit-4.19"}},
+			{name: "before ClusterPolicy initialization"},
+			{name: "OpenShift Driver Toolkit", openshift: "4.19", dtk: true},
 		} {
-			t.Run(tt.name, func(t *testing.T) {
+			t.Run(tc.name, func(t *testing.T) {
 				previousOpenShift := clusterPolicyCtrl.openshift
 				previousDriverToolkit := clusterPolicyCtrl.ocpDriverToolkit.enabled
-				clusterPolicyCtrl.openshift = tt.openshift
-				clusterPolicyCtrl.ocpDriverToolkit.enabled = tt.driverToolkit
+				clusterPolicyCtrl.openshift = tc.openshift
+				clusterPolicyCtrl.ocpDriverToolkit.enabled = tc.dtk
 				t.Cleanup(func() {
 					clusterPolicyCtrl.openshift = previousOpenShift
 					clusterPolicyCtrl.ocpDriverToolkit.enabled = previousDriverToolkit
@@ -337,56 +425,66 @@ func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {
 				cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
 				cp.Spec.Driver.UpgradePolicy = &upgrade_v1alpha1.DriverUpgradePolicySpec{AutoUpgrade: true}
 				r, stateManager := newTestUpgradeReconciler(t, cp)
+				managedDriverLabels := map[string]string{
+					"app.kubernetes.io/component": "nvidia-driver",
+					DriverLabelKey:                DriverLabelValue,
+				}
+				dtkDriverLabels := map[string]string{
+					"app.kubernetes.io/component": "nvidia-driver",
+					DriverLabelKey:                "nvidia-driver-daemonset-openshift-4.19",
+				}
+				nvidiaDriverOwner := true
 				stateManager.daemonSets = []*appsv1.DaemonSet{
-					{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy-driver", Labels: map[string]string{
-						AppComponentLabelKey: DriverAppComponentLabelValue,
-						DriverLabelKey:       DriverLabelValue,
-					}}},
-					{ObjectMeta: metav1.ObjectMeta{Name: "driver-toolkit-4.19", Labels: map[string]string{
-						AppComponentLabelKey: DriverAppComponentLabelValue,
-						DriverLabelKey:       "nvidia-driver-daemonset-openshift-4.19",
-					}}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy-driver", Labels: managedDriverLabels}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "driver-toolkit-4.19", Labels: dtkDriverLabels}},
 					{ObjectMeta: metav1.ObjectMeta{Name: "unrelated-toolkit", Labels: map[string]string{
-						AppComponentLabelKey: "nvidia-container-toolkit",
+						"app.kubernetes.io/component": "nvidia-container-toolkit",
 					}}},
+					{ObjectMeta: metav1.ObjectMeta{
+						Name:   "stale-nvidia-driver",
+						Labels: map[string]string{"app.kubernetes.io/component": "nvidia-driver"},
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: nvidiav1alpha1.SchemeGroupVersion.String(),
+							Kind:       "NVIDIADriver",
+							Name:       "gpu-driver",
+							Controller: &nvidiaDriverOwner,
+						}},
+					}},
 				}
 
 				result, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
 				require.NoError(t, err)
 				assert.Equal(t, plannedRequeueInterval, result.RequeueAfter)
-				assert.Equal(t, map[string]string{AppComponentLabelKey: DriverAppComponentLabelValue}, stateManager.buildLabels)
-				assert.ElementsMatch(t, tt.expectedDS, stateManager.selectedDSNames)
+				assert.Equal(t, map[string]string{"app.kubernetes.io/component": "nvidia-driver"}, stateManager.buildLabels)
+				assert.ElementsMatch(t, []string{"cluster-policy-driver", "driver-toolkit-4.19"}, stateManager.selectedDSNames)
+				assert.Len(t, stateManager.buildFilters, 1)
 				assert.Equal(t, 1, stateManager.applyCalls)
 			})
 		}
 	})
+}
+func TestUpgradeReconcileClusterPolicyFiltersNVIDIADriverDaemonSets(t *testing.T) {
+	ownedDaemonSet := func(apiVersion, kind string) *appsv1.DaemonSet {
+		isController := true
+		return &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "owner", Controller: &isController}},
+		}}
+	}
+	cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
+	cp.Spec.Driver.UpgradePolicy = &upgrade_v1alpha1.DriverUpgradePolicySpec{AutoUpgrade: true}
+	r, stateManager := newTestUpgradeReconciler(t, cp)
 
-	t.Run("sandbox workloads clean up and skip", func(t *testing.T) {
-		cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
-		enabled := true
-		cp.Spec.SandboxWorkloads.Enabled = &enabled
-		node := nodeWithUpgradeState("node-1", "")
-		r, stateManager := newTestUpgradeReconciler(t, cp, node)
+	_, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
+	require.NoError(t, err)
+	require.Equal(t, 1, stateManager.applyCalls)
+	require.Len(t, stateManager.buildFilters, 1)
+	filter := stateManager.buildFilters[0]
+	assert.True(t, filter(ownedDaemonSet(gpuv1.SchemeGroupVersion.String(), "ClusterPolicy")))
+	assert.False(t, filter(ownedDaemonSet(nvidiav1alpha1.SchemeGroupVersion.String(), "NVIDIADriver")))
+	assert.True(t, filter(&appsv1.DaemonSet{}))
+	assert.True(t, filter(ownedDaemonSet("other.example.com/v1alpha1", "NVIDIADriver")))
 
-		result, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
-		require.NoError(t, err)
-		assert.Equal(t, ctrl.Result{}, result)
-		assert.Zero(t, stateManager.buildCalls)
-
-		updated := &corev1.Node{}
-		require.NoError(t, r.Get(context.Background(), types.NamespacedName{Name: node.Name}, updated))
-		assert.NotContains(t, updated.Labels, upgrade.GetUpgradeStateLabelKey())
-	})
-
-	t.Run("useNvidiaDriverCRD takes the NVIDIADriver path", func(t *testing.T) {
-		cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
-		useCRD := true
-		cp.Spec.Driver.UseNvidiaDriverCRD = &useCRD
-		nvd := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "gpu-driver"}}
-		r, stateManager := newTestUpgradeReconciler(t, cp, nvd)
-
-		_, err := r.Reconcile(context.Background(), upgradeSingletonRequest())
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{AppComponentLabelKey: DriverAppComponentLabelValue}, stateManager.buildLabels)
-	})
+	nonController := ownedDaemonSet(nvidiav1alpha1.SchemeGroupVersion.String(), "NVIDIADriver")
+	nonController.OwnerReferences[0].Controller = nil
+	assert.True(t, filter(nonController))
 }

@@ -1141,6 +1141,10 @@ type DCGMExporterMetricsConfig struct {
 
 // DCGMExporterServiceConfig defines the configuration options for the Kubernetes Service deployed for DCGM Exporter
 type DCGMExporterServiceConfig struct {
+	// Annotations adds custom annotations to the DCGM Exporter Service.
+	// Custom annotations override defaults with the same key.
+	Annotations map[string]string `json:"annotations,omitempty"`
+
 	// Type represents the ServiceType which describes ingress methods for a service
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ServiceType for the DCGM Exporter K8s Service"
@@ -2032,7 +2036,7 @@ type ClusterPolicyStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.state`,priority=0
-// +kubebuilder:printcolumn:name="Age",type=string,JSONPath=`.metadata.creationTimestamp`,priority=0
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,priority=0
 
 // ClusterPolicy is the Schema for the clusterpolicies API
 type ClusterPolicy struct {

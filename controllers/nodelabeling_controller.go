@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -113,15 +114,12 @@ func (r nodeLabelUpdateReasons) needsUpdate() bool {
 
 // getNodeLabelUpdateReasons collects changes that can affect GPU labels or driver pool membership.
 func (r *NodeLabelingReconciler) getNodeLabelUpdateReasons(ctx context.Context, nodeName string, oldLabels, newLabels map[string]string) (nodeLabelUpdateReasons, error) {
-	oldGPUWorkloadConfig, _ := getWorkloadConfig(oldLabels, true)
-	newGPUWorkloadConfig, _ := getWorkloadConfig(newLabels, true)
-
 	reasons := nodeLabelUpdateReasons{
 		gpuCommonLabelMissing:        hasGPULabels(newLabels) && !hasCommonGPULabel(newLabels),
 		gpuCommonLabelOutdated:       !hasGPULabels(newLabels) && hasCommonGPULabel(newLabels),
 		gpuCommonLabelChanged:        oldLabels[commonGPULabelKey] != newLabels[commonGPULabelKey],
 		commonOperandsLabelChanged:   hasOperandsDisabled(oldLabels) != hasOperandsDisabled(newLabels),
-		gpuWorkloadConfigChanged:     oldGPUWorkloadConfig != newGPUWorkloadConfig,
+		gpuWorkloadConfigChanged:     oldLabels[gpuWorkloadConfigLabelKey] != newLabels[gpuWorkloadConfigLabelKey],
 		migCapableLabelChanged:       hasMIGCapableGPU(oldLabels) != hasMIGCapableGPU(newLabels),
 		osTreeLabelChanged:           oldLabels[nfdOSTreeVersionLabelKey] != newLabels[nfdOSTreeVersionLabelKey],
 		nvidiaDriverOwnerLabelChange: oldLabels[consts.NVIDIADriverOwnerLabel] != newLabels[consts.NVIDIADriverOwnerLabel],
@@ -131,27 +129,12 @@ func (r *NodeLabelingReconciler) getNodeLabelUpdateReasons(ctx context.Context, 
 		return reasons, nil
 	}
 
-	// A node can enter another driver's pool even when its current owner is
-	// the default driver or it has no owner, so inspect every live selector.
-	drivers := &nvidiav1alpha1.NVIDIADriverList{}
-	if err := r.List(ctx, drivers); err != nil {
+	changed, err := nvidiaDriverSelectorLabelsChanged(ctx, r.Client, oldLabels, newLabels, false)
+	if err != nil {
 		r.Log.Error(err, "failed to list NVIDIADrivers for node label update", "node", nodeName)
 		return reasons, err
 	}
-	for _, driver := range drivers.Items {
-		if driver.HasDeletionTimestamp() {
-			continue
-		}
-		for key := range driver.Spec.NodeSelector {
-			oldValue, oldPresent := oldLabels[key]
-			newValue, newPresent := newLabels[key]
-			if oldValue != newValue || oldPresent != newPresent {
-				reasons.nvidiaDriverNodeSelectorLabelChanged = true
-				return reasons, nil
-			}
-		}
-	}
-
+	reasons.nvidiaDriverNodeSelectorLabelChanged = changed
 	return reasons, nil
 }
 
@@ -190,14 +173,15 @@ func (r *NodeLabelingReconciler) nodeUpdateRequiresReconcile(ctx context.Context
 
 // Reconcile applies GPU-Operator related labels and annotations to all cluster nodes.
 func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	r.Log.Info("Reconciling node labels")
+	logger := log.FromContext(ctx)
+	logger.Info("Reconciling node labels")
 
 	clusterPolicy, gpuCluster, err := resolveActiveConfig(ctx, r.Client)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if clusterPolicy == nil && gpuCluster == nil {
-		r.Log.Info("No ClusterPolicy or GPUCluster CR exists, skipping node labeling")
+		logger.Info("No ClusterPolicy or GPUCluster CR exists, skipping node labeling")
 		return reconcile.Result{}, nil
 	}
 	// TODO: allow both CRs to co-exist
@@ -210,13 +194,13 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		namespace:     r.Namespace,
 		clusterPolicy: clusterPolicy,
 		gpuCluster:    gpuCluster,
-		logger:        r.Log,
+		logger:        logger,
 	}
 
 	gpuLabelUpdateResult, err := nlc.labelGPUNodes(ctx)
 	if err != nil {
 		if gpuLabelUpdateResult.totalPatchedNodeCount > 0 {
-			r.Log.Error(err, "GPU node label update failed after partially updating nodes",
+			logger.Error(err, "GPU node label update failed after partially updating nodes",
 				"totalPatchedNodeCount", gpuLabelUpdateResult.totalPatchedNodeCount,
 				"gpuDiscoveryStateChangedNodeCount", gpuLabelUpdateResult.gpuDiscoveryStateChangedNodeCount,
 			)
@@ -224,7 +208,7 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcile.Result{}, err
 	}
 	if gpuLabelUpdateResult.gpuDiscoveryStateChangedNodeCount > 0 {
-		r.Log.V(consts.LogLevelDebug).Info("GPU discovery state used by owner assignment updated; dependent node label operations will run after the node update event",
+		logger.V(consts.LogLevelDebug).Info("GPU discovery state used by owner assignment updated; dependent node label operations will run after the node update event",
 			"totalPatchedNodeCount", gpuLabelUpdateResult.totalPatchedNodeCount,
 			"gpuDiscoveryStateChangedNodeCount", gpuLabelUpdateResult.gpuDiscoveryStateChangedNodeCount,
 		)
@@ -332,18 +316,21 @@ func (nlc *nodeLabelingController) updateGPUStateLabels(ctx context.Context, lab
 	cp := nlc.clusterPolicy
 	sandboxEnabled := cp != nil && cp.Spec.SandboxWorkloads.IsEnabled()
 	sandboxMode := ""
-	if cp != nil {
+	workloadConfig := gpuWorkloadConfigContainer
+	if sandboxEnabled {
 		sandboxMode = cp.Spec.SandboxWorkloads.Mode
+		defaultWorkloadConfig := getDefaultWorkloadConfig(&cp.Spec.SandboxWorkloads)
+		var err error
+		workloadConfig, err = getWorkloadConfig(labels, sandboxEnabled, defaultWorkloadConfig)
+		if err != nil {
+			nlc.logger.Info("WARNING: failed to get GPU workload config for node; using default",
+				"NodeName", nodeName, "SandboxEnabled", sandboxEnabled,
+				"Error", err, "defaultGPUWorkloadConfig", defaultWorkloadConfig)
+		}
 	}
 
-	config, err := getWorkloadConfig(labels, sandboxEnabled)
-	if err != nil {
-		nlc.logger.Info("WARNING: failed to get GPU workload config for node; using default",
-			"NodeName", nodeName, "SandboxEnabled", sandboxEnabled,
-			"Error", err, "defaultGPUWorkloadConfig", defaultGPUWorkloadConfig)
-	}
 	gpuWorkloadConfig := &gpuWorkloadConfiguration{
-		config:      config,
+		config:      workloadConfig,
 		sandboxMode: sandboxMode,
 		node:        nodeName,
 		log:         nlc.logger,
@@ -691,7 +678,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 	}
 
 	c, err := controller.New("node-labeling-controller", mgr, controller.Options{
-		Reconciler:              r,
+		Reconciler:              newLoggingReconciler(r),
 		MaxConcurrentReconciles: 1,
 		RateLimiter:             workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](minDelayCR, maxDelayCR),
 	})

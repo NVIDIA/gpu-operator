@@ -17,13 +17,15 @@
 # To re-generate a bundle for another specific version without changing the standard setup, you can:
 # - use the VERSION as arg of the bundle target (e.g make bundle VERSION=0.0.2)
 # - use environment variables to overwrite this value (e.g export VERSION=0.0.2)
-VERSION ?= v26.7.2
+VERSION ?= v26.7.3
 
-GOLANG_VERSION ?= 1.27.2
+GOLANG_VERSION ?= 1.27.5
 
 GOLANGCI_LINT_VERSION ?= v2.14.0
 
 REGCTL_VERSION ?= v0.11.5
+
+OPERATOR_SDK_VERSION ?= v1.4.0
 
 GIT_COMMIT ?= $(shell git describe --match="" --dirty --long --always 2> /dev/null || echo "")
 GIT_COMMIT_SHA_FULL ?= $(shell git describe --match="" --dirty --long --always --abbrev=40 2> /dev/null || echo "")

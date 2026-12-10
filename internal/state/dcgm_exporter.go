@@ -18,6 +18,7 @@ package state
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -39,7 +40,7 @@ const (
 	// hostengine Service (manifests/state-dcgm/0600_service.yaml).
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
-	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/dcp-metrics-included.csv"
+	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
 	dcgmExporterCustomCollectors      = "/etc/dcgm-exporter/dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
@@ -111,7 +112,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
+	serviceAnnotations := map[string]string{"prometheus.io/scrape": "true"}
 	if spec.ServiceSpec != nil {
+		maps.Copy(serviceAnnotations, spec.ServiceSpec.Annotations)
 		if spec.ServiceSpec.Type != "" {
 			serviceType = string(spec.ServiceSpec.Type)
 		}
@@ -138,6 +141,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		MetricsConfigName:            metricsConfigName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
+		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
