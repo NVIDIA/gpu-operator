@@ -20,11 +20,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
@@ -75,8 +77,8 @@ type ClusterUpgradeStateManagerImpl struct {
 // NewClusterUpgradeStateManager creates a new instance of ClusterUpgradeStateManagerImpl.
 // k8sClient is used for all controller-runtime reads and writes, and can be a cached client.
 // Its scheme must include the types in Scheme, because requestor mode creates and patches
-// NodeMaintenance objects. Cache transforms need to preserve Node Spec.Unschedulable and
-// the Ready condition.
+// NodeMaintenance objects. Cache transforms need to preserve Node Spec.Unschedulable,
+// Spec.Taints and the Ready condition.
 // After each node update, the manager waits up to 10 s until k8sClient shows the change.
 // If the cache is more than 10 s behind, the next pass can start one more upgrade than
 // maxUnavailable allows for each wait that times out.
@@ -131,7 +133,7 @@ func (m *ClusterUpgradeStateManagerImpl) BuildState(ctx context.Context, namespa
 	}
 
 	// Unrelated DaemonSets may be scaling down or terminating. Exclude them before
-	// comparing desired pod counts so they cannot block the caller's upgrades.
+	// counting missing driver pods, so that they do not use the caller's upgrade slots.
 	for uid, ds := range daemonSets {
 		for _, filter := range filters {
 			if filter != nil && !filter(ds) {
@@ -156,12 +158,13 @@ func (m *ClusterUpgradeStateManagerImpl) BuildState(ctx context.Context, namespa
 	}
 
 	podsByOwner := m.GetPodsByDSOwner(daemonSets, podList.Items)
+	orphanedPodNodes := boundNodes(podsByOwner[NoOwner])
 	filteredPodList := []corev1.Pod{}
 	for _, ds := range daemonSets {
 		dsPods := podsByOwner[ds.UID]
-		if int(ds.Status.DesiredNumberScheduled) != len(dsPods) {
-			m.Log.V(consts.LogLevelInfo).Info("Driver DaemonSet has Unscheduled pods", "name", ds.Name)
-			return nil, fmt.Errorf("driver DaemonSet should not have Unscheduled pods")
+		upgradeState.DriverDaemonSets[ds.UID] = ds
+		if missing := m.countMissingDriverPods(ds, dsPods, orphanedPodNodes); missing > 0 {
+			upgradeState.NodesWithMissingDriverPods[ds.UID] = missing
 		}
 		filteredPodList = append(filteredPodList, dsPods...)
 	}
@@ -171,29 +174,161 @@ func (m *ClusterUpgradeStateManagerImpl) BuildState(ctx context.Context, namespa
 
 	upgradeStateLabel := GetUpgradeStateLabelKey()
 
-	for i := range filteredPodList {
-		pod := &filteredPodList[i]
+	for _, pod := range m.driverPodPerNode(filteredPodList) {
 		var ownerDaemonSet *appsv1.DaemonSet
 		owner := metav1.GetControllerOfNoCopy(pod)
 		if owner != nil {
 			ownerDaemonSet = daemonSets[owner.UID]
 		}
-		// Check if pod is already scheduled to a Node
-		if pod.Spec.NodeName == "" && pod.Status.Phase == corev1.PodPending {
-			m.Log.V(consts.LogLevelDebug).Info("Driver Pod has no NodeName, skipping", "pod", pod.Name)
+		nodeState, err := m.buildNodeUpgradeState(ctx, pod, ownerDaemonSet)
+		if k8serrors.IsNotFound(err) {
+			m.Log.V(consts.LogLevelInfo).Info("Node of driver pod does not exist, skipping pod",
+				"pod", pod.Name, "node", pod.Spec.NodeName)
 			continue
 		}
-		nodeState, err := m.buildNodeUpgradeState(ctx, pod, ownerDaemonSet)
 		if err != nil {
 			m.Log.V(consts.LogLevelError).Error(err, "Failed to build node upgrade state for pod", "pod", pod.Name)
 			return nil, err
 		}
 		nodeStateLabel := nodeState.Node.Labels[upgradeStateLabel]
+		if ownerDaemonSet != nil &&
+			(nodeStateLabel == UpgradeStateUpgradeRequired || nodeStateLabel == UpgradeStatePodRestartRequired) {
+			tolerations := slices.Concat(ownerDaemonSet.Spec.Template.Spec.Tolerations,
+				daemonSetDefaultTolerations(pod))
+			nodeState.UntoleratedTaint = untoleratedTaint(m.Log, nodeState.Node.Spec.Taints, tolerations)
+		}
 		upgradeState.NodeStates[nodeStateLabel] = append(
 			upgradeState.NodeStates[nodeStateLabel], nodeState)
 	}
 
 	return &upgradeState, nil
+}
+
+// countMissingDriverPods returns the number of desired nodes of ds that have no driver pod bound to them.
+// It counts distinct nodes, not pods, and a misscheduled pod does not count for a desired node.
+func (m *ClusterUpgradeStateManagerImpl) countMissingDriverPods(ds *appsv1.DaemonSet, dsPods []corev1.Pod,
+	orphanedPodNodes map[string]bool) int {
+	nodesWithPod := boundNodes(dsPods)
+	desiredNodesWithPod := max(len(nodesWithPod)-int(ds.Status.NumberMisscheduled), 0)
+	missing := int(ds.Status.DesiredNumberScheduled) - desiredNodesWithPod
+
+	// A node can still run an orphaned driver pod. This occurs when an operator deletes the old driver DaemonSet
+	// with orphan propagation, for example when gpu-operator switches from ClusterPolicy to NVIDIADriver.
+	// The orphaned pod runs until the upgrade deletes it. Until then, the pod anti-affinity of ds keeps its
+	// new pod for the node Pending. NodeStates has already tracked the node through the orphaned pod.
+	// Do not count the node again as "missing" when a Pending pod of ds waits for it.
+	waitingOrphanedPodNodes := make(map[string]bool)
+	for i := range dsPods {
+		node := pendingPodNode(&dsPods[i])
+		if orphanedPodNodes[node] && !nodesWithPod[node] {
+			waitingOrphanedPodNodes[node] = true
+		}
+	}
+	missing -= len(waitingOrphanedPodNodes)
+
+	if int(ds.Status.DesiredNumberScheduled) != len(dsPods) || len(nodesWithPod) != len(dsPods) {
+		m.Log.V(consts.LogLevelInfo).Info("Driver DaemonSet pod count differs from desired",
+			"name", ds.Name, "desired", ds.Status.DesiredNumberScheduled,
+			"pods", len(dsPods), "nodesWithPod", len(nodesWithPod),
+			"misscheduled", ds.Status.NumberMisscheduled,
+			"waitingOrphanedPodNodes", len(waitingOrphanedPodNodes))
+	}
+	return missing
+}
+
+// boundNodes returns the names of the nodes that the pods are bound to.
+func boundNodes(pods []corev1.Pod) map[string]bool {
+	nodes := make(map[string]bool, len(pods))
+	for i := range pods {
+		if pods[i].Spec.NodeName != "" {
+			nodes[pods[i].Spec.NodeName] = true
+		}
+	}
+	return nodes
+}
+
+// pendingPodNode returns the node of an unbound Pending DaemonSet pod, or an empty string.
+// The DaemonSet controller assigns each pod that it creates to one node with the required node affinity
+// "metadata.name In [<node>]". The DaemonSet controller reads the node in the same way
+// (GetTargetNodeName in k8s.io/kubernetes/pkg/controller/daemon/util).
+func pendingPodNode(pod *corev1.Pod) string {
+	// A bound, running or terminating pod does not wait for a node.
+	if pod.Spec.NodeName != "" || pod.Status.Phase != corev1.PodPending || pod.DeletionTimestamp != nil {
+		return ""
+	}
+	affinity := pod.Spec.Affinity
+	if affinity == nil || affinity.NodeAffinity == nil ||
+		affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return ""
+	}
+	for _, term := range affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		for _, field := range term.MatchFields {
+			if field.Key == metav1.ObjectNameField && field.Operator == corev1.NodeSelectorOpIn &&
+				len(field.Values) == 1 {
+				return field.Values[0]
+			}
+		}
+	}
+	return ""
+}
+
+// driverPodPerNode returns one driver pod for each node. It skips unbound pods, because
+// NodesWithMissingDriverPods already counts their nodes. When a driver pod restarts, the new pod can bind
+// before the kubelet removes the old pod. Then driverPodPerNode keeps the pod that is not terminating.
+func (m *ClusterUpgradeStateManagerImpl) driverPodPerNode(pods []corev1.Pod) []*corev1.Pod {
+	result := make([]*corev1.Pod, 0, len(pods))
+	indexByNode := make(map[string]int, len(pods))
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Spec.NodeName == "" {
+			m.Log.V(consts.LogLevelDebug).Info("Driver Pod has no NodeName, skipping", "pod", pod.Name)
+			continue
+		}
+		index, found := indexByNode[pod.Spec.NodeName]
+		if !found {
+			indexByNode[pod.Spec.NodeName] = len(result)
+			result = append(result, pod)
+			continue
+		}
+		kept, skipped := result[index], pod
+		if !kept.DeletionTimestamp.IsZero() && pod.DeletionTimestamp.IsZero() {
+			kept, skipped = pod, kept
+			result[index] = pod
+		}
+		m.Log.V(consts.LogLevelInfo).Info("Node has more than one driver pod, skipping one",
+			"node", pod.Spec.NodeName, "kept", kept.Name, "skipped", skipped.Name)
+	}
+	return result
+}
+
+// daemonSetDefaultTolerations returns the tolerations of pod for node.kubernetes.io taints. The DaemonSet controller
+// adds these to every pod that it creates. The other tolerations of pod can come from an older template, so the
+// new driver pod can lack them.
+func daemonSetDefaultTolerations(pod *corev1.Pod) []corev1.Toleration {
+	var tolerations []corev1.Toleration
+	for _, toleration := range pod.Spec.Tolerations {
+		if strings.HasPrefix(toleration.Key, "node.kubernetes.io/") {
+			tolerations = append(tolerations, toleration)
+		}
+	}
+	return tolerations
+}
+
+// untoleratedTaint returns the first NoSchedule or NoExecute taint that no toleration tolerates, or nil.
+func untoleratedTaint(log logr.Logger, taints []corev1.Taint, tolerations []corev1.Toleration) *corev1.Taint {
+	for i := range taints {
+		taint := &taints[i]
+		if taint.Effect != corev1.TaintEffectNoSchedule && taint.Effect != corev1.TaintEffectNoExecute {
+			continue
+		}
+		tolerated := slices.ContainsFunc(tolerations, func(toleration corev1.Toleration) bool {
+			return toleration.ToleratesTaint(log, taint, true)
+		})
+		if !tolerated {
+			return taint
+		}
+	}
+	return nil
 }
 
 // ApplyState receives a complete cluster upgrade state and, based on upgrade policy, processes each node's state.
@@ -425,7 +560,7 @@ func (m *ClusterUpgradeStateManagerImpl) buildNodeUpgradeState(
 	var nm client.Object
 	node, err := m.NodeUpgradeStateProvider.GetNode(ctx, pod.Spec.NodeName)
 	if err != nil {
-		return nil, fmt.Errorf("unable to get node %s: %v", pod.Spec.NodeName, err)
+		return nil, fmt.Errorf("unable to get node %s: %w", pod.Spec.NodeName, err)
 	}
 
 	if m.opts.Requestor.UseMaintenanceOperator {

@@ -242,6 +242,13 @@ func (r *UpgradeReconciler) reconcileNVIDIADriverUpgrades(ctx context.Context, r
 	// Partition the cluster upgrade state into per-NVIDIADriver buckets by reading the
 	// nvidia.com/gpu-operator.driver.owner label from each node.
 	statesByNVD := make(map[string]*upgrade.ClusterUpgradeState)
+	stateForNVD := func(name string) *upgrade.ClusterUpgradeState {
+		if statesByNVD[name] == nil {
+			s := upgrade.NewClusterUpgradeState()
+			statesByNVD[name] = &s
+		}
+		return statesByNVD[name]
+	}
 	for stateKey, nodeStates := range clusterState.NodeStates {
 		for _, nodeState := range nodeStates {
 			ownerName := nodeState.Node.Labels[gpuconsts.NVIDIADriverOwnerLabel]
@@ -249,12 +256,18 @@ func (r *UpgradeReconciler) reconcileNVIDIADriverUpgrades(ctx context.Context, r
 				reqLogger.V(consts.LogLevelInfo).Info("Node does not have nvidia.com/gpu-operator.driver.owner label, skipping ...", "NodeName", nodeState.Node.Name)
 				continue
 			}
-			if statesByNVD[ownerName] == nil {
-				s := upgrade.NewClusterUpgradeState()
-				statesByNVD[ownerName] = &s
-			}
-			statesByNVD[ownerName].NodeStates[stateKey] = append(statesByNVD[ownerName].NodeStates[stateKey], nodeState)
+			nvdState := stateForNVD(ownerName)
+			nvdState.NodeStates[stateKey] = append(nvdState.NodeStates[stateKey], nodeState)
 		}
+	}
+	// A desired node without a bound driver pod has no node state. Give its count to the NVIDIADriver
+	// that owns the DaemonSet, so that the upgrade counts the node as in progress and unavailable.
+	for uid, missing := range clusterState.NodesWithMissingDriverPods {
+		ds := clusterState.DriverDaemonSets[uid]
+		if !isOwnedByNVIDIADriver(ds) {
+			continue
+		}
+		stateForNVD(metav1.GetControllerOf(ds).Name).NodesWithMissingDriverPods[uid] = missing
 	}
 
 	// Apply the upgrade policy for each NVIDIADriver instance using its partitioned cluster upgrade state
