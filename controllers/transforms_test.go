@@ -1480,8 +1480,8 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 			expected: map[string]string{"prometheus.io/scrape": "true"},
 		},
 		"initialize annotations": {
-			annotations: map[string]string{"prometheus.io/port": "9400"},
-			expected:    map[string]string{"prometheus.io/port": "9400"},
+			annotations: map[string]string{"prometheus.io/port": "9500"},
+			expected:    map[string]string{"prometheus.io/port": "9500"},
 		},
 		"merge custom annotations with defaults": {
 			existing: map[string]string{"prometheus.io/scrape": "true"},
@@ -1503,28 +1503,23 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			for _, serviceSpec := range []*gpuv1.DCGMExporterServiceConfig{nil, {
-				Type:                  corev1.ServiceTypeClusterIP,
-				InternalTrafficPolicy: ptr.To(corev1.ServiceInternalTrafficPolicyLocal),
-			}} {
-				service := &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+			}
+			service = service.DeepCopy()
+			config := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Annotations: map[string]string{"prometheus.io/port": "9600"},
+				},
+			}
+			if tc.annotations != nil {
+				config.DCGMExporter.ServiceSpec = &gpuv1.DCGMExporterServiceConfig{
+					Annotations: tc.annotations,
 				}
-				service = service.DeepCopy()
-				config := &gpuv1.ClusterPolicySpec{
-					DCGMExporter: gpuv1.DCGMExporterSpec{
-						Annotations: tc.annotations,
-						ServiceSpec: serviceSpec,
-					},
-				}
-				for range 2 {
-					require.NoError(t, TransformDCGMExporterService(service, config))
-					assert.Equal(t, tc.expected, service.Annotations)
-					if serviceSpec != nil {
-						assert.Equal(t, serviceSpec.Type, service.Spec.Type)
-						assert.Equal(t, serviceSpec.InternalTrafficPolicy, service.Spec.InternalTrafficPolicy)
-					}
-				}
+			}
+			for range 2 {
+				require.NoError(t, TransformDCGMExporterService(service, config))
+				assert.Equal(t, tc.expected, service.Annotations)
 			}
 		})
 	}

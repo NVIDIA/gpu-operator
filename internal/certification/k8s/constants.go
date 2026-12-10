@@ -20,6 +20,9 @@ const (
 	// GPUNodeSelector selects nodes with NVIDIA GPUs present.
 	GPUNodeSelector = "nvidia.com/gpu.present=true"
 
+	// GPUResourceName is the extended resource the device plugin advertises.
+	GPUResourceName = "nvidia.com/gpu"
+
 	// DriverLabelSelector selects all driver pods/daemonsets in both ClusterPolicy
 	// and NVIDIADriver modes via the standard Kubernetes component label.
 	DriverLabelSelector = "app.kubernetes.io/component=nvidia-driver"

@@ -18,6 +18,7 @@ package state
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -123,7 +124,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	serviceType := "ClusterIP"
 	serviceInternalTrafficPolicy := ""
+	serviceAnnotations := map[string]string{"prometheus.io/scrape": "true"}
 	if spec.ServiceSpec != nil {
+		maps.Copy(serviceAnnotations, spec.ServiceSpec.Annotations)
 		if spec.ServiceSpec.Type != "" {
 			serviceType = string(spec.ServiceSpec.Type)
 		}
@@ -151,6 +154,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		MetricsConfigMountDirectory:  consts.DCGMExporterMetricsConfigDir,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
+		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil

@@ -843,15 +843,15 @@ func setNRIPluginAnnotation(o *metav1.ObjectMeta, cdiConfig *gpuv1.CDIConfigSpec
 }
 
 func TransformDCGMExporterService(obj *corev1.Service, config *gpuv1.ClusterPolicySpec) error {
-	if len(config.DCGMExporter.Annotations) > 0 {
-		if obj.Annotations == nil {
-			obj.Annotations = make(map[string]string)
-		}
-		maps.Copy(obj.Annotations, config.DCGMExporter.Annotations)
-	}
-
 	serviceConfig := config.DCGMExporter.ServiceSpec
 	if serviceConfig != nil {
+		if len(serviceConfig.Annotations) > 0 {
+			if obj.Annotations == nil {
+				obj.Annotations = make(map[string]string)
+			}
+			maps.Copy(obj.Annotations, serviceConfig.Annotations)
+		}
+
 		if len(serviceConfig.Type) > 0 {
 			obj.Spec.Type = serviceConfig.Type
 		}

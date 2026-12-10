@@ -98,13 +98,21 @@ func (t *GDRCopy) Run(ctx context.Context, clients *k8s.Clients, cfg certificati
 	}
 	result.AddDetail("gdrcopy sidecar container found in all eligible driver pods")
 
-	// Step 5: Deploy sample gdrcopy workload on an eligible node
 	// Pick any eligible node to ensure the workload lands where GDRCopy is enabled.
 	var targetNode string
 	for n := range eligibleNodes {
 		targetNode = n
 		break
 	}
+
+	// Step 5: Wait for the device plugin to advertise GPUs again on the target node
+	result.AddDetail("waiting for node %s to advertise allocatable %s", targetNode, k8s.GPUResourceName)
+	if err := clients.WaitForGPUAllocatable(ctx, targetNode, timeout); err != nil {
+		result.Fail("node %s did not advertise allocatable %s: %v", targetNode, k8s.GPUResourceName, err)
+		return result
+	}
+
+	// Step 6: Deploy sample gdrcopy workload on the target node
 	result.AddDetail("deploying sample gdrcopy workload on node %s", targetNode)
 	pod := t.buildGDRCopyTestPod(cfg, targetNode)
 
@@ -197,7 +205,7 @@ func (t *GDRCopy) buildGDRCopyTestPod(cfg certification.Config, nodeName string)
 				Command: []string{"sh", "-c", gdrcopyWorkloadScript},
 				Resources: corev1.ResourceRequirements{
 					Limits: corev1.ResourceList{
-						"nvidia.com/gpu": resource.MustParse("1"),
+						k8s.GPUResourceName: resource.MustParse("1"),
 					},
 				},
 				Env: []corev1.EnvVar{
