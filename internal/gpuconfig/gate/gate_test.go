@@ -32,6 +32,8 @@ import (
 
 const testLoadID = 110711
 
+const DeployLabel = "nvidia.com/gpu.deploy.gpu-config-manager"
+
 var errBoom = errors.New("boom")
 
 type fakeCluster struct {
@@ -93,7 +95,8 @@ func newEnv(t *testing.T) *env {
 	e.store = statefile.New(e.dir)
 	e.g = &Gate{
 		Config: Config{NodeName: "node-1", Namespace: "gpu-operator", ApplierDaemonSet: "applier",
-			Interval: DefaultInterval, NoModuleBound: DefaultNoModuleBound},
+			Interval: DefaultInterval, NoModuleBound: DefaultNoModuleBound,
+			DeployLabel: DeployLabel},
 		Store:   e.store,
 		Cluster: e.cluster,
 		LoadID: func() (uint64, bool, error) {

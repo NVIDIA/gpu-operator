@@ -254,6 +254,9 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 		GPUsHealthcheckPort:           gpusHealthcheckPort,
 		ComputeDomainsHealthcheckPort: computeDomainsHealthcheckPort,
 	}
+	if cr.Spec.GPUConfigManager != nil {
+		renderData.GPUConfigGateEnv = dedupeEnv(cr.Spec.GPUConfigManager.Env)
+	}
 
 	// The operator needs these two gates to render MPS RBAC and VFIO mounts.
 	// The driver validates feature gate dependencies and its own startup settings.

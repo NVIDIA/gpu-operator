@@ -39,12 +39,14 @@ func TestGPUConfigGateConfig(t *testing.T) {
 		"container stack, default bound": {
 			env: map[string]string{envGPUConfigStack: "container"},
 			want: gate.Config{NodeName: "node-1", Namespace: "gpu-operator", ApplierDaemonSet: "nvidia-gpu-config-manager",
-				Interval: gate.DefaultInterval, NoModuleBound: gate.DefaultNoModuleBound},
+				Interval: gate.DefaultInterval, NoModuleBound: gate.DefaultNoModuleBound,
+				DeployLabel: "nvidia.com/gpu.deploy.gpu-config-manager"},
 		},
 		"DRA stack, custom bound": {
 			env: map[string]string{envGPUConfigStack: "dra", envGPUConfigNoModuleTimeout: "90s"},
 			want: gate.Config{NodeName: "node-1", Namespace: "gpu-operator", ApplierDaemonSet: "nvidia-gpu-config-manager-dra",
-				Interval: gate.DefaultInterval, NoModuleBound: 90 * time.Second},
+				Interval: gate.DefaultInterval, NoModuleBound: 90 * time.Second,
+				DeployLabel: "nvidia.com/gpu.deploy.gpu-config-manager-dra"},
 		},
 		"missing stack":      {env: map[string]string{}, wantErr: true},
 		"unknown stack":      {env: map[string]string{envGPUConfigStack: "both"}, wantErr: true},
