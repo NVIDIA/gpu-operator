@@ -32,6 +32,10 @@ const (
 	StateLabel      = "nvidia.com/gpu-operator.state"
 	GPUPresentLabel = "nvidia.com/gpu.present"
 
+	// OperandStackLabel identifies ClusterPolicy Pods for DRA anti-affinity.
+	OperandStackLabel = "nvidia.com/gpu-operator.operand-stack"
+	DevicePluginStack = "device-plugin"
+
 	// Docker runtime
 	Docker = "docker"
 	// CRIO runtime
