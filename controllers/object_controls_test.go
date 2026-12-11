@@ -2894,3 +2894,53 @@ func TestDriverPrecompiledLibModulesSuse(t *testing.T) {
 		})
 	}
 }
+
+func TestSetContainerProbe(t *testing.T) {
+	spec := &gpuv1.ContainerProbeSpec{InitialDelaySeconds: 20}
+	newProbe := func() *corev1.Probe {
+		return &corev1.Probe{
+			ProbeHandler:        corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"true"}}},
+			InitialDelaySeconds: 60,
+			TimeoutSeconds:      60,
+			PeriodSeconds:       10,
+			FailureThreshold:    120,
+			SuccessThreshold:    1,
+		}
+	}
+
+	testCases := map[string]struct {
+		probeType    ContainerProbe
+		containerHas bool
+	}{
+		"nil startup probe":       {probeType: Startup},
+		"nil liveness probe":      {probeType: Liveness},
+		"nil readiness probe":     {probeType: Readiness},
+		"non-nil startup probe":   {probeType: Startup, containerHas: true},
+		"non-nil liveness probe":  {probeType: Liveness, containerHas: true},
+		"non-nil readiness probe": {probeType: Readiness, containerHas: true},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			container := &corev1.Container{}
+			probeField := map[ContainerProbe]**corev1.Probe{
+				Startup:   &container.StartupProbe,
+				Liveness:  &container.LivenessProbe,
+				Readiness: &container.ReadinessProbe,
+			}[tc.probeType]
+			if tc.containerHas {
+				*probeField = newProbe()
+			}
+
+			setContainerProbe(container, spec, tc.probeType, ctrl.Log.WithName("test"))
+
+			probe := *probeField
+			if !tc.containerHas {
+				require.Nil(t, probe)
+				return
+			}
+			require.NotNil(t, probe.Exec)
+			require.Equal(t, spec.InitialDelaySeconds, probe.InitialDelaySeconds)
+		})
+	}
+}
