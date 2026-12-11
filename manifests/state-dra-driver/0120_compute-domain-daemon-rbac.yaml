@@ -1,4 +1,4 @@
-{{- if .DRADriver.Spec.IsComputeDomainsEnabled }}
+{{- if .DRADriver.ManagesIMEXDaemons }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

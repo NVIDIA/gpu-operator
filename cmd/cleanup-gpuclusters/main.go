@@ -101,7 +101,10 @@ func runDeleteGPUCluster(ctx context.Context, name string) error {
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	return deleteGPUCluster(ctx, k8sClient, name)
+}
 
+func deleteGPUCluster(ctx context.Context, k8sClient ctrlclient.Client, name string) error {
 	for {
 		cr := &nvidiav1alpha1.GPUCluster{}
 		if err := k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name}, cr); err != nil {

@@ -20,6 +20,10 @@ metadata:
   {{- end }}
 spec:
   replicas: 1
+  # Serialize IMEX claim admission across rollouts, including when the new
+  # controller has channel reservations disabled and the old one still allocates.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: nvidia-dra-driver-controller
@@ -79,6 +83,7 @@ spec:
       {{- end }}
       containers:
       - name: compute-domain
+        terminationMessagePolicy: FallbackToLogsOnError
         image: {{ .DRADriver.ImagePath }}
         {{- if .DRADriver.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DRADriver.Spec.ImagePullPolicy }}
@@ -98,6 +103,8 @@ spec:
           value: "4"
         - name: LOG_VERBOSITY_CD_DAEMON
           value: "4"
+        - name: IMEX_DAEMON_LIFECYCLE
+          value: {{ .DRADriver.IMEXDaemonLifecycle | quote }}
         - name: POD_NAME
           valueFrom:
             fieldRef:
@@ -115,7 +122,7 @@ spec:
         - name: NVIDIA_VISIBLE_DEVICES
           value: void
         - name: LEADER_ELECTION_ENABLED
-          value: "false"
+          value: "true"
         - name: LEADER_ELECTION_LEASE_LOCK_NAME
           value: nvidia-dra-driver-controller
         - name: LEADER_ELECTION_LEASE_LOCK_NAMESPACE
@@ -126,13 +133,15 @@ spec:
           value: 10s
         - name: LEADER_ELECTION_RETRY_PERIOD
           value: 2s
-        {{- if .FeatureGates }}
+        {{- if .DRADriver.Spec.FeatureGates }}
         - name: FEATURE_GATES
-          value: {{ convertStringMapToCommaSeparatedString .FeatureGates | quote }}
+          value: {{ convertStringMapToCommaSeparatedString .DRADriver.Spec.FeatureGates | quote }}
         {{- end }}
         {{- range $controller.Env }}
+        {{- if and (ne .Name "IMEX_DAEMON_LIFECYCLE") (ne .Name "IMEX_MODE") (ne .Name "IMEX_ISOLATION") }}
         - name: {{ .Name }}
           value: {{ .Value | quote }}
+        {{- end }}
         {{- end }}
         {{- if $controller.Resources }}
         resources: {{ $controller.Resources | toJson }}

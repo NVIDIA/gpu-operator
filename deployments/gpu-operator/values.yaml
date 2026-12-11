@@ -98,6 +98,8 @@ operator:
   cleanupCRD: false
   # upgrade CRD on chart upgrade, requires --disable-openapi-validation flag
   # to be passed during helm upgrade.
+  # The hook upgrades external DRA CRDs only when gpuCluster.deployCR=true.
+  # When managing GPUCluster outside Helm, apply the DRA CRDs separately.
   upgradeCRD: true
   tolerations:
   - key: "node-role.kubernetes.io/control-plane"
@@ -336,6 +338,7 @@ dcgm:
 
 dcgmExporter:
   enabled: true
+  # Annotations for DCGM Exporter pods.
   annotations: {}
   repository: nvcr.io/nvidia/k8s
   image: dcgm-exporter
@@ -360,6 +363,8 @@ dcgmExporter:
   #   - "^app$"
   #   - "^kueue\\.x-k8s\\.io/.*$"
   service:
+    # Annotations for the DCGM Exporter Service.
+    annotations: {}
     internalTrafficPolicy: Cluster
   serviceMonitor:
     enabled: true
@@ -604,6 +609,21 @@ ccManager:
   resources: {}
   hostNetwork: false
 
+# GPU configuration manager: sets GPU power limit, locked clocks, ECC mode etc. on each node and
+# reapplies them after every driver load. Runs the validator image.
+gpuConfigManager:
+  enabled: false
+  config:
+    # Name of the ConfigMap (key config.yaml) with the GPU settings for all
+    # nodes. A gpu-config-node-<node name> or gpu-config-pool-<pool name>
+    # ConfigMap takes precedence for that node.
+    name: gpu-config
+  resources: {}
+  # The pool name is the value of the node label nvidia.com/gpu-config.pool.
+  # Set POOL_LABEL_KEY to use another node label, such as karpenter.sh/nodepool.
+  env: []
+  hostNetwork: false
+
 # The ClusterPolicy CR stores the desired state of the GPU
 # enablement stack based on the Kubernetes Device Plugin framework.
 clusterPolicy:
@@ -623,12 +643,16 @@ gpuCluster:
 # is managed by the GPUCluster CR (rendered only when
 # gpuCluster.deployCR=true).
 draDriver:
-  repository: nvcr.io/nvidia
+  # During v0.6.0 development, GPUCluster upgrades using chart defaults pull
+  # the image from this staging registry. Allow it or mirror the matching build.
+  repository: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia
   image: dra-driver-nvidia-gpu
-  version: v0.5.1
+  version: v0.6.0-dev-b1d428c3
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   # featureGates toggles DRA driver feature gates; rendered as FEATURE_GATES.
+  # Enable the specific gates you need. The driver validates their dependencies
+  # at startup. A GPU kubeletPlugin.env FEATURE_GATES override must be literal.
   # e.g. featureGates: {MPSSupport: true, NVMLDeviceHealthCheck: true}
   featureGates: {}
   # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com
@@ -646,6 +670,23 @@ draDriver:
   # container.
   computeDomains:
     enabled: true
+    # To enable alpha static IMEX, set IMEX_DAEMON_LIFECYCLE=static in
+    # controller.env, enable ComputeDomainDaemonSet and
+    # ComputeDomainChannelReservations above, and create
+    # ComputeDomainDaemonSet/default separately.
+    # Channel reservations require the Kubernetes DRAConsumableCapacity feature
+    # gate on the API server and scheduler.
+    # Use draDriver.featureGates for shared settings. Per-operand FEATURE_GATES
+    # overrides must be literal and replace the shared settings for that operand.
+    # Both operands must agree on ComputeDomainChannelReservations and the plugin
+    # must support clique status when the controller publishes it.
+    # Use literal values for IMEX_DAEMON_LIFECYCLE, IMEX_MODE, and IMEX_ISOLATION.
+    # Before changing lifecycle or disabling channel reservations, drain the
+    # affected workloads and remove their ComputeDomains and shared-channel claims.
+    # To tear down static IMEX, drain its workloads and claims, delete
+    # ComputeDomainDaemonSet/default, and wait for the DRA controller to finish.
+    # Helm uninstall leaves this configuration in place. If cleanup is pending,
+    # reinstall the DRA controller to complete it.
     # controller overrides env/resources for the compute-domain controller Deployment.
     # Scheduling is opinionated and not configurable here. All fields are optional:
     controller: {}

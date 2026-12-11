@@ -581,6 +581,13 @@ spec:
                     description: 'Optional: Service configuration for NVIDIA DCGM
                       Exporter'
                     properties:
+                      annotations:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          Annotations adds custom annotations to the DCGM Exporter Service.
+                          Custom annotations override defaults with the same key.
+                        type: object
                       internalTrafficPolicy:
                         description: InternalTrafficPolicy describes how nodes distribute
                           service traffic they receive on the ClusterIP.
