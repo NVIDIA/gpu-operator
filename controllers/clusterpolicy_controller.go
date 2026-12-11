@@ -25,16 +25,20 @@ import (
 	"github.com/NVIDIA/k8s-operator-libs/pkg/upgrade"
 	"github.com/go-logr/logr"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -46,6 +50,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	operatorpredicate "github.com/NVIDIA/gpu-operator/controllers/predicate"
+	"github.com/NVIDIA/gpu-operator/internal/allocator"
 	"github.com/NVIDIA/gpu-operator/internal/conditions"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/state"
@@ -71,6 +76,7 @@ type ClusterPolicyReconciler struct {
 	OperatorMetrics  *OperatorMetrics
 	DefaultStack     string
 	conditionUpdater conditions.Updater
+	recorder         events.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=nvidia.com,resources=*,verbs=get;list;watch;create;update;patch;delete
@@ -140,14 +146,15 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 
-	// TODO: remove the below code block once both ClusterPolicy and GPUCluster can co-exist
+	// Admission registration and parameter discovery can lag behind source creation.
 	gpuClusters := &nvidiav1alpha1.GPUClusterList{}
 	if err := r.List(ctx, gpuClusters); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to list GPUCluster objects: %w", err)
 	}
-	if len(gpuClusters.Items) > 0 {
-		err := fmt.Errorf("conflicting GPUCluster resource %q detected; ClusterPolicy and GPUCluster cannot co-exist", gpuClusters.Items[0].Name)
-		logger.Error(err, "only one CR may be present at a time")
+	gpuCluster := getSingletonGPUCluster(gpuClusters.Items)
+	if clusterPolicyCreatedAfterGPUCluster(instance, gpuCluster) {
+		err := fmt.Errorf("GPUCluster resource %q exists; ClusterPolicy must be created before GPUCluster", gpuCluster.Name)
+		logger.Error(err, "ClusterPolicy must be created before GPUCluster")
 		updateCRState(ctx, r, req.NamespacedName, gpuv1.NotReady)
 		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
 			logger.Error(condErr, "failed to set condition")
@@ -156,13 +163,26 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
+	if err := allocator.EnsureNodeModeAdmission(ctx, r.Client, instance); err != nil {
+		return ctrl.Result{}, fmt.Errorf("ensure node mode admission: %w", err)
+	}
 	if initialized, err := observeStackPlacement(ctx, r.Client, instance, r.DefaultStack); err != nil {
 		return ctrl.Result{}, err
 	} else if !initialized {
 		return ctrl.Result{RequeueAfter: lifecycleRetry}, nil
 	}
 
-	if err := r.clusterPolicyCtrl.init(ctx, r, instance); err != nil {
+	operandConfig := instance
+	if hostRoot := clusterPolicyHostRoot(instance, gpuCluster); hostRoot != instance.Spec.HostPaths.RootFS {
+		if r.recorder != nil {
+			r.recorder.Eventf(instance, nil, corev1.EventTypeWarning, "HostRootIgnored", "Reconcile",
+				"spec.hostPaths.rootFS %q is ignored while GPUCluster %q is active. Using %q. The saved path can take effect after GPUCluster removal and trigger a driver rollout.",
+				instance.Spec.HostPaths.RootFS, gpuCluster.Name, hostRoot)
+		}
+		operandConfig = instance.DeepCopy()
+		operandConfig.Spec.HostPaths.RootFS = hostRoot
+	}
+	if err := r.clusterPolicyCtrl.init(ctx, r, operandConfig); err != nil {
 		logger.Error(err, "unable to initialize ClusterPolicy controller")
 		updateCRState(ctx, r, req.NamespacedName, gpuv1.NotReady)
 		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
@@ -217,7 +237,7 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if r.clusterPolicyCtrl.singleton.Spec.Driver.UseNvidiaDriverCRDType() {
-		upgradeIncomplete, err := r.nvidiaDriverUpgradeIncomplete(ctx)
+		upgradeIncomplete, err := r.nvidiaDriverUpgradeIncomplete(ctx, gpuCluster != nil)
 		if err != nil {
 			r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
 			r.clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
@@ -307,13 +327,16 @@ func clusterPolicyNotReadyMessage(statesNotReady, notReadyReasons []string) stri
 }
 
 // nvidiaDriverUpgradeIncomplete reports whether any NVIDIADriver-owned Node has a pending, active, or failed upgrade.
-func (r *ClusterPolicyReconciler) nvidiaDriverUpgradeIncomplete(ctx context.Context) (bool, error) {
+func (r *ClusterPolicyReconciler) nvidiaDriverUpgradeIncomplete(ctx context.Context, devicePluginOnly bool) (bool, error) {
 	nodes := &corev1.NodeList{}
 	if err := r.List(ctx, nodes, client.HasLabels{consts.NVIDIADriverOwnerLabel}); err != nil {
 		return false, fmt.Errorf("failed to list nodes for NVIDIADriver upgrade state: %w", err)
 	}
 
 	for _, node := range nodes.Items {
+		if devicePluginOnly && node.Annotations[allocator.SelectionAnnotation] != allocator.DP {
+			continue
+		}
 		if node.Labels[upgrade.GetUpgradeSkipNodeLabelKey()] == "true" {
 			continue
 		}
@@ -402,6 +425,7 @@ func addWatchNewGPUNode(r *ClusterPolicyReconciler, c controller.Controller, mgr
 			osTreeLabelChanged := oldOSTreeLabel != newOSTreeLabel
 
 			driverOwnerLabelChanged, driverUpgradeStateLabelChanged, driverUpgradeSkipLabelChanged := driverUpgradeLabelsChanged(oldLabels, newLabels)
+			allocatorSelectionChanged := annotationChanged(e.ObjectOld, e.ObjectNew, allocator.SelectionAnnotation)
 
 			needsUpdate := gpuCommonLabelAdded ||
 				commonOperandsLabelChanged ||
@@ -409,7 +433,8 @@ func addWatchNewGPUNode(r *ClusterPolicyReconciler, c controller.Controller, mgr
 				osTreeLabelChanged ||
 				driverOwnerLabelChanged ||
 				driverUpgradeStateLabelChanged ||
-				driverUpgradeSkipLabelChanged
+				driverUpgradeSkipLabelChanged ||
+				allocatorSelectionChanged
 
 			if needsUpdate {
 				r.Log.Info("Node needs an update",
@@ -421,6 +446,7 @@ func addWatchNewGPUNode(r *ClusterPolicyReconciler, c controller.Controller, mgr
 					"driverOwnerLabelChanged", driverOwnerLabelChanged,
 					"driverUpgradeStateLabelChanged", driverUpgradeStateLabelChanged,
 					"driverUpgradeSkipLabelChanged", driverUpgradeSkipLabelChanged,
+					"allocatorSelectionChanged", allocatorSelectionChanged,
 				)
 			}
 			return needsUpdate
@@ -462,6 +488,34 @@ func shouldReconcileClusterPolicyOnNodeDeletion(labels map[string]string) bool {
 	return (hasGPULabels(labels) && hasOSTreeLabel) || labels[consts.NVIDIADriverOwnerLabel] != ""
 }
 
+// watchNodeModeAdmission requeues ClusterPolicies when the node-mode policy or its
+// binding changes so reconciliation can restore the desired configuration.
+// Each watch is registered only if the API server serves that resource kind.
+func (r *ClusterPolicyReconciler) watchNodeModeAdmission(c controller.Controller, mgr ctrl.Manager) error {
+	mapFn := func(ctx context.Context, _ client.Object) []reconcile.Request {
+		return r.enqueueAllClusterPolicies(ctx)
+	}
+	filter := predicate.NewTypedPredicateFuncs(func(object client.Object) bool {
+		return object.GetName() == allocator.NodeModePolicyName
+	})
+
+	for _, object := range []client.Object{&admissionv1.ValidatingAdmissionPolicy{}, &admissionv1.ValidatingAdmissionPolicyBinding{}} {
+		gvk, err := apiutil.GVKForObject(object, mgr.GetScheme())
+		if err != nil {
+			return err
+		}
+		if _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); meta.IsNoMatchError(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := c.Watch(source.Kind(mgr.GetCache(), object, handler.TypedEnqueueRequestsFromMapFunc(mapFn), filter)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	// Create a new controller
@@ -475,6 +529,7 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 
 	// initialize condition updater
 	r.conditionUpdater = conditions.NewClusterPolicyUpdater(mgr.GetClient())
+	r.recorder = mgr.GetEventRecorder("nvidia-gpu-operator")
 
 	// Watch for changes to primary resource ClusterPolicy
 	err = c.Watch(source.Kind(
@@ -493,6 +548,9 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 	if err != nil {
 		return err
 	}
+	if err := r.watchNodeModeAdmission(c, mgr); err != nil {
+		return fmt.Errorf("watch node-mode admission resources: %w", err)
+	}
 
 	// Watch owned DaemonSets and requeue the owner ClusterPolicy. The predicate drops
 	// status updates that do not change the readiness result the reconciler computes,
@@ -509,7 +567,7 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 		return err
 	}
 
-	// Watch GPUCluster: its existence gates the resource-allocation mode nodeSelector on operands.
+	// GPUCluster initialization and removal can change the effective host root.
 	gpuClusterMapFn := func(ctx context.Context, _ *nvidiav1alpha1.GPUCluster) []reconcile.Request {
 		return r.enqueueAllClusterPolicies(ctx)
 	}
@@ -517,7 +575,7 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 		mgr.GetCache(),
 		&nvidiav1alpha1.GPUCluster{},
 		handler.TypedEnqueueRequestsFromMapFunc(gpuClusterMapFn),
-		predicate.TypedGenerationChangedPredicate[*nvidiav1alpha1.GPUCluster]{},
+		predicate.Or(predicate.TypedGenerationChangedPredicate[*nvidiav1alpha1.GPUCluster]{}, sourceAdoptionPredicate[*nvidiav1alpha1.GPUCluster]()),
 	))
 	if err != nil {
 		return err

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -49,6 +50,7 @@ func lifecycleClient(t *testing.T, objects ...client.Object) client.Client {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, appsv1.AddToScheme(scheme))
+	require.NoError(t, admissionv1.AddToScheme(scheme))
 	require.NoError(t, resourcev1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 	require.NoError(t, gpu.AddToScheme(scheme))
@@ -162,6 +164,42 @@ func TestNodePlacementAfterLastSourceDeletionAndReinstall(t *testing.T) {
 			require.NotContains(t, node.Labels, oldLabel)
 			require.Equal(t, "true", node.Labels[newLabel])
 			require.Equal(t, next, node.Annotations[allocator.SelectionAnnotation])
+		})
+	}
+}
+
+func TestNodeMovesToSurvivingStack(t *testing.T) {
+	for _, previous := range []string{allocator.DP, allocator.DRA} {
+		t.Run(previous, func(t *testing.T) {
+			ctx := t.Context()
+			cp, gc := testSourceCP(), testSourceGC()
+			node := selectedNode(previous)
+			c := lifecycleClient(t, cp, gc, node)
+			r := &NodeLabelingReconciler{Client: c}
+			reconcileNodes := func() {
+				t.Helper()
+				_, err := r.Reconcile(ctx, ctrl.Request{})
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(node), node))
+			}
+			reconcileNodes()
+			require.Equal(t, previous, node.Annotations[allocator.SelectionAnnotation])
+
+			if previous == allocator.DP {
+				require.NoError(t, c.Delete(ctx, cp))
+				reconcileNodes()
+				require.Equal(t, allocator.DRA, node.Annotations[allocator.SelectionAnnotation])
+				require.Equal(t, "true", node.Labels[draDriverDeployLabelKey])
+				require.NotContains(t, node.Labels, devicePluginDeployLabelKey)
+			} else {
+				require.NoError(t, c.Delete(ctx, gc))
+				reconcileNodes()
+				require.NotContains(t, node.Labels, devicePluginDeployLabelKey)
+				reconcileNodes()
+				require.Equal(t, allocator.DP, node.Annotations[allocator.SelectionAnnotation])
+				require.Equal(t, "true", node.Labels[devicePluginDeployLabelKey])
+				require.NotContains(t, node.Labels, draDriverDeployLabelKey)
+			}
 		})
 	}
 }
