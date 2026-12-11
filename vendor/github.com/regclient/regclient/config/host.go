@@ -289,12 +289,12 @@ func (host *Host) Merge(newHost Host, log *slog.Logger) error {
 		host.Name = newHost.Name
 	}
 
-	if newHost.CredHelper == "" && (newHost.Pass != "" || host.Token != "") {
+	if newHost.CredHelper == "" && (newHost.Pass != "" || newHost.Token != "") {
 		// unset existing cred helper for user/pass or token
 		host.CredHelper = ""
 		host.CredExpire = 0
 	}
-	if newHost.CredHelper != "" && newHost.User == "" && newHost.Pass == "" && newHost.Token == "" {
+	if newHost.CredHelper != "" && newHost.Pass == "" && newHost.Token == "" {
 		// unset existing user/pass/token for cred helper
 		host.User = ""
 		host.Pass = ""

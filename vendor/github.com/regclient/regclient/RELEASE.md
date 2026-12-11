@@ -1,5 +1,39 @@
 # Release Notes
 
+## Release v0.12.0
+
+Security:
+
+- Verify blob digests on tar reader close. ([PR 1160][pr-1160])
+
+Breaking:
+
+- Errors previously generated in a blob read have been moved to the blob close. ([PR 1160][pr-1160])
+
+Features:
+
+- Support overriding the hostname with `regctl --host`. ([PR 1157][pr-1157])
+
+Fixes:
+
+- Retry 503 (service unavailable). ([PR 1150][pr-1150])
+- docker credential helper overrides store. ([PR 1153][pr-1153])
+- Token can override credential helper. ([PR 1154][pr-1154])
+- Support ARM v6 and AMD64 variants. ([PR 1156][pr-1156])
+- Redirect hardening against blind SSRF. ([PR 1159][pr-1159])
+
+Contributors:
+
+- @sudo-bmitch
+
+[pr-1150]: https://github.com/regclient/regclient/pull/1150
+[pr-1153]: https://github.com/regclient/regclient/pull/1153
+[pr-1154]: https://github.com/regclient/regclient/pull/1154
+[pr-1156]: https://github.com/regclient/regclient/pull/1156
+[pr-1157]: https://github.com/regclient/regclient/pull/1157
+[pr-1159]: https://github.com/regclient/regclient/pull/1159
+[pr-1160]: https://github.com/regclient/regclient/pull/1160
+
 ## Release v0.11.7
 
 Security:

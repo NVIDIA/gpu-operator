@@ -15,6 +15,7 @@
 package blob
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -101,12 +102,41 @@ func (r *BReader) Close() error {
 	if r == nil || r.origRdr == nil {
 		return nil
 	}
+	errList := []error{}
+	if r.digester != nil {
+		_, err := io.Copy(io.Discard, r) // process/digest any trailing bytes from reader
+		if err != nil {
+			errList = append(errList, err)
+		}
+		if len(errList) == 0 {
+			// check/save size
+			if r.desc.Size == 0 {
+				r.desc.Size = r.readBytes
+			} else if r.readBytes < r.desc.Size {
+				errList = append(errList, fmt.Errorf("%w [expected %d, received %d]", errs.ErrShortRead, r.desc.Size, r.readBytes))
+			} else if r.readBytes > r.desc.Size {
+				errList = append(errList, fmt.Errorf("%w [expected %d, received %d]", errs.ErrSizeLimitExceeded, r.desc.Size, r.readBytes))
+			}
+			dig := r.digester.Digest()
+			r.digester = nil
+			if r.desc.Digest.Validate() != nil {
+				r.desc.Digest = dig
+			} else if dig != r.desc.Digest {
+				errList = append(errList, fmt.Errorf("%w, expected %s, received %s", errs.ErrDigestMismatch, r.desc.Digest.String(), dig.String()))
+			}
+		}
+	}
 	// attempt to close if available in original reader
 	bc, ok := r.origRdr.(io.Closer)
-	if !ok {
-		return nil
+	if ok {
+		if err := bc.Close(); err != nil {
+			errList = append(errList, err)
+		}
 	}
-	return bc.Close()
+	if len(errList) > 0 {
+		return errors.Join(errList...)
+	}
+	return nil
 }
 
 // RawBody returns the original body from the request.
@@ -123,22 +153,6 @@ func (r *BReader) Read(p []byte) (int, error) {
 	defer r.mu.Unlock()
 	size, err := r.reader.Read(p)
 	r.readBytes = r.readBytes + int64(size)
-	if err == io.EOF {
-		// check/save size
-		if r.desc.Size == 0 {
-			r.desc.Size = r.readBytes
-		} else if r.readBytes < r.desc.Size {
-			err = fmt.Errorf("%w [expected %d, received %d]: %w", errs.ErrShortRead, r.desc.Size, r.readBytes, err)
-		} else if r.readBytes > r.desc.Size {
-			err = fmt.Errorf("%w [expected %d, received %d]: %w", errs.ErrSizeLimitExceeded, r.desc.Size, r.readBytes, err)
-		}
-		// check/save digest
-		if r.desc.Digest.Validate() != nil {
-			r.desc.Digest = r.digester.Digest()
-		} else if r.desc.Digest != r.digester.Digest() {
-			err = fmt.Errorf("%w [expected %s, calculated %s]: %w", errs.ErrDigestMismatch, r.desc.Digest.String(), r.digester.Digest().String(), err)
-		}
-	}
 	return size, err
 }
 
@@ -214,11 +228,17 @@ func (r *BReader) ToTarReader() (*BTarReader, error) {
 	if r.readBytes != 0 {
 		return nil, fmt.Errorf("unable to convert after read has been performed")
 	}
-	return NewTarReader(
+	tr := NewTarReader(
 		WithDesc(r.desc),
 		WithHeader(r.rawHeader),
 		WithRef(r.r),
 		WithResp(r.resp),
-		WithReader(r.reader),
-	), nil
+		WithReader(r.origRdr),
+	)
+	// unset reader so it does not get used
+	r.blobSet = false
+	r.digester = nil
+	r.origRdr = nil
+	r.reader = nil
+	return tr, nil
 }
