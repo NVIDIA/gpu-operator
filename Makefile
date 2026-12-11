@@ -323,6 +323,22 @@ build-image:
 		--build-arg GOPROXY="$(GOPROXY)" \
 		--file $(DOCKERFILE) $(CURDIR)
 
+# MUST_GATHER_IMAGE defines the image:tag of the `oc adm must-gather` plugin image.
+MUST_GATHER_IMAGE ?= $(IMAGE_NAME)/must-gather:$(IMAGE_TAG)
+
+.PHONY: build-must-gather-image
+build-must-gather-image:
+		$(DOCKER) build --pull \
+		$(DOCKER_BUILD_OPTIONS) \
+		$(DOCKER_BUILD_PLATFORM_OPTIONS) \
+		--tag $(MUST_GATHER_IMAGE) \
+		--build-arg VERSION="$(VERSION)" \
+		--build-arg GIT_COMMIT="$(GIT_COMMIT)" \
+		--build-arg GIT_COMMIT_SHA_FULL="$(GIT_COMMIT_SHA_FULL)" \
+		--build-arg BUILD_TIMESTAMP="$(shell date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+		--build-arg GOPROXY="$(GOPROXY)" \
+		--file $(CURDIR)/docker/must-gather.Dockerfile $(CURDIR)
+
 # Provide a utility target to build the images to allow for use in external tools.
 # This includes https://github.com/openshift-psap/ci-artifacts
 docker-image: OUT_IMAGE ?= $(IMAGE_NAME):$(IMAGE_TAG)
