@@ -71,7 +71,7 @@ func TestDRADriverSCCAllowsMPSHostPID(t *testing.T) {
 	// the kubelet plugin's ServiceAccount automatically.
 	ds := findDaemonSet(t, objs)
 	foundServiceAccountEnv := false
-	for _, env := range containerByName(t, ds, "gpus").Env {
+	for _, env := range containerByName(t, ds, draGPUContainerName).Env {
 		if env.Name != "SERVICE_ACCOUNT_NAME" {
 			continue
 		}

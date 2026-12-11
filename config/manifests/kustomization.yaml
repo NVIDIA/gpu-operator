@@ -1,4 +1,5 @@
 resources:
 - ../default
+- ../crd/external
 - ../samples
 - ../scorecard

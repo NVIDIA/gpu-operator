@@ -8,6 +8,7 @@ metadata:
     # removes the operator (and, with operator.cleanupCRD, before the CRD cleanup
     # hook runs). The operator drains ResourceClaim-consuming operands under a
     # finalizer on CR deletion, so it must stay alive until the CR has disappeared.
+    # User-created ComputeDomain resources can outlive the chart.
     # Unconditional because the CR outlives a gpuCluster.deployCR flip (resource
     # policy keep); a no-op when the CRD or the CR does not exist.
     "helm.sh/hook": pre-delete

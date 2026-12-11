@@ -19,13 +19,9 @@ package baseline
 import (
 	"context"
 
-	corev1 "k8s.io/api/core/v1"
-
 	"github.com/NVIDIA/gpu-operator/internal/certification"
 	"github.com/NVIDIA/gpu-operator/internal/certification/k8s"
 )
-
-const gpuResourceName = corev1.ResourceName("nvidia.com/gpu")
 
 type Allocatable struct{}
 
@@ -57,19 +53,19 @@ func (a *Allocatable) Run(ctx context.Context, clients *k8s.Clients, cfg certifi
 			return result
 		}
 
-		gpuQuantity, exists := node.Status.Allocatable[gpuResourceName]
+		gpuQuantity, exists := node.Status.Allocatable[k8s.GPUResourceName]
 		if !exists {
-			result.Fail("node %s: %s not found in allocatable resources", nodeName, gpuResourceName)
+			result.Fail("node %s: %s not found in allocatable resources", nodeName, k8s.GPUResourceName)
 			return result
 		}
 
 		gpuCount := gpuQuantity.Value()
 		if gpuCount <= 0 {
-			result.Fail("node %s: %s allocatable is %d (expected > 0)", nodeName, gpuResourceName, gpuCount)
+			result.Fail("node %s: %s allocatable is %d (expected > 0)", nodeName, k8s.GPUResourceName, gpuCount)
 			return result
 		}
 
-		result.AddDetail("node %s: %s=%d allocatable", nodeName, gpuResourceName, gpuCount)
+		result.AddDetail("node %s: %s=%d allocatable", nodeName, k8s.GPUResourceName, gpuCount)
 	}
 
 	return result

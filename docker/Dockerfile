@@ -17,7 +17,7 @@
 # CUDA SAMPLES v12.9 is used as that is the latest version with Maxwell support.
 ARG CUDA_SAMPLES_VERSION=12.9
 
-FROM golang:1.27.4@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c AS builder
+FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS builder
 
 ARG GOPROXY="https://proxy.golang.org,direct"
 ENV GOPROXY=$GOPROXY
@@ -88,7 +88,7 @@ RUN /tmp/check-busybox-prefer-applets.sh /busybox/busybox
 
 # The C/C++ distroless image is used as a base since the CUDA vectorAdd
 # sample application depends on C/C++ libraries.
-FROM nvcr.io/nvidia/distroless/cc:v4.2.5@sha256:ce73a4ae623893cfb952f52e2348041c6d788541aa9ae2d0de4bc6d81143aeed
+FROM nvcr.io/nvidia/distroless/cc:v4.2.6@sha256:103a0945e7183dcebf03ab09a64c97eb7f08b237f9f5befda07ef9fe054073b5
 
 ENV NVIDIA_VISIBLE_DEVICES=void
 
@@ -126,6 +126,7 @@ COPY --from=builder /workspace/gpu-operator /usr/bin/
 COPY --from=builder /workspace/manage-crds /usr/bin/
 COPY --from=builder /workspace/cleanup-gpuclusters /usr/bin/
 COPY --from=builder /workspace/nvidia-validator /usr/bin/
+COPY --from=builder /workspace/gpu-config-manager /usr/bin/
 COPY --from=builder /workspace/gpu-operator-certification /usr/bin/
 COPY --from=sample-builder /build/vectorAdd /usr/bin/vectorAdd
 ARG CUDA_SAMPLES_VERSION
@@ -139,6 +140,7 @@ COPY validator/manifests /opt/validator/manifests
 COPY deployments/gpu-operator/crds/nvidia.com_clusterpolicies.yaml /opt/gpu-operator/nvidia.com_clusterpolicies.yaml
 COPY deployments/gpu-operator/crds/nvidia.com_nvidiadrivers.yaml /opt/gpu-operator/nvidia.com_nvidiadrivers.yaml
 COPY deployments/gpu-operator/crds/nvidia.com_gpuclusters.yaml /opt/gpu-operator/nvidia.com_gpuclusters.yaml
+COPY deployments/gpu-operator/crds/resource.nvidia.com_*.yaml /opt/gpu-operator/dra-crds/
 COPY deployments/gpu-operator/charts/node-feature-discovery/crds/nfd-api-crds.yaml /opt/gpu-operator/nfd-api-crds.yaml
 
 USER 1000:1000

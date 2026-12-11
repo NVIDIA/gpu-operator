@@ -148,12 +148,21 @@ func TestCache(t *testing.T) {
 			Name: "unlabeled-node", ResourceVersion: "1", ManagedFields: managedFields,
 			Labels: map[string]string{"kubernetes.io/os": "linux"},
 		},
-		Spec: corev1.NodeSpec{Unschedulable: true},
+		Spec: corev1.NodeSpec{
+			Unschedulable: true,
+			Taints:        []corev1.Taint{{Key: "example.com/gpu", Effect: corev1.TaintEffectNoSchedule}},
+		},
 		Status: corev1.NodeStatus{
-			Capacity:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8")},
-			Images:     []corev1.ContainerImage{{Names: []string{"example.com/large-image:v1"}, SizeBytes: 1000000}},
-			NodeInfo:   corev1.NodeSystemInfo{ContainerRuntimeVersion: "containerd://2.0.0", KernelVersion: "6.0.0"},
-			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+			Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8")},
+			Images:   []corev1.ContainerImage{{Names: []string{"example.com/large-image:v1"}, SizeBytes: 1000000}},
+			NodeInfo: corev1.NodeSystemInfo{ContainerRuntimeVersion: "containerd://2.0.0", KernelVersion: "6.0.0"},
+			Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse},
+				{
+					Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady",
+					LastHeartbeatTime: metav1.NewTime(time.Unix(1700000000, 0)),
+				},
+			},
 		},
 	}
 	configMap := &corev1.ConfigMap{
@@ -313,9 +322,10 @@ func TestCache(t *testing.T) {
 		require.NoError(t, cachedClient.Get(ctx, client.ObjectKey{Name: node.Name}, gotNode))
 		expectedNode := node.DeepCopy()
 		expectedNode.ManagedFields = nil
-		expectedNode.Spec = corev1.NodeSpec{}
+		// The cache keeps the whole spec and the whole Ready condition. It removes the other conditions.
 		expectedNode.Status = corev1.NodeStatus{
-			NodeInfo: corev1.NodeSystemInfo{ContainerRuntimeVersion: node.Status.NodeInfo.ContainerRuntimeVersion},
+			NodeInfo:   corev1.NodeSystemInfo{ContainerRuntimeVersion: node.Status.NodeInfo.ContainerRuntimeVersion},
+			Conditions: []corev1.NodeCondition{node.Status.Conditions[1]},
 		}
 		require.Equal(t, expectedNode.ObjectMeta, gotNode.ObjectMeta)
 		require.Equal(t, expectedNode.Spec, gotNode.Spec)

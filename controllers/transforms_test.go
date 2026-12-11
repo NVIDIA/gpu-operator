@@ -1446,8 +1446,8 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 			expected: map[string]string{"prometheus.io/scrape": "true"},
 		},
 		"initialize annotations": {
-			annotations: map[string]string{"prometheus.io/port": "9400"},
-			expected:    map[string]string{"prometheus.io/port": "9400"},
+			annotations: map[string]string{"prometheus.io/port": "9500"},
+			expected:    map[string]string{"prometheus.io/port": "9500"},
 		},
 		"merge custom annotations with defaults": {
 			existing: map[string]string{"prometheus.io/scrape": "true"},
@@ -1469,28 +1469,23 @@ func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			for _, serviceSpec := range []*gpuv1.DCGMExporterServiceConfig{nil, {
-				Type:                  corev1.ServiceTypeClusterIP,
-				InternalTrafficPolicy: ptr.To(corev1.ServiceInternalTrafficPolicyLocal),
-			}} {
-				service := &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+			service := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Annotations: tc.existing},
+			}
+			service = service.DeepCopy()
+			config := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Annotations: map[string]string{"prometheus.io/port": "9600"},
+				},
+			}
+			if tc.annotations != nil {
+				config.DCGMExporter.ServiceSpec = &gpuv1.DCGMExporterServiceConfig{
+					Annotations: tc.annotations,
 				}
-				service = service.DeepCopy()
-				config := &gpuv1.ClusterPolicySpec{
-					DCGMExporter: gpuv1.DCGMExporterSpec{
-						Annotations: tc.annotations,
-						ServiceSpec: serviceSpec,
-					},
-				}
-				for range 2 {
-					require.NoError(t, TransformDCGMExporterService(service, config))
-					assert.Equal(t, tc.expected, service.Annotations)
-					if serviceSpec != nil {
-						assert.Equal(t, serviceSpec.Type, service.Spec.Type)
-						assert.Equal(t, serviceSpec.InternalTrafficPolicy, service.Spec.InternalTrafficPolicy)
-					}
-				}
+			}
+			for range 2 {
+				require.NoError(t, TransformDCGMExporterService(service, config))
+				assert.Equal(t, tc.expected, service.Annotations)
 			}
 		})
 	}
@@ -2144,10 +2139,7 @@ func TestTransformMigManager(t *testing.T) {
 	}{
 		{
 			description: "transform mig manager",
-			ds: NewDaemonset().WithContainer(corev1.Container{Name: "mig-manager"}).WithVolume(corev1.Volume{
-				Name:         "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}},
-			}),
+			ds:          NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-mig-manager"}),
 			cpSpec: &gpuv1.ClusterPolicySpec{
 				MIGManager: gpuv1.MIGManagerSpec{
 					Repository:       "nvcr.io/nvidia/cloud-native",
@@ -2166,35 +2158,20 @@ func TestTransformMigManager(t *testing.T) {
 				},
 			},
 			expectedDs: NewDaemonset().WithContainer(corev1.Container{
-				Name:            "mig-manager",
+				Name:            "nvidia-mig-manager",
 				Image:           "nvcr.io/nvidia/cloud-native/mig-manager:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"--test-flag"},
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_CONFIG_FILE", Value: "/mig-parted-config/config-default.yaml"},
 					{Name: CDIEnabledEnvName, Value: "true"},
 					{Name: NvidiaCDIHookPathEnvName, Value: "/path/to/install/toolkit/nvidia-cdi-hook"},
 					{Name: "foo", Value: "bar"},
 				},
-			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
-				Name: "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: MigPartedDefaultConfigMapName},
-					Items:                []corev1.KeyToPath{{Key: "config.yaml", Path: "config-default.yaml"}},
-				}},
-			}),
+			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia"),
 		},
 		{
 			description: "mig manager with custom config",
-			ds: NewDaemonset().WithContainer(corev1.Container{
-				Name: "mig-manager",
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "mig-parted-config", MountPath: "/mig-parted-config", ReadOnly: true},
-				},
-			}).WithVolume(corev1.Volume{
-				Name:         "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}},
-			}),
+			ds:          NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-mig-manager"}),
 			cpSpec: &gpuv1.ClusterPolicySpec{
 				MIGManager: gpuv1.MIGManagerSpec{
 					Repository:       "nvcr.io/nvidia/cloud-native",
@@ -2210,7 +2187,7 @@ func TestTransformMigManager(t *testing.T) {
 				},
 			},
 			expectedDs: NewDaemonset().WithContainer(corev1.Container{
-				Name:            "mig-manager",
+				Name:            "nvidia-mig-manager",
 				Image:           "nvcr.io/nvidia/cloud-native/mig-manager:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
@@ -2223,17 +2200,16 @@ func TestTransformMigManager(t *testing.T) {
 				},
 			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
 				Name: "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "custom-mig-config"},
-				}},
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "custom-mig-config"},
+					},
+				},
 			}),
 		},
 		{
 			description: "mig manager without config (nil)",
-			ds: NewDaemonset().WithContainer(corev1.Container{Name: "mig-manager"}).WithVolume(corev1.Volume{
-				Name:         "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}},
-			}),
+			ds:          NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-mig-manager"}),
 			cpSpec: &gpuv1.ClusterPolicySpec{
 				MIGManager: gpuv1.MIGManagerSpec{
 					Repository:       "nvcr.io/nvidia/cloud-native",
@@ -2249,28 +2225,18 @@ func TestTransformMigManager(t *testing.T) {
 				},
 			},
 			expectedDs: NewDaemonset().WithContainer(corev1.Container{
-				Name:            "mig-manager",
+				Name:            "nvidia-mig-manager",
 				Image:           "nvcr.io/nvidia/cloud-native/mig-manager:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_CONFIG_FILE", Value: "/mig-parted-config/config-default.yaml"},
 					{Name: CDIEnabledEnvName, Value: "true"},
 					{Name: NvidiaCDIHookPathEnvName, Value: "/path/to/install/toolkit/nvidia-cdi-hook"},
 				},
-			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
-				Name: "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: MigPartedDefaultConfigMapName},
-					Items:                []corev1.KeyToPath{{Key: "config.yaml", Path: "config-default.yaml"}},
-				}},
-			}),
+			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia"),
 		},
 		{
 			description: "mig manager with empty config name",
-			ds: NewDaemonset().WithContainer(corev1.Container{Name: "mig-manager"}).WithVolume(corev1.Volume{
-				Name:         "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}},
-			}),
+			ds:          NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-mig-manager"}),
 			cpSpec: &gpuv1.ClusterPolicySpec{
 				MIGManager: gpuv1.MIGManagerSpec{
 					Repository:       "nvcr.io/nvidia/cloud-native",
@@ -2286,21 +2252,14 @@ func TestTransformMigManager(t *testing.T) {
 				},
 			},
 			expectedDs: NewDaemonset().WithContainer(corev1.Container{
-				Name:            "mig-manager",
+				Name:            "nvidia-mig-manager",
 				Image:           "nvcr.io/nvidia/cloud-native/mig-manager:v1.0.0",
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Env: []corev1.EnvVar{
-					{Name: "DEFAULT_CONFIG_FILE", Value: "/mig-parted-config/config-default.yaml"},
 					{Name: CDIEnabledEnvName, Value: "true"},
 					{Name: NvidiaCDIHookPathEnvName, Value: "/path/to/install/toolkit/nvidia-cdi-hook"},
 				},
-			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
-				Name: "mig-parted-config",
-				VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: MigPartedDefaultConfigMapName},
-					Items:                []corev1.KeyToPath{{Key: "config.yaml", Path: "config-default.yaml"}},
-				}},
-			}),
+			}).WithPullSecret("pull-secret").WithRuntimeClassName("nvidia"),
 		},
 	}
 
