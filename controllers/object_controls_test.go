@@ -1485,13 +1485,30 @@ func TestDCGMLivenessProbe(t *testing.T) {
 	require.Contains(t, probeCommand, "/dev/dxg")
 	require.Contains(t, probeCommand, "/sys/module/nvidia/initstate")
 
+	var podIPEnv *corev1.EnvVar
+	for i := range ds.Spec.Template.Spec.Containers[0].Env {
+		if ds.Spec.Template.Spec.Containers[0].Env[i].Name == "DCGM_LIVENESS_POD_IP" {
+			podIPEnv = &ds.Spec.Template.Spec.Containers[0].Env[i]
+		}
+	}
+	require.NotNil(t, podIPEnv, "the probe needs the pod IP for a hostengine not bound to localhost")
+	require.NotNil(t, podIPEnv.ValueFrom)
+	require.NotNil(t, podIPEnv.ValueFrom.FieldRef)
+	require.Equal(t, "status.podIP", podIPEnv.ValueFrom.FieldRef.FieldPath)
+
+	// The stub records each call and answers for localhost or for --host <pod IP>.
 	binDir := t.TempDir()
 	dcgmiStub := `#!/bin/sh
-if [ "$#" -ne 2 ] || [ "$1" != "discovery" ] || [ "$2" != "-l" ]; then
-	exit 64
+printf '%s\n' "$*" >> "$DCGMI_TEST_MARKER"
+if [ "$*" = "discovery -l" ]; then
+	printf '%s\n' "$DCGMI_TEST_OUTPUT"
+	exit "$DCGMI_TEST_LOCAL_RC"
 fi
-: > "$DCGMI_TEST_MARKER"
-printf '%s\n' "$DCGMI_TEST_OUTPUT"
+if [ "$*" = "discovery --host $DCGM_LIVENESS_POD_IP -l" ]; then
+	printf '%s\n' "$DCGMI_TEST_HOST_OUTPUT"
+	exit 0
+fi
+exit 64
 `
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "dcgmi"), []byte(dcgmiStub), 0755))
 
@@ -1500,8 +1517,12 @@ printf '%s\n' "$DCGMI_TEST_OUTPUT"
 		initState     string
 		useDXG        bool
 		dcgmiOutput   string
+		localRC       string
+		podIP         string
+		hostOutput    string
 		wantSuccess   bool
 		wantDiscovery bool
+		wantHostCall  bool
 	}{
 		{
 			name:          "live driver with no GPUs fails",
@@ -1537,6 +1558,45 @@ printf '%s\n' "$DCGMI_TEST_OUTPUT"
 			wantSuccess:   true,
 			wantDiscovery: true,
 		},
+		{
+			name:          "hostengine bound to the pod IP only is checked there",
+			initState:     "live\n",
+			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
+			localRC:       "255",
+			podIP:         "10.0.0.12",
+			hostOutput:    "8 GPUs found (Active).",
+			wantSuccess:   true,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "pod IP with no GPUs fails",
+			initState:     "live\n",
+			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
+			localRC:       "255",
+			podIP:         "10.0.0.12",
+			hostOutput:    "0 GPUs found (Active).",
+			wantSuccess:   false,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "no pod IP and no localhost hostengine fails",
+			initState:     "live\n",
+			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
+			localRC:       "255",
+			wantSuccess:   false,
+			wantDiscovery: true,
+		},
+		{
+			name:          "GPUs on localhost skip the pod IP",
+			initState:     "live\n",
+			dcgmiOutput:   "2 GPUs found.",
+			podIP:         "10.0.0.12",
+			hostOutput:    "0 GPUs found (Active).",
+			wantSuccess:   true,
+			wantDiscovery: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1554,6 +1614,13 @@ printf '%s\n' "$DCGMI_TEST_OUTPUT"
 
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("DCGMI_TEST_OUTPUT", tc.dcgmiOutput)
+			localRC := tc.localRC
+			if localRC == "" {
+				localRC = "0"
+			}
+			t.Setenv("DCGMI_TEST_LOCAL_RC", localRC)
+			t.Setenv("DCGMI_TEST_HOST_OUTPUT", tc.hostOutput)
+			t.Setenv("DCGM_LIVENESS_POD_IP", tc.podIP)
 			t.Setenv("DCGMI_TEST_MARKER", markerPath)
 			command := strings.ReplaceAll(probeCommand, "/sys/module/nvidia/initstate", initStatePath)
 			command = strings.ReplaceAll(command, "/dev/dxg", dxgPath)
@@ -1564,11 +1631,19 @@ printf '%s\n' "$DCGMI_TEST_OUTPUT"
 				require.Error(t, runErr)
 			}
 
-			_, statErr := os.Stat(markerPath)
-			if tc.wantDiscovery {
-				require.NoError(t, statErr, "dcgmi discovery was not called")
-			} else {
+			calls, statErr := os.ReadFile(markerPath)
+			if !tc.wantDiscovery {
 				require.ErrorIs(t, statErr, os.ErrNotExist, "dcgmi discovery should be skipped")
+				return
+			}
+			require.NoError(t, statErr, "dcgmi discovery was not called")
+			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				require.Contains(t, []string{"discovery -l", "discovery --host " + tc.podIP + " -l"}, call)
+			}
+			if tc.wantHostCall {
+				require.Contains(t, string(calls), "discovery --host "+tc.podIP+" -l")
+			} else {
+				require.NotContains(t, string(calls), "--host")
 			}
 		})
 	}
