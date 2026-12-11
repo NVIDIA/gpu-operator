@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -1459,6 +1460,203 @@ func TestOperandToolkitReadinessWaitsForLiveDriver(t *testing.T) {
 			expectedGate := "until [ -f /run/nvidia/validations/toolkit-ready ] && { grep -qsx live /sys/module/nvidia/initstate || [ -e /dev/dxg ]; }; do"
 			require.True(t, strings.HasPrefix(args, expectedGate),
 				"toolkit readiness and a supported live-driver check must gate operand startup")
+		})
+	}
+}
+
+func TestDCGMLivenessProbe(t *testing.T) {
+	manifestPath := filepath.Join(cfg.root, "assets/state-dcgm/0400_dcgm.yml")
+	buffer, err := os.ReadFile(manifestPath)
+	require.NoError(t, err)
+
+	ds := appsv1.DaemonSet{}
+	ser := json.NewSerializerWithOptions(json.DefaultMetaFactory, scheme.Scheme, scheme.Scheme,
+		json.SerializerOptions{Yaml: true, Pretty: false, Strict: false})
+	_, _, err = ser.Decode(buffer, nil, &ds)
+	require.NoError(t, err)
+	require.Len(t, ds.Spec.Template.Spec.Containers, 1)
+
+	probe := ds.Spec.Template.Spec.Containers[0].LivenessProbe
+	require.NotNil(t, probe)
+	require.NotNil(t, probe.Exec)
+	require.Len(t, probe.Exec.Command, 3)
+	require.Equal(t, []string{"sh", "-c"}, probe.Exec.Command[:2])
+	probeCommand := probe.Exec.Command[2]
+	require.Contains(t, probeCommand, "/dev/dxg")
+	require.Contains(t, probeCommand, "/sys/module/nvidia/initstate")
+
+	var podIPEnv *corev1.EnvVar
+	for i := range ds.Spec.Template.Spec.Containers[0].Env {
+		if ds.Spec.Template.Spec.Containers[0].Env[i].Name == "DCGM_LIVENESS_POD_IP" {
+			podIPEnv = &ds.Spec.Template.Spec.Containers[0].Env[i]
+		}
+	}
+	require.NotNil(t, podIPEnv, "the probe needs the pod IP for a hostengine not bound to localhost")
+	require.NotNil(t, podIPEnv.ValueFrom)
+	require.NotNil(t, podIPEnv.ValueFrom.FieldRef)
+	require.Equal(t, "status.podIP", podIPEnv.ValueFrom.FieldRef.FieldPath)
+
+	// The stub records each call and exits as the hostengine would on
+	// localhost or on --host <pod IP>: 0 with NVML loaded, 200 without it,
+	// 235 when nothing answers.
+	binDir := t.TempDir()
+	dcgmiStub := `#!/bin/sh
+printf '%s\n' "$*" >> "$DCGMI_TEST_MARKER"
+if [ "$*" = "discovery -c" ]; then
+	exit "$DCGMI_TEST_LOCAL_RC"
+fi
+if [ "$*" = "discovery --host $DCGMI_TEST_HOST -c" ]; then
+	exit "$DCGMI_TEST_HOST_RC"
+fi
+exit 64
+`
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "dcgmi"), []byte(dcgmiStub), 0755))
+
+	tests := []struct {
+		name          string
+		initState     string
+		useDXG        bool
+		localRC       string
+		podIP         string
+		wantHost      string
+		hostRC        string
+		wantSuccess   bool
+		wantDiscovery bool
+		wantHostCall  bool
+	}{
+		{
+			name:          "live driver without NVML in the hostengine fails",
+			initState:     "live\n",
+			localRC:       "200",
+			wantSuccess:   false,
+			wantDiscovery: true,
+		},
+		{
+			name:          "hostengine without NVML fails on the pod IP too",
+			initState:     "live\n",
+			localRC:       "200",
+			podIP:         "10.0.0.12",
+			hostRC:        "200",
+			wantSuccess:   false,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "live driver with NVML loaded succeeds",
+			initState:     "live\n",
+			wantSuccess:   true,
+			wantDiscovery: true,
+		},
+		{
+			name:          "absent driver skips discovery",
+			localRC:       "200",
+			wantSuccess:   true,
+			wantDiscovery: false,
+		},
+		{
+			name:          "WSL2 device checks NVML without nvidia module",
+			useDXG:        true,
+			wantSuccess:   true,
+			wantDiscovery: true,
+		},
+		{
+			name:          "hostengine bound to the pod IP only is checked there",
+			initState:     "live\n",
+			localRC:       "235",
+			podIP:         "10.0.0.12",
+			wantSuccess:   true,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "IPv6 pod IP is passed in brackets",
+			initState:     "live\n",
+			localRC:       "235",
+			podIP:         "2001:db8::12",
+			wantHost:      "[2001:db8::12]",
+			wantSuccess:   true,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "pod IP without NVML fails",
+			initState:     "live\n",
+			localRC:       "235",
+			podIP:         "10.0.0.12",
+			hostRC:        "200",
+			wantSuccess:   false,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "no pod IP and no localhost hostengine fails",
+			initState:     "live\n",
+			localRC:       "235",
+			wantSuccess:   false,
+			wantDiscovery: true,
+		},
+		{
+			name:          "NVML on localhost skips the pod IP",
+			initState:     "live\n",
+			podIP:         "10.0.0.12",
+			hostRC:        "200",
+			wantSuccess:   true,
+			wantDiscovery: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			testDir := t.TempDir()
+			initStatePath := filepath.Join(testDir, "initstate")
+			dxgPath := filepath.Join(testDir, "dxg")
+			markerPath := filepath.Join(testDir, "dcgmi-called")
+			if tc.initState != "" {
+				require.NoError(t, os.WriteFile(initStatePath, []byte(tc.initState), 0600))
+			}
+			if tc.useDXG {
+				require.NoError(t, os.WriteFile(dxgPath, nil, 0600))
+			}
+
+			rcOrZero := func(rc string) string {
+				if rc == "" {
+					return "0"
+				}
+				return rc
+			}
+			wantHost := tc.wantHost
+			if wantHost == "" {
+				wantHost = tc.podIP
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("DCGMI_TEST_LOCAL_RC", rcOrZero(tc.localRC))
+			t.Setenv("DCGMI_TEST_HOST_RC", rcOrZero(tc.hostRC))
+			t.Setenv("DCGM_LIVENESS_POD_IP", tc.podIP)
+			t.Setenv("DCGMI_TEST_HOST", wantHost)
+			t.Setenv("DCGMI_TEST_MARKER", markerPath)
+			command := strings.ReplaceAll(probeCommand, "/sys/module/nvidia/initstate", initStatePath)
+			command = strings.ReplaceAll(command, "/dev/dxg", dxgPath)
+			runErr := exec.Command("sh", "-c", command).Run()
+			if tc.wantSuccess {
+				require.NoError(t, runErr)
+			} else {
+				require.Error(t, runErr)
+			}
+
+			calls, statErr := os.ReadFile(markerPath)
+			if !tc.wantDiscovery {
+				require.ErrorIs(t, statErr, os.ErrNotExist, "dcgmi discovery should be skipped")
+				return
+			}
+			require.NoError(t, statErr, "dcgmi discovery was not called")
+			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+				require.Contains(t, []string{"discovery -c", "discovery --host " + wantHost + " -c"}, call)
+			}
+			if tc.wantHostCall {
+				require.Contains(t, string(calls), "discovery --host "+wantHost+" -c")
+			} else {
+				require.NotContains(t, string(calls), "--host")
+			}
 		})
 	}
 }
