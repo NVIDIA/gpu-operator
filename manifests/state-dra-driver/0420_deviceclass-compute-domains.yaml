@@ -1,4 +1,5 @@
 {{- if .DRADriver.Spec.IsComputeDomainsEnabled }}
+{{- if .DRADriver.ManagesIMEXDaemons }}
 apiVersion: {{ .DeviceClassAPIVersion }}
 kind: DeviceClass
 metadata:
@@ -8,6 +9,7 @@ spec:
     - cel:
         expression: "device.driver == 'compute-domain.nvidia.com' && device.attributes['compute-domain.nvidia.com'].type == 'daemon'"
 ---
+{{- end }}
 apiVersion: {{ .DeviceClassAPIVersion }}
 kind: DeviceClass
 metadata:
@@ -16,4 +18,13 @@ spec:
   selectors:
     - cel:
         expression: "device.driver == 'compute-domain.nvidia.com' && device.attributes['compute-domain.nvidia.com'].type == 'channel' && device.attributes['compute-domain.nvidia.com'].id == 0"
+---
+apiVersion: {{ .DeviceClassAPIVersion }}
+kind: DeviceClass
+metadata:
+  name: compute-domain-channel.nvidia.com
+spec:
+  selectors:
+    - cel:
+        expression: "device.driver == 'compute-domain.nvidia.com' && device.attributes['compute-domain.nvidia.com'].type == 'imex-channel'"
 {{- end }}

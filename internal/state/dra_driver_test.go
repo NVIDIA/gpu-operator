@@ -207,7 +207,7 @@ func TestDRADriverMPSImagePullSecrets(t *testing.T) {
 			require.NoError(t, err)
 			ds := findDaemonSet(t, objs)
 			podSpec := ds.Spec.Template.Spec
-			env := envMap(containerByName(t, ds, "gpus").Env)
+			env := envMap(containerByName(t, ds, draGPUContainerName).Env)
 			value, found := env["IMAGE_PULL_SECRETS"]
 			require.Equal(t, len(tc.secrets) > 0, found)
 			require.Equal(t, tc.value, value)
@@ -606,8 +606,8 @@ func TestDRADriverRenderComputeDomains(t *testing.T) {
 		kinds[o.GetKind()]++
 		names[o.GetKind()+"/"+o.GetName()] = true
 	}
-	// gpu + mig + vfio + compute-domain-daemon + compute-domain-default-channel
-	assert.Equal(t, 5, kinds["DeviceClass"])
+	// gpu + mig + vfio + compute-domain-daemon + both channel classes
+	assert.Equal(t, 6, kinds["DeviceClass"])
 	assert.True(t, names["DeviceClass/compute-domain-daemon.nvidia.com"])
 	assert.True(t, names["DeviceClass/compute-domain-default-channel.nvidia.com"])
 	// compute-domain controller Deployment + its SA/RBAC and the daemon SA/RBAC
@@ -769,7 +769,7 @@ func TestDRADriverComputeDomainsContainerAndController(t *testing.T) {
 	require.NoError(t, err)
 
 	ds := findDaemonSet(t, objs)
-	cd := containerByName(t, ds, "compute-domains")
+	cd := containerByName(t, ds, draComputeDomainPluginContainerName)
 	assert.Equal(t, "nvcr.io/nvidia/k8s-dra-driver-gpu:v0.1.0", cd.Image)
 	args := strings.Join(cd.Args, "\n")
 	assert.Contains(t, args, "source /run/nvidia/validations/driver-ready")
@@ -777,11 +777,12 @@ func TestDRADriverComputeDomainsContainerAndController(t *testing.T) {
 	assert.Equal(t, "51515", envMap(cd.Env)["HEALTHCHECK_PORT"])
 
 	dep := findDeployment(t, objs)
+	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, dep.Spec.Strategy.Type)
 	depCtr := dep.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, "nvcr.io/nvidia/k8s-dra-driver-gpu:v0.1.0", depCtr.Image)
 	assert.Equal(t, "nvidia-dra-driver-controller", dep.Spec.Template.Spec.ServiceAccountName)
 	depEnv := envMap(depCtr.Env)
-	assert.Equal(t, "false", depEnv["LEADER_ELECTION_ENABLED"])
+	assert.Equal(t, "true", depEnv["LEADER_ELECTION_ENABLED"])
 	assert.Equal(t, "test-operator", depEnv["LEADER_ELECTION_LEASE_LOCK_NAMESPACE"])
 }
 
