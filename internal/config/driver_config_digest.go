@@ -20,6 +20,8 @@ import (
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 // DriverConfigDigestEnvName is the env var the operator sets on the driver pod
@@ -189,11 +191,32 @@ func ExtractEnvVars(envs []corev1.EnvVar) []EnvVar {
 	return SortEnvVars(result)
 }
 
+// Older operators named these volumes and their mounts after the source ConfigMap.
+// Use that name in the digest so upgrading the operator alone does not change it.
+func volumeNameForDigest(v corev1.Volume) string {
+	if v.ConfigMap != nil {
+		switch v.Name {
+		case consts.RepoConfigVolumeName, consts.CertConfigVolumeName, consts.KernelModuleConfigVolumeName:
+			return v.ConfigMap.Name
+		}
+	}
+	return v.Name
+}
+
 // ExtractVolumeMounts converts corev1.VolumeMounts to a digest-stable
 // representation, sorted by name then mount path.
-func ExtractVolumeMounts(mounts []corev1.VolumeMount) []VolumeMountConfig {
+func ExtractVolumeMounts(mounts []corev1.VolumeMount, volumes []corev1.Volume) []VolumeMountConfig {
+	renamed := make(map[string]string)
+	for _, v := range volumes {
+		if name := volumeNameForDigest(v); name != v.Name {
+			renamed[v.Name] = name
+		}
+	}
 	var result []VolumeMountConfig
 	for _, vm := range mounts {
+		if name, ok := renamed[vm.Name]; ok {
+			vm.Name = name
+		}
 		result = append(result, VolumeMountConfig{
 			Name: vm.Name, MountPath: vm.MountPath,
 			SubPath: vm.SubPath, ReadOnly: vm.ReadOnly,
@@ -214,7 +237,7 @@ func ExtractVolumeMounts(mounts []corev1.VolumeMount) []VolumeMountConfig {
 func ExtractVolumes(volumes []corev1.Volume) []VolumeConfig {
 	var result []VolumeConfig
 	for _, v := range volumes {
-		vc := VolumeConfig{Name: v.Name}
+		vc := VolumeConfig{Name: volumeNameForDigest(v)}
 		if v.ConfigMap != nil {
 			vc.ConfigMapName = v.ConfigMap.Name
 		}
