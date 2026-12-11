@@ -1496,17 +1496,17 @@ func TestDCGMLivenessProbe(t *testing.T) {
 	require.NotNil(t, podIPEnv.ValueFrom.FieldRef)
 	require.Equal(t, "status.podIP", podIPEnv.ValueFrom.FieldRef.FieldPath)
 
-	// The stub records each call and answers for localhost or for --host <pod IP>.
+	// The stub records each call and exits as the hostengine would on
+	// localhost or on --host <pod IP>: 0 with NVML loaded, 200 without it,
+	// 235 when nothing answers.
 	binDir := t.TempDir()
 	dcgmiStub := `#!/bin/sh
 printf '%s\n' "$*" >> "$DCGMI_TEST_MARKER"
-if [ "$*" = "discovery -l" ]; then
-	printf '%s\n' "$DCGMI_TEST_OUTPUT"
+if [ "$*" = "discovery -c" ]; then
 	exit "$DCGMI_TEST_LOCAL_RC"
 fi
-if [ "$*" = "discovery --host $DCGMI_TEST_HOST -l" ]; then
-	printf '%s\n' "$DCGMI_TEST_HOST_OUTPUT"
-	exit 0
+if [ "$*" = "discovery --host $DCGMI_TEST_HOST -c" ]; then
+	exit "$DCGMI_TEST_HOST_RC"
 fi
 exit 64
 `
@@ -1516,56 +1516,54 @@ exit 64
 		name          string
 		initState     string
 		useDXG        bool
-		dcgmiOutput   string
 		localRC       string
 		podIP         string
 		wantHost      string
-		hostOutput    string
+		hostRC        string
 		wantSuccess   bool
 		wantDiscovery bool
 		wantHostCall  bool
 	}{
 		{
-			name:          "live driver with no GPUs fails",
+			name:          "live driver without NVML in the hostengine fails",
 			initState:     "live\n",
-			dcgmiOutput:   "0 GPUs found (Active).",
+			localRC:       "200",
 			wantSuccess:   false,
 			wantDiscovery: true,
 		},
 		{
-			name:          "live driver with one GPU succeeds",
+			name:          "hostengine without NVML fails on the pod IP too",
 			initState:     "live\n",
-			dcgmiOutput:   "1 GPU found.",
-			wantSuccess:   true,
+			localRC:       "200",
+			podIP:         "10.0.0.12",
+			hostRC:        "200",
+			wantSuccess:   false,
 			wantDiscovery: true,
+			wantHostCall:  true,
 		},
 		{
-			name:          "live driver with multiple GPUs succeeds",
+			name:          "live driver with NVML loaded succeeds",
 			initState:     "live\n",
-			dcgmiOutput:   "8 GPUs found (Active).",
 			wantSuccess:   true,
 			wantDiscovery: true,
 		},
 		{
 			name:          "absent driver skips discovery",
-			dcgmiOutput:   "0 GPUs found (Active).",
+			localRC:       "200",
 			wantSuccess:   true,
 			wantDiscovery: false,
 		},
 		{
-			name:          "WSL2 device checks GPUs without nvidia module",
+			name:          "WSL2 device checks NVML without nvidia module",
 			useDXG:        true,
-			dcgmiOutput:   "1 GPU found (Active).",
 			wantSuccess:   true,
 			wantDiscovery: true,
 		},
 		{
 			name:          "hostengine bound to the pod IP only is checked there",
 			initState:     "live\n",
-			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
-			localRC:       "255",
+			localRC:       "235",
 			podIP:         "10.0.0.12",
-			hostOutput:    "8 GPUs found (Active).",
 			wantSuccess:   true,
 			wantDiscovery: true,
 			wantHostCall:  true,
@@ -1573,22 +1571,19 @@ exit 64
 		{
 			name:          "IPv6 pod IP is passed in brackets",
 			initState:     "live\n",
-			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
-			localRC:       "255",
+			localRC:       "235",
 			podIP:         "2001:db8::12",
 			wantHost:      "[2001:db8::12]",
-			hostOutput:    "8 GPUs found (Active).",
 			wantSuccess:   true,
 			wantDiscovery: true,
 			wantHostCall:  true,
 		},
 		{
-			name:          "pod IP with no GPUs fails",
+			name:          "pod IP without NVML fails",
 			initState:     "live\n",
-			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
-			localRC:       "255",
+			localRC:       "235",
 			podIP:         "10.0.0.12",
-			hostOutput:    "0 GPUs found (Active).",
+			hostRC:        "200",
 			wantSuccess:   false,
 			wantDiscovery: true,
 			wantHostCall:  true,
@@ -1596,17 +1591,15 @@ exit 64
 		{
 			name:          "no pod IP and no localhost hostengine fails",
 			initState:     "live\n",
-			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
-			localRC:       "255",
+			localRC:       "235",
 			wantSuccess:   false,
 			wantDiscovery: true,
 		},
 		{
-			name:          "GPUs on localhost skip the pod IP",
+			name:          "NVML on localhost skips the pod IP",
 			initState:     "live\n",
-			dcgmiOutput:   "2 GPUs found.",
 			podIP:         "10.0.0.12",
-			hostOutput:    "0 GPUs found (Active).",
+			hostRC:        "200",
 			wantSuccess:   true,
 			wantDiscovery: true,
 		},
@@ -1625,19 +1618,20 @@ exit 64
 				require.NoError(t, os.WriteFile(dxgPath, nil, 0600))
 			}
 
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("DCGMI_TEST_OUTPUT", tc.dcgmiOutput)
-			localRC := tc.localRC
-			if localRC == "" {
-				localRC = "0"
+			rcOrZero := func(rc string) string {
+				if rc == "" {
+					return "0"
+				}
+				return rc
 			}
-			t.Setenv("DCGMI_TEST_LOCAL_RC", localRC)
-			t.Setenv("DCGMI_TEST_HOST_OUTPUT", tc.hostOutput)
-			t.Setenv("DCGM_LIVENESS_POD_IP", tc.podIP)
 			wantHost := tc.wantHost
 			if wantHost == "" {
 				wantHost = tc.podIP
 			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("DCGMI_TEST_LOCAL_RC", rcOrZero(tc.localRC))
+			t.Setenv("DCGMI_TEST_HOST_RC", rcOrZero(tc.hostRC))
+			t.Setenv("DCGM_LIVENESS_POD_IP", tc.podIP)
 			t.Setenv("DCGMI_TEST_HOST", wantHost)
 			t.Setenv("DCGMI_TEST_MARKER", markerPath)
 			command := strings.ReplaceAll(probeCommand, "/sys/module/nvidia/initstate", initStatePath)
@@ -1656,10 +1650,10 @@ exit 64
 			}
 			require.NoError(t, statErr, "dcgmi discovery was not called")
 			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
-				require.Contains(t, []string{"discovery -l", "discovery --host " + wantHost + " -l"}, call)
+				require.Contains(t, []string{"discovery -c", "discovery --host " + wantHost + " -c"}, call)
 			}
 			if tc.wantHostCall {
-				require.Contains(t, string(calls), "discovery --host "+wantHost+" -l")
+				require.Contains(t, string(calls), "discovery --host "+wantHost+" -c")
 			} else {
 				require.NotContains(t, string(calls), "--host")
 			}

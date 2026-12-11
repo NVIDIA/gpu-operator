@@ -51,9 +51,11 @@ spec:
             fieldRef:
               fieldPath: status.podIP
         # A hostengine that started without NVML (e.g. before the driver
-        # modules were loaded) keeps listening on 5555 but sees no GPUs and
-        # never re-initialises. Check GPU visibility, but only while a driver
-        # is present, so a planned driver restart does not loop the hostengine.
+        # modules were loaded) keeps listening on 5555 but never
+        # re-initialises. `discovery -c` fails while NVML is not loaded, so
+        # check it, but only while a driver is present, so a planned driver
+        # restart does not loop the hostengine. NVML loaded with no usable GPU
+        # passes: a restart cannot fix that.
         # dcgmi connects to localhost; a hostengine bound only to the pod IP
         # (for example -b <node IP> with hostNetwork) is checked there instead,
         # the address the readiness probe uses. dcgmi needs an IPv6 address in
@@ -65,9 +67,9 @@ spec:
             - -c
             - >-
               if [ -e /dev/dxg ] || grep -qsx live /sys/module/nvidia/initstate;
-              then dcgmi discovery -l | grep -qE '^[1-9][0-9]* GPUs? found' ||
+              then dcgmi discovery -c >/dev/null ||
               { h="$DCGM_LIVENESS_POD_IP"; case "$h" in *:*) h="[$h]";; esac;
-              [ -n "$h" ] && dcgmi discovery --host "$h" -l | grep -qE '^[1-9][0-9]* GPUs? found'; };
+              [ -n "$h" ] && dcgmi discovery --host "$h" -c >/dev/null; };
               else exit 0; fi
           initialDelaySeconds: 30
           periodSeconds: 60
