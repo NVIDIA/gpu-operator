@@ -95,10 +95,11 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 		wrappedErr := fmt.Errorf("error getting NVIDIADriver object: %w", err)
 		logger.Error(err, "error getting NVIDIADriver object")
-		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, wrappedErr.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		// Get did not populate the object. Carry the request identity so the
+		// status write can still find the CR when the failure was transient.
+		instance.Name = req.Name
+		instance.Namespace = req.Namespace
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.NotReady, conditions.ReconcileFailed, wrappedErr.Error())
 		// Error reading the object - requeue the request.
 		return reconcile.Result{}, wrappedErr
 	}
@@ -110,10 +111,7 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	clusterPolicy, gpuCluster, err := resolveActiveConfig(ctx, r.Client)
 	if err != nil {
 		logger.Error(err, "error resolving active cluster configuration")
-		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.NotReady, conditions.ReconcileFailed, err.Error())
 		return reconcile.Result{}, err
 	}
 
@@ -123,10 +121,7 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if clusterPolicy != nil && !clusterPolicy.Spec.Driver.UseNvidiaDriverCRDType() {
 		msg := "useNvidiaDriverCRD is not enabled in ClusterPolicy"
 		logger.V(consts.LogLevelWarning).Info("NVIDIADriver reconciliation skipped", "reason", msg)
-		instance.Status.State = nvidiav1alpha1.Disabled
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.Reconciled, msg); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.Disabled, conditions.Reconciled, msg)
 		return reconcile.Result{}, nil
 	}
 
@@ -149,34 +144,25 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// is deployed per GPU node.
 	if err := r.nodeSelectorValidator.Validate(ctx, instance); err != nil {
 		logger.Error(err, "nodeSelector validation failed")
-		instance.Status.State = nvidiav1alpha1.NotReady
 		conditionReason := conditions.ConflictingNodeSelector
 		if errors.Is(err, validator.ErrMultipleDefaultNVIDIADrivers) {
 			conditionReason = conditions.ReconcileFailed
 		}
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditionReason, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.NotReady, conditionReason, err.Error())
 		return reconcile.Result{}, nil
 	}
 
 	if instance.Spec.UsePrecompiledDrivers() && (instance.Spec.IsGDSEnabled() || instance.Spec.IsGDRCopyEnabled()) {
 		err := errors.New("GPUDirect Storage driver (nvidia-fs) and/or GDRCopy driver is not supported along with pre-compiled NVIDIA drivers")
 		logger.Error(err, "unsupported driver combination detected")
-		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.NotReady, conditions.ReconcileFailed, err.Error())
 		return reconcile.Result{}, nil
 	}
 
 	if instance.Spec.IsOpenKernelModulesRequired() && instance.Spec.KernelModuleType == "proprietary" {
 		err := fmt.Errorf("GPUDirect Storage driver '%s' requires NVIDIA open kernel modules and cannot be used with 'kernelModuleType=proprietary'. Set 'kernelModuleType=open', or use 'kernelModuleType=auto' to let the driver container select the module type based on the GPU and driver branch", instance.Spec.GPUDirectStorage.Version)
 		logger.Error(err, "unsupported driver combination detected")
-		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
+		r.updateStateAndErrorCondition(ctx, instance, nvidiav1alpha1.NotReady, conditions.ReconcileFailed, err.Error())
 		return reconcile.Result{}, nil
 	}
 
@@ -186,9 +172,13 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		key := client.ObjectKey{Namespace: r.Namespace, Name: secretName}
 		if err := r.Get(ctx, key, &corev1.Secret{}); err != nil {
 			logger.Error(err, "failed to get secret")
-			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-				logger.Error(condErr, "failed to set condition")
+			// A missing secret leaves an existing state in place. An empty state is
+			// recorded as notReady so status.state is set on this error.
+			desired := instance.Status.State
+			if desired == "" {
+				desired = nvidiav1alpha1.NotReady
 			}
+			r.updateStateAndErrorCondition(ctx, instance, desired, conditions.ReconcileFailed, err.Error())
 			return reconcile.Result{}, nil
 		}
 	}
@@ -197,7 +187,7 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	managerStatus := r.stateManager.SyncState(ctx, instance, infoCatalog)
 
 	// update CR status
-	if err := r.updateCrStatus(ctx, instance, managerStatus); err != nil {
+	if err := r.updateCrStatus(ctx, instance, nvidiav1alpha1.State(managerStatus.Status)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -229,17 +219,29 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return reconcile.Result{}, nil
 }
 
-func (r *NVIDIADriverReconciler) updateCrStatus(
-	ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver, status state.Results) error {
-	reqLogger := log.FromContext(ctx)
-	desiredState := nvidiav1alpha1.State(status.Status)
+// updateStateAndErrorCondition persists status.state and then records an error
+// condition. The condition updater writes conditions only, so state has to be
+// stored here. A failed state write is logged and does not block the condition
+// update.
+func (r *NVIDIADriverReconciler) updateStateAndErrorCondition(ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver, desired nvidiav1alpha1.State, reason, message string) {
+	logger := log.FromContext(ctx)
+	if err := r.updateCrStatus(ctx, cr, desired); err != nil {
+		logger.Error(err, "failed to update NVIDIADriver state")
+	}
+	if condErr := r.conditionUpdater.SetConditionsError(ctx, cr, reason, message); condErr != nil {
+		logger.Error(condErr, "failed to set condition")
+	}
+}
 
-	// Keep the reconcile object in sync with the status about to be persisted.
-	// The condition updater is invoked immediately after this function and uses
-	// cr.Status.State when writing an error condition. Without this assignment,
-	// it can overwrite the new state with the value that was present when this
-	// reconcile started.
-	cr.Status.State = desiredState
+// updateCrStatus persists status.state. The CR is refetched first to avoid a
+// resourceVersion conflict, and the write is skipped when state is already
+// current. Conditions are left unchanged.
+//
+// After a successful fetch, desired is copied onto cr so the reconcile object
+// matches the state this reconciler owns. The condition updater does not read
+// or write that field.
+func (r *NVIDIADriverReconciler) updateCrStatus(ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver, desired nvidiav1alpha1.State) error {
+	reqLogger := log.FromContext(ctx)
 
 	// Fetch latest instance and update state to avoid version mismatch
 	instance := &nvidiav1alpha1.NVIDIADriver{}
@@ -249,11 +251,11 @@ func (r *NVIDIADriverReconciler) updateCrStatus(
 		return err
 	}
 
-	// Update global State
-	if instance.Status.State == desiredState {
+	cr.Status.State = desired
+	if instance.Status.State == desired {
 		return nil
 	}
-	instance.Status.State = desiredState
+	instance.Status.State = desired
 
 	// send status update request to k8s API
 	reqLogger.V(consts.LogLevelInfo).Info("Updating CR Status", "Status", instance.Status)

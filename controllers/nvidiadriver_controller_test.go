@@ -46,20 +46,16 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/validator"
 )
 
-// FakeConditionUpdater implements conditions.Updater
-// It always returns CustomError if set
+// FakeConditionUpdater implements conditions.Updater.
+// It always returns CustomError if set.
 type FakeConditionUpdater struct {
 	CustomError      error
-	LastErrorState   nvidiav1alpha1.State
 	LastErrorReason  string
 	LastErrorMessage string
 }
 
 // SetConditionsError always returns CustomError if set
-func (f *FakeConditionUpdater) SetConditionsError(ctx context.Context, obj any, condType, msg string) error {
-	if driver, ok := obj.(*nvidiav1alpha1.NVIDIADriver); ok {
-		f.LastErrorState = driver.Status.State
-	}
+func (f *FakeConditionUpdater) SetConditionsError(_ context.Context, _ any, condType, msg string) error {
 	f.LastErrorReason = condType
 	f.LastErrorMessage = msg
 	return f.CustomError
@@ -406,8 +402,11 @@ func TestReconcileGDSKernelModuleType(t *testing.T) {
 						WithStatusSubresource(&nvidiav1alpha1.NVIDIADriver{}).Build()
 					updater := conditions.NewNvDriverUpdater(c)
 					// Existing CRs may retain an error from the obsolete GDS validation.
-					driver.Status.State = nvidiav1alpha1.NotReady
-					require.NoError(t, updater.SetConditionsError(t.Context(), driver, conditions.ReconcileFailed, "previous GDS validation failure"))
+					current := &nvidiav1alpha1.NVIDIADriver{}
+					require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(driver), current))
+					current.Status.State = nvidiav1alpha1.NotReady
+					require.NoError(t, c.Status().Update(t.Context(), current))
+					require.NoError(t, updater.SetConditionsError(t.Context(), current, conditions.ReconcileFailed, "previous GDS validation failure"))
 					manager := &fakeStateManager{results: state.Results{Status: state.SyncStateReady}}
 					reconciler := &NVIDIADriverReconciler{
 						Client:                c,
@@ -514,10 +513,7 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
 	driver := &nvidiav1alpha1.NVIDIADriver{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-driver",
-			Namespace: "default",
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
 		Status: nvidiav1alpha1.NVIDIADriverStatus{
 			State: nvidiav1alpha1.Ready,
 		},
@@ -532,8 +528,8 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 		},
 	}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).Build()
-	updater := &FakeConditionUpdater{}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).WithStatusSubresource(driver).Build()
+	updater := conditions.NewNvDriverUpdater(client)
 
 	reconciler := &NVIDIADriverReconciler{
 		Client:           client,
@@ -544,16 +540,19 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 		},
 	}
 
-	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      driver.Name,
-			Namespace: driver.Namespace,
-		},
-	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: driver.Name}}
 
 	_, err := reconciler.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	require.Equal(t, nvidiav1alpha1.NotReady, updater.LastErrorState)
+
+	updated := &nvidiav1alpha1.NVIDIADriver{}
+	require.NoError(t, client.Get(context.Background(), req.NamespacedName, updated))
+	require.Equal(t, nvidiav1alpha1.NotReady, updated.Status.State)
+	errorCondition := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+	require.NotNil(t, errorCondition)
+	require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+	require.Equal(t, conditions.ConflictingNodeSelector, errorCondition.Reason)
+	require.Equal(t, "conflicting selector", errorCondition.Message)
 }
 
 func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
@@ -576,12 +575,11 @@ func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 		},
 	}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, defaultDriver, secondDefaultDriver).Build()
-	updater := &FakeConditionUpdater{}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, defaultDriver, secondDefaultDriver).WithStatusSubresource(&nvidiav1alpha1.NVIDIADriver{}).Build()
 	reconciler := &NVIDIADriverReconciler{
 		Client:                client,
 		Scheme:                scheme,
-		conditionUpdater:      updater,
+		conditionUpdater:      conditions.NewNvDriverUpdater(client),
 		nodeSelectorValidator: validator.NewNodeSelectorValidator(client),
 	}
 
@@ -590,13 +588,19 @@ func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 			NamespacedName: types.NamespacedName{Name: name},
 		})
 		require.NoError(t, err)
-		require.Equal(t, nvidiav1alpha1.NotReady, updater.LastErrorState)
-		require.Equal(t, conditions.ReconcileFailed, updater.LastErrorReason)
-		require.Contains(t, updater.LastErrorMessage, "multiple default NVIDIADrivers found")
+
+		updated := &nvidiav1alpha1.NVIDIADriver{}
+		require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: name}, updated))
+		require.Equal(t, nvidiav1alpha1.NotReady, updated.Status.State)
+		errorCondition := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+		require.NotNil(t, errorCondition)
+		require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+		require.Equal(t, conditions.ReconcileFailed, errorCondition.Reason)
+		require.Contains(t, errorCondition.Message, "multiple default NVIDIADrivers found")
 	}
 }
 
-func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testing.T) {
+func TestConditionUpdateDoesNotRevertDriverState(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 
@@ -611,11 +615,12 @@ func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testin
 		Build()
 	reconciler := &NVIDIADriverReconciler{Client: k8sClient}
 
-	require.NoError(t, reconciler.updateCrStatus(context.Background(), driver, state.Results{
-		Status: state.SyncStateNotReady,
-	}))
+	require.NoError(t, reconciler.updateCrStatus(context.Background(), driver, nvidiav1alpha1.NotReady))
 	require.Equal(t, nvidiav1alpha1.NotReady, driver.Status.State)
 
+	// The object handed to the condition updater still carries the previous state.
+	// That value must not be written back over the state updateCrStatus just stored.
+	driver.Status.State = nvidiav1alpha1.Ready
 	updater := conditions.NewNvDriverUpdater(k8sClient)
 	require.NoError(t, updater.SetConditionsError(
 		context.Background(), driver, conditions.DriverNotReady, "Waiting for driver pod to be ready"))
@@ -623,14 +628,87 @@ func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testin
 	updated := &nvidiav1alpha1.NVIDIADriver{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
 	require.Equal(t, nvidiav1alpha1.NotReady, updated.Status.State)
-	require.Conditionf(t, func() bool {
-		for _, condition := range updated.Status.Conditions {
-			if condition.Type == conditions.Error && condition.Status == metav1.ConditionTrue {
-				return true
+	errorCondition := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+	require.NotNil(t, errorCondition)
+	require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+	require.Equal(t, conditions.DriverNotReady, errorCondition.Reason)
+}
+
+func TestReconcilePersistsStateOnEarlyErrors(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	tests := map[string]struct {
+		useCRD       *bool
+		secretEnv    string
+		initialState nvidiav1alpha1.State
+		wantState    nvidiav1alpha1.State
+		wantReason   string
+		wantMessage  string
+	}{
+		"driver CRD disabled": {
+			useCRD:      new(false),
+			wantState:   nvidiav1alpha1.Disabled,
+			wantReason:  conditions.Reconciled,
+			wantMessage: "useNvidiaDriverCRD is not enabled in ClusterPolicy",
+		},
+		"missing secret defaults an empty state to notReady": {
+			useCRD:      new(true),
+			secretEnv:   "missing-secret",
+			wantState:   nvidiav1alpha1.NotReady,
+			wantReason:  conditions.ReconcileFailed,
+			wantMessage: "not found",
+		},
+		"missing secret keeps an existing state": {
+			useCRD:       new(true),
+			secretEnv:    "missing-secret",
+			initialState: nvidiav1alpha1.Ready,
+			wantState:    nvidiav1alpha1.Ready,
+			wantReason:   conditions.ReconcileFailed,
+			wantMessage:  "not found",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			driver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{SecretEnv: tc.secretEnv},
+				Status:     nvidiav1alpha1.NVIDIADriverStatus{State: tc.initialState},
 			}
-		}
-		return false
-	}, "expected an Error=True condition")
+			cp := &gpuv1.ClusterPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
+				Spec: gpuv1.ClusterPolicySpec{
+					Driver: gpuv1.DriverSpec{UseNvidiaDriverCRD: tc.useCRD},
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).WithStatusSubresource(driver).Build()
+			reconciler := &NVIDIADriverReconciler{
+				Client:                c,
+				Scheme:                scheme,
+				Namespace:             "gpu-operator",
+				conditionUpdater:      conditions.NewNvDriverUpdater(c),
+				nodeSelectorValidator: &FakeNodeSelectorValidator{},
+			}
+
+			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Name: driver.Name},
+			})
+			require.NoError(t, err)
+
+			updated := &nvidiav1alpha1.NVIDIADriver{}
+			require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
+			require.Equal(t, tc.wantState, updated.Status.State)
+			errorCondition := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+			require.NotNil(t, errorCondition)
+			require.Equal(t, metav1.ConditionTrue, errorCondition.Status)
+			require.Equal(t, tc.wantReason, errorCondition.Reason)
+			require.Contains(t, errorCondition.Message, tc.wantMessage)
+			require.True(t, meta.IsStatusConditionFalse(updated.Status.Conditions, conditions.Ready))
+		})
+	}
 }
 
 func TestEnqueueAllNVIDIADrivers(t *testing.T) {

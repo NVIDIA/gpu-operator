@@ -116,40 +116,65 @@ func TestNvDriverUpdater_UnknownStatusType(t *testing.T) {
 	assert.ErrorContains(t, err, "unknown status type provided: BogusStatus")
 }
 
-func TestNvDriverUpdater_SetConditionsErrorDefaultsState(t *testing.T) {
-	drv := newNvDriver("gpu-driver")
-	c := newNvDriverClient(t, drv)
-	u := NewNvDriverUpdater(c)
-
-	err := u.SetConditionsError(context.Background(), drv, ConflictingNodeSelector, "conflicting nodes")
-	require.NoError(t, err)
-
-	got := &nvidiav1alpha1.NVIDIADriver{}
-	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: drv.Name}, got))
-
-	assert.Equal(t, nvidiav1alpha1.NotReady, got.Status.State)
-
-	want := []metav1.Condition{
+func TestNvDriverUpdater_ConditionUpdateLeavesStateUnchanged(t *testing.T) {
+	errorConditions := []metav1.Condition{
 		{Type: Ready, Status: metav1.ConditionFalse, Reason: Error},
 		{Type: Error, Status: metav1.ConditionTrue, Reason: ConflictingNodeSelector, Message: "conflicting nodes"},
 	}
-	diff := cmp.Diff(want, got.Status.Conditions,
-		cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
-	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
-}
+	readyConditions := []metav1.Condition{
+		{Type: Ready, Status: metav1.ConditionTrue, Reason: Reconciled, Message: "reconciled"},
+		{Type: Error, Status: metav1.ConditionFalse, Reason: Ready},
+	}
 
-func TestNvDriverUpdater_SetConditionsErrorPreservesState(t *testing.T) {
-	drv := newNvDriver("gpu-driver")
-	drv.Status.State = nvidiav1alpha1.Ready
-	c := newNvDriverClient(t, drv)
-	u := NewNvDriverUpdater(c)
+	tests := map[string]struct {
+		stored    nvidiav1alpha1.State
+		caller    nvidiav1alpha1.State
+		ready     bool
+		wantConds []metav1.Condition
+	}{
+		"error leaves empty state empty": {
+			wantConds: errorConditions,
+		},
+		"error ignores a caller state that differs from storage": {
+			stored:    nvidiav1alpha1.Ready,
+			caller:    nvidiav1alpha1.Disabled,
+			wantConds: errorConditions,
+		},
+		"ready ignores a caller state that differs from storage": {
+			stored:    nvidiav1alpha1.NotReady,
+			caller:    nvidiav1alpha1.Disabled,
+			ready:     true,
+			wantConds: readyConditions,
+		},
+	}
 
-	err := u.SetConditionsError(context.Background(), drv, ConflictingNodeSelector, "conflicting nodes")
-	require.NoError(t, err)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			stored := newNvDriver("gpu-driver")
+			stored.Status.State = tc.stored
+			stored.Status.Namespace = "gpu-operator"
+			c := newNvDriverClient(t, stored)
+			u := NewNvDriverUpdater(c)
 
-	got := &nvidiav1alpha1.NVIDIADriver{}
-	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: drv.Name}, got))
-	assert.Equal(t, nvidiav1alpha1.Ready, got.Status.State)
+			caller := newNvDriver("gpu-driver")
+			caller.Status.State = tc.caller
+			var err error
+			if tc.ready {
+				err = u.SetConditionsReady(context.Background(), caller, Reconciled, "reconciled")
+			} else {
+				err = u.SetConditionsError(context.Background(), caller, ConflictingNodeSelector, "conflicting nodes")
+			}
+			require.NoError(t, err)
+
+			got := &nvidiav1alpha1.NVIDIADriver{}
+			require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: stored.Name}, got))
+			assert.Equal(t, tc.stored, got.Status.State)
+			assert.Equal(t, "gpu-operator", got.Status.Namespace)
+			diff := cmp.Diff(tc.wantConds, got.Status.Conditions,
+				cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
+			assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
+		})
+	}
 }
 
 func TestNvDriverUpdater_RetryOnConflict(t *testing.T) {

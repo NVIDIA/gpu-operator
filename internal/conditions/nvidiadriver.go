@@ -62,9 +62,10 @@ func (u *nvDriverUpdater) SetConditionsError(ctx context.Context, cr any, reason
 	return u.setConditions(ctx, nvDriverCr, Error, reason, message)
 }
 
-// updateConditions updates the conditions of the NVIDIADriver CR
+// updateConditions updates only the conditions of the NVIDIADriver CR.
+// status.state and any other status fields stay as stored; the reconciler owns them.
 func (u *nvDriverUpdater) updateConditions(ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver, statusType, reason, message string) error {
-	// Fetch latest instance and update state to avoid version mismatch
+	// Refetch so the status write does not conflict on resourceVersion.
 	instance := &nvidiav1alpha1.NVIDIADriver{}
 	if err := u.client.Get(ctx, types.NamespacedName{Name: cr.Name}, instance); err != nil {
 		return fmt.Errorf("failed to get NVIDIADriver instance for status update: %w", err)
@@ -97,14 +98,6 @@ func (u *nvDriverUpdater) updateConditions(ctx context.Context, cr *nvidiav1alph
 			Reason:  reason,
 			Message: message,
 		})
-
-		// Ensure status.state is not empty when updating the CR status.
-		// The caller should set the state appropriately in the CR
-		// depending on the error condition.
-		instance.Status.State = cr.Status.State
-		if instance.Status.State == "" {
-			instance.Status.State = nvidiav1alpha1.NotReady
-		}
 	default:
 		return fmt.Errorf("unknown status type provided: %s", statusType)
 	}

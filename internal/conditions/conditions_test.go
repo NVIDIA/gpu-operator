@@ -70,6 +70,7 @@ func TestConditionsUpdater_SetConditionsReady(t *testing.T) {
 	assert.Equal(t, expectedError.Type, instance.Status.Conditions[1].Type)
 	assert.Equal(t, expectedError.Status, instance.Status.Conditions[1].Status)
 	assert.Equal(t, expectedError.Reason, instance.Status.Conditions[1].Reason)
+	assert.Empty(t, instance.Status.State)
 }
 
 func TestConditionsUpdater_SetConditionsErrored(t *testing.T) {
@@ -113,4 +114,5 @@ func TestConditionsUpdater_SetConditionsErrored(t *testing.T) {
 	assert.Equal(t, expectedError.Status, instance.Status.Conditions[1].Status)
 	assert.Equal(t, expectedError.Reason, instance.Status.Conditions[1].Reason)
 	assert.Equal(t, expectedError.Message, instance.Status.Conditions[1].Message)
+	assert.Empty(t, instance.Status.State)
 }
