@@ -42,6 +42,10 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            {{- clusterPolicyPodAntiAffinityTerms | yaml | nindent 12 }}
       priorityClassName: {{ .Daemonsets.PriorityClassName | default "system-node-critical" | quote }}
       serviceAccountName: nvidia-gpu-config-manager-dra
       # Selects on the deploy label alone, so setting it to "false" or a paused value removes the pod.

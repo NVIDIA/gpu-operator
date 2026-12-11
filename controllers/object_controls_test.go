@@ -1200,6 +1200,8 @@ func TestDevicePlugin(t *testing.T) {
 			require.Equal(t, "true", ds.Spec.Template.Spec.NodeSelector["nvidia.com/gpu.deploy.device-plugin"])
 			require.NotContains(t, ds.Spec.Template.Spec.NodeSelector, "nvidia.com/gpu-operator.resource-allocation.mode")
 
+			require.Equal(t, consts.DevicePluginStack, ds.Spec.Template.Labels[consts.OperandStackLabel])
+
 			configManagerInitPresent := false
 			configManagerSidecarPresent := false
 			devicePluginImage := ""

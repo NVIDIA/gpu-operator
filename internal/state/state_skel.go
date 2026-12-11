@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"text/template"
 
 	"github.com/go-logr/logr"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -96,7 +97,12 @@ func (s *stateSkel) renderObjects(ctx context.Context, data any) ([]*unstructure
 	logger := log.FromContext(ctx)
 	logger.V(consts.LogLevelDebug).Info("Rendering objects", "State:", s.name, "data", data)
 
-	objs, err := s.renderer.RenderObjects(&render.TemplatingData{Data: data})
+	objs, err := s.renderer.RenderObjects(&render.TemplatingData{
+		Data: data,
+		Funcs: template.FuncMap{
+			"clusterPolicyPodAntiAffinityTerms": clusterPolicyPodAntiAffinityTerms,
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to render kubernetes manifests: %w", err)
 	}

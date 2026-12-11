@@ -132,6 +132,13 @@ spec:
         app: nvidia-dcgm-exporter-dra
         app.kubernetes.io/component: nvidia-dcgm-exporter
     spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                nvidia.com/gpu-operator.operand-stack: device-plugin
+            topologyKey: kubernetes.io/hostname
       automountServiceAccountToken: true
       containers:
       - env:
