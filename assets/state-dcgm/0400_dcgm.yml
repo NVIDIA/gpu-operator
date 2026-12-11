@@ -56,7 +56,8 @@ spec:
         # is present, so a planned driver restart does not loop the hostengine.
         # dcgmi connects to localhost; a hostengine bound only to the pod IP
         # (for example -b <node IP> with hostNetwork) is checked there instead,
-        # the address the readiness probe uses.
+        # the address the readiness probe uses. dcgmi needs an IPv6 address in
+        # brackets.
         livenessProbe:
           exec:
             command:
@@ -65,8 +66,8 @@ spec:
             - >-
               if [ -e /dev/dxg ] || grep -qsx live /sys/module/nvidia/initstate;
               then dcgmi discovery -l | grep -qE '^[1-9][0-9]* GPUs? found' ||
-              { [ -n "$DCGM_LIVENESS_POD_IP" ] &&
-              dcgmi discovery --host "$DCGM_LIVENESS_POD_IP" -l | grep -qE '^[1-9][0-9]* GPUs? found'; };
+              { h="$DCGM_LIVENESS_POD_IP"; case "$h" in *:*) h="[$h]";; esac;
+              [ -n "$h" ] && dcgmi discovery --host "$h" -l | grep -qE '^[1-9][0-9]* GPUs? found'; };
               else exit 0; fi
           initialDelaySeconds: 30
           periodSeconds: 60

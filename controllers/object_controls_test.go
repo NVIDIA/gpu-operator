@@ -1504,7 +1504,7 @@ if [ "$*" = "discovery -l" ]; then
 	printf '%s\n' "$DCGMI_TEST_OUTPUT"
 	exit "$DCGMI_TEST_LOCAL_RC"
 fi
-if [ "$*" = "discovery --host $DCGM_LIVENESS_POD_IP -l" ]; then
+if [ "$*" = "discovery --host $DCGMI_TEST_HOST -l" ]; then
 	printf '%s\n' "$DCGMI_TEST_HOST_OUTPUT"
 	exit 0
 fi
@@ -1519,6 +1519,7 @@ exit 64
 		dcgmiOutput   string
 		localRC       string
 		podIP         string
+		wantHost      string
 		hostOutput    string
 		wantSuccess   bool
 		wantDiscovery bool
@@ -1564,6 +1565,18 @@ exit 64
 			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
 			localRC:       "255",
 			podIP:         "10.0.0.12",
+			hostOutput:    "8 GPUs found (Active).",
+			wantSuccess:   true,
+			wantDiscovery: true,
+			wantHostCall:  true,
+		},
+		{
+			name:          "IPv6 pod IP is passed in brackets",
+			initState:     "live\n",
+			dcgmiOutput:   "Error: unable to establish a connection to the specified host: localhost",
+			localRC:       "255",
+			podIP:         "2001:db8::12",
+			wantHost:      "[2001:db8::12]",
 			hostOutput:    "8 GPUs found (Active).",
 			wantSuccess:   true,
 			wantDiscovery: true,
@@ -1621,6 +1634,11 @@ exit 64
 			t.Setenv("DCGMI_TEST_LOCAL_RC", localRC)
 			t.Setenv("DCGMI_TEST_HOST_OUTPUT", tc.hostOutput)
 			t.Setenv("DCGM_LIVENESS_POD_IP", tc.podIP)
+			wantHost := tc.wantHost
+			if wantHost == "" {
+				wantHost = tc.podIP
+			}
+			t.Setenv("DCGMI_TEST_HOST", wantHost)
 			t.Setenv("DCGMI_TEST_MARKER", markerPath)
 			command := strings.ReplaceAll(probeCommand, "/sys/module/nvidia/initstate", initStatePath)
 			command = strings.ReplaceAll(command, "/dev/dxg", dxgPath)
@@ -1638,10 +1656,10 @@ exit 64
 			}
 			require.NoError(t, statErr, "dcgmi discovery was not called")
 			for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
-				require.Contains(t, []string{"discovery -l", "discovery --host " + tc.podIP + " -l"}, call)
+				require.Contains(t, []string{"discovery -l", "discovery --host " + wantHost + " -l"}, call)
 			}
 			if tc.wantHostCall {
-				require.Contains(t, string(calls), "discovery --host "+tc.podIP+" -l")
+				require.Contains(t, string(calls), "discovery --host "+wantHost+" -l")
 			} else {
 				require.NotContains(t, string(calls), "--host")
 			}
