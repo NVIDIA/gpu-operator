@@ -84,7 +84,7 @@ spec:
       {{- end }}
       initContainers:
       - name: driver-validation
-        image: {{ .DRADriver.InitImagePath }}
+        image: {{ .DRADriver.InitImagePath | quote }}
         {{- if .DRADriver.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DRADriver.Spec.ImagePullPolicy }}
         {{- end }}
@@ -132,7 +132,7 @@ spec:
       containers:
       - name: gpus
         terminationMessagePolicy: FallbackToLogsOnError
-        image: {{ .DRADriver.ImagePath }}
+        image: {{ .DRADriver.ImagePath | quote }}
         {{- if .DRADriver.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DRADriver.Spec.ImagePullPolicy }}
         {{- end }}
@@ -257,7 +257,7 @@ spec:
       {{- if .DRADriver.Spec.IsComputeDomainsEnabled }}
       - name: compute-domains
         terminationMessagePolicy: FallbackToLogsOnError
-        image: {{ .DRADriver.ImagePath }}
+        image: {{ .DRADriver.ImagePath | quote }}
         {{- if .DRADriver.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DRADriver.Spec.ImagePullPolicy }}
         {{- end }}

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/regclient/regclient/types/ref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -85,6 +86,71 @@ func draSupportedCatalog() InfoCatalog {
 		draResourceGVR: schema.GroupVersionResource{Group: "resource.k8s.io", Version: "v1", Resource: "deviceclasses"},
 	})
 	return catalog
+}
+
+func TestDRADriverRenderFullImageReference(t *testing.T) {
+	testCases := map[string]string{
+		"tag":         "registry.example.com:5000/nvidia/dra-driver:v0.5.1",
+		"digest":      "registry.example.com/nvidia/dra-driver@sha256:" + strings.Repeat("a", 64),
+		"IPv6 tag":    "[2001:db8::1]:5000/nvidia/dra-driver:v0.5.1",
+		"IPv6 digest": "[2001:db8::1]:5000/nvidia/dra-driver@sha256:" + strings.Repeat("a", 64),
+	}
+	for name, image := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDRAState(t)
+			const validatorImage = "[2001:db8::1]:5000/nvidia/gpu-operator-validator:test"
+			_, err := ref.New(image)
+			require.NoError(t, err, "driver fixture must be a valid image reference")
+			_, err = ref.New(validatorImage)
+			require.NoError(t, err, "validator fixture must be a valid image reference")
+			t.Setenv("VALIDATOR_IMAGE", validatorImage)
+			cr := sampleGPUCluster()
+			cr.Spec.DRADriver.Repository = ""
+			cr.Spec.DRADriver.Image = image
+			cr.Spec.DRADriver.Version = ""
+			cr.Spec.DRADriver.ComputeDomains.Enabled = new(true)
+
+			objs, err := s.getManifestObjects(t.Context(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+			ds := findDaemonSet(t, objs)
+			require.NotEmpty(t, ds.Spec.Template.Spec.Containers)
+			for _, container := range ds.Spec.Template.Spec.Containers {
+				assert.Equal(t, image, container.Image)
+			}
+			require.NotEmpty(t, ds.Spec.Template.Spec.InitContainers)
+			assert.Equal(t, validatorImage, ds.Spec.Template.Spec.InitContainers[0].Image)
+			dep := findDeployment(t, objs)
+			require.NotEmpty(t, dep.Spec.Template.Spec.Containers)
+			for _, container := range dep.Spec.Template.Spec.Containers {
+				assert.Equal(t, image, container.Image)
+			}
+		})
+	}
+}
+
+func TestDRADriverRenderRejectsMixedImageFields(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	testCases := map[string]struct {
+		image   string
+		version string
+	}{
+		"tagged image with tag":          {image: "dra-driver:v0.5.1", version: "v0.5.2"},
+		"tagged image with digest":       {image: "dra-driver:v0.5.1", version: digest},
+		"full tagged reference with tag": {image: "registry.example.com/nvidia/dra-driver:v0.5.1", version: "v0.5.2"},
+		"digest reference with digest":   {image: "dra-driver@" + digest, version: digest},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDRAState(t)
+			cr := sampleGPUCluster()
+			cr.Spec.DRADriver.Image = tc.image
+			cr.Spec.DRADriver.Version = tc.version
+
+			objs, err := s.getManifestObjects(t.Context(), cr, draSupportedCatalog())
+			require.ErrorContains(t, err, "repository and version must be empty when image contains a tag or digest")
+			require.Empty(t, objs)
+		})
+	}
 }
 
 func TestDRADriverRenderGPUsCut(t *testing.T) {
