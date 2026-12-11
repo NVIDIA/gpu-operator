@@ -927,6 +927,15 @@ spec:
                         description: ConfigMap name for NVIDIA Device Plugin config
                           including shared config between plugin and GFD
                         type: string
+                      sizeLimit:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: |-
+                          SizeLimit bounds the shared configuration emptyDir used by the device plugin, GFD, and MPS control daemon.
+                          If omitted, the volume has no size limit. When configured, the quantity must be greater than zero.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
                     type: object
                   enabled:
                     description: Enabled indicates if deployment of NVIDIA Device

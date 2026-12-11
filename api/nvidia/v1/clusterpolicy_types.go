@@ -26,6 +26,7 @@ import (
 	upgrade_v1alpha1 "github.com/NVIDIA/k8s-operator-libs/api/upgrade/v1alpha1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -924,6 +925,10 @@ type DevicePluginConfig struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Default config name within the ConfigMap for the NVIDIA Device Plugin config"
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.x-descriptors="urn:alm:descriptor:com.tectonic.ui:text"
 	Default string `json:"default,omitempty"`
+	// SizeLimit bounds the shared configuration emptyDir used by the device plugin, GFD, and MPS control daemon.
+	// If omitted, the volume has no size limit. When configured, the quantity must be greater than zero.
+	// +kubebuilder:validation:Optional
+	SizeLimit *resource.Quantity `json:"sizeLimit,omitempty"`
 }
 
 // MPSConfig defines MPS related configuration for the NVIDIA Device Plugin

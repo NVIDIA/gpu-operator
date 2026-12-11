@@ -41,6 +41,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -2756,6 +2757,18 @@ func addSharedMountsForPluginConfig(container *corev1.Container, config *gpuv1.D
 
 // apply spec changes to make custom configurations provided via a ConfigMap available to all containers
 func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpec) error {
+	var sizeLimit *resource.Quantity
+	if config.DevicePlugin.Config != nil {
+		sizeLimit = config.DevicePlugin.Config.SizeLimit
+	}
+	if sizeLimit != nil {
+		sign := sizeLimit.Sign()
+		if sign <= 0 {
+			validationError := errors.New("devicePlugin.config.sizeLimit must be greater than zero")
+			return validationError
+		}
+	}
+
 	if !isCustomPluginConfigSet(config.DevicePlugin.Config) {
 		// remove config-manager-init container
 		for i, initContainer := range obj.Spec.Template.Spec.InitContainers {
@@ -2799,7 +2812,12 @@ func handleDevicePluginConfig(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicy
 	}
 	// setup volumes from configmap and shared emptyDir
 	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, createConfigMapVolume(config.DevicePlugin.Config.Name, nil))
-	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, createEmptyDirVolume("config"))
+	configVolume := createEmptyDirVolume("config")
+	if sizeLimit != nil {
+		limitCopy := sizeLimit.DeepCopy()
+		configVolume.EmptyDir.SizeLimit = &limitCopy
+	}
+	obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, configVolume)
 
 	// apply env/volume changes to initContainer
 	err := transformConfigManagerInitContainer(obj, config)
