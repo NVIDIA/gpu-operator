@@ -623,7 +623,7 @@ func (n *ClusterPolicyController) getGPUNodeOSInfo() (string, string, error) {
 
 func (n *ClusterPolicyController) setPodSecurityLabelsForNamespace() error {
 	ctx := n.ctx
-	namespaceName := clusterPolicyCtrl.operatorNamespace
+	namespaceName := n.operatorNamespace
 
 	if n.openshift != "" && namespaceName != ocpSuggestedNamespace {
 		// The GPU Operator is not installed in the suggested
@@ -673,7 +673,7 @@ func (n *ClusterPolicyController) setPodSecurityLabelsForNamespace() error {
 
 func (n *ClusterPolicyController) ocpEnsureNamespaceMonitoring() error {
 	ctx := n.ctx
-	namespaceName := clusterPolicyCtrl.operatorNamespace
+	namespaceName := n.operatorNamespace
 
 	if namespaceName != ocpSuggestedNamespace {
 		// The GPU Operator is not installed in the suggested
@@ -783,7 +783,7 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 	n.scheme = reconciler.Scheme
 
 	if len(n.controls) == 0 {
-		clusterPolicyCtrl.operatorNamespace = reconciler.Namespace
+		n.operatorNamespace = reconciler.Namespace
 
 		version, err := OpenshiftVersion(ctx)
 		if err != nil && !apierrors.IsNotFound(err) {

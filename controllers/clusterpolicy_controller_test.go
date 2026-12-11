@@ -398,7 +398,7 @@ func TestClusterPolicyReconcileDriverUpgradeFailureCases(t *testing.T) {
 		r, _, metrics := newClusterPolicyUpgradeTestReconciler(t, cp,
 			nodeWithLabels("failed", map[string]string{gpuconsts.NVIDIADriverOwnerLabel: "driver-a", upgradeStateLabel: upgrade.UpgradeStateFailed}),
 		)
-		clusterPolicyCtrl.controls = []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) {
+		r.clusterPolicyCtrl.controls = []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) {
 			calls++
 			return gpuv1.Ready, nil
 		}}}
@@ -474,15 +474,19 @@ func newClusterPolicyUpgradeTestReconciler(t *testing.T, cp *gpuv1.ClusterPolicy
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&gpuv1.ClusterPolicy{}).Build()
 	metrics := newClusterPolicyUpgradeTestMetrics()
-	previousController := clusterPolicyCtrl
-	clusterPolicyCtrl = ClusterPolicyController{
-		controls:        []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }}},
-		stateNames:      []string{"test"},
-		operatorMetrics: metrics,
+	r := &ClusterPolicyReconciler{
+		Client:           c,
+		Scheme:           scheme,
+		Log:              logr.Discard(),
+		conditionUpdater: &FakeConditionUpdater{},
+		clusterPolicyCtrl: ClusterPolicyController{
+			controls:        []controlFunc{{func(ClusterPolicyController) (gpuv1.State, error) { return gpuv1.Ready, nil }}},
+			stateNames:      []string{"test"},
+			operatorMetrics: metrics,
+		},
 	}
-	t.Cleanup(func() { clusterPolicyCtrl = previousController })
 
-	return &ClusterPolicyReconciler{Client: c, Scheme: scheme, Log: logr.Discard(), conditionUpdater: &FakeConditionUpdater{}}, c, metrics
+	return r, c, metrics
 }
 
 func newClusterPolicyUpgradeTestMetrics() *OperatorMetrics {

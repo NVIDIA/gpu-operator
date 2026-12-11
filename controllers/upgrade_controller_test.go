@@ -310,8 +310,6 @@ func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {
 	requeue := ctrl.Result{RequeueAfter: plannedRequeueInterval}
 
 	testCases := map[string]struct {
-		openshift          string
-		dtkEnabled         bool
 		sandbox            bool
 		useNvidiaDriverCRD bool
 		wantResult         ctrl.Result
@@ -319,20 +317,7 @@ func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {
 		wantApplyCalls     int
 		wantLabelRemoved   bool
 	}{
-		"before first ClusterPolicy reconcile": {
-			wantResult:      requeue,
-			wantBuildLabels: componentLabel,
-			wantApplyCalls:  1,
-		},
-		"OpenShift with DTK enabled": {
-			openshift:       "4.17",
-			dtkEnabled:      true,
-			wantResult:      requeue,
-			wantBuildLabels: componentLabel,
-			wantApplyCalls:  1,
-		},
-		"OpenShift without DTK": {
-			openshift:       "4.17",
+		"ClusterPolicy exists and does not use the NVIDIADriver CRD": {
 			wantResult:      requeue,
 			wantBuildLabels: componentLabel,
 			wantApplyCalls:  1,
@@ -351,12 +336,6 @@ func TestUpgradeReconcileClusterPolicyPaths(t *testing.T) {
 
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			prevOpenshift, prevDTK := clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled
-			t.Cleanup(func() {
-				clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled = prevOpenshift, prevDTK
-			})
-			clusterPolicyCtrl.openshift, clusterPolicyCtrl.ocpDriverToolkit.enabled = tc.openshift, tc.dtkEnabled
-
 			cp := &gpuv1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"}}
 			cp.Spec.Driver.UpgradePolicy = &upgrade_v1alpha1.DriverUpgradePolicySpec{AutoUpgrade: true}
 			cp.Spec.SandboxWorkloads.Enabled = &tc.sandbox

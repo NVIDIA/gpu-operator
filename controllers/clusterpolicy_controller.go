@@ -59,11 +59,12 @@ const (
 
 // blank assignment to verify that ReconcileClusterPolicy implements reconcile.Reconciler
 var _ reconcile.Reconciler = &ClusterPolicyReconciler{}
-var clusterPolicyCtrl ClusterPolicyController
 
 // ClusterPolicyReconciler reconciles a ClusterPolicy object
 type ClusterPolicyReconciler struct {
 	client.Client
+	clusterPolicyCtrl ClusterPolicyController
+
 	Log              logr.Logger
 	Scheme           *runtime.Scheme
 	Namespace        string
@@ -106,7 +107,7 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if err := r.Get(ctx, req.NamespacedName, instance); err != nil {
 		err = fmt.Errorf("failed to get ClusterPolicy object: %w", err)
 		logger.Error(err, "unable to fetch ClusterPolicy")
-		clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
 		if apierrors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
 			// Owned objects are automatically garbage collected. For additional cleanup logic use finalizers.
@@ -128,8 +129,8 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, fmt.Errorf("error listing ClusterPolicy objects: %w", err)
 	}
 	if active := getSingletonClusterPolicy(clusterPolicies.Items); active != nil && active.Name != instance.Name {
-		instance.SetStatus(gpuv1.Ignored, clusterPolicyCtrl.operatorNamespace)
-		// do not change `clusterPolicyCtrl.operatorMetrics.reconciliationStatus` here,
+		instance.SetStatus(gpuv1.Ignored, r.clusterPolicyCtrl.operatorNamespace)
+		// do not change `r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus` here,
 		// spurious reconciliation
 		return ctrl.Result{}, nil
 	}
@@ -146,46 +147,46 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
 			logger.Error(condErr, "failed to set condition")
 		}
-		clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
 		return ctrl.Result{}, err
 	}
 
-	if err := clusterPolicyCtrl.init(ctx, r, instance); err != nil {
+	if err := r.clusterPolicyCtrl.init(ctx, r, instance); err != nil {
 		logger.Error(err, "unable to initialize ClusterPolicy controller")
 		updateCRState(ctx, r, req.NamespacedName, gpuv1.NotReady)
 		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
 			logger.Error(condErr, "failed to set condition")
 		}
-		clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
 		return ctrl.Result{}, err
 	}
 
-	if !clusterPolicyCtrl.hasNFDLabels {
+	if !r.clusterPolicyCtrl.hasNFDLabels {
 		logger.Info("WARNING: NFD labels missing in the cluster, GPU nodes cannot be discovered.")
-		clusterPolicyCtrl.operatorMetrics.reconciliationHasNFDLabels.Set(0)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationHasNFDLabels.Set(0)
 	} else {
-		clusterPolicyCtrl.operatorMetrics.reconciliationHasNFDLabels.Set(1)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationHasNFDLabels.Set(1)
 	}
-	if !clusterPolicyCtrl.hasGPUNodes {
+	if !r.clusterPolicyCtrl.hasGPUNodes {
 		logger.Info("No GPU node can be found in the cluster.")
 	}
 
-	clusterPolicyCtrl.operatorMetrics.reconciliationTotal.Inc()
+	r.clusterPolicyCtrl.operatorMetrics.reconciliationTotal.Inc()
 	overallStatus := gpuv1.Ready
 	statesNotReady := []string{}
 	notReadyReasons := []string{}
 	for {
-		stateName := clusterPolicyCtrl.stateNames[clusterPolicyCtrl.idx]
+		stateName := r.clusterPolicyCtrl.stateNames[r.clusterPolicyCtrl.idx]
 		stateStart := time.Now()
-		status, statusError := clusterPolicyCtrl.step()
+		status, statusError := r.clusterPolicyCtrl.step()
 		state.StateDurationSeconds.
 			WithLabelValues(gpuv1.ClusterPolicyCRDName, stateName).
 			Observe(time.Since(stateStart).Seconds())
 		if statusError != nil {
-			clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
-			clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
+			r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
+			r.clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
 			updateCRState(ctx, r, req.NamespacedName, gpuv1.NotReady)
-			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, fmt.Sprintf("Failed to reconcile %s: %s", clusterPolicyCtrl.stateNames[clusterPolicyCtrl.idx], statusError.Error())); condErr != nil {
+			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, fmt.Sprintf("Failed to reconcile %s: %s", r.clusterPolicyCtrl.stateNames[r.clusterPolicyCtrl.idx], statusError.Error())); condErr != nil {
 				logger.Error(condErr, "failed to set condition")
 			}
 			return ctrl.Result{}, statusError
@@ -193,22 +194,22 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 		if status == gpuv1.NotReady {
 			overallStatus = gpuv1.NotReady
-			statesNotReady = append(statesNotReady, clusterPolicyCtrl.stateNames[clusterPolicyCtrl.idx-1])
+			statesNotReady = append(statesNotReady, r.clusterPolicyCtrl.stateNames[r.clusterPolicyCtrl.idx-1])
 		}
 		logger.Info("ClusterPolicy step completed",
-			"state:", clusterPolicyCtrl.stateNames[clusterPolicyCtrl.idx-1],
+			"state:", r.clusterPolicyCtrl.stateNames[r.clusterPolicyCtrl.idx-1],
 			"status", status)
 
-		if clusterPolicyCtrl.last() {
+		if r.clusterPolicyCtrl.last() {
 			break
 		}
 	}
 
-	if clusterPolicyCtrl.singleton.Spec.Driver.UseNvidiaDriverCRDType() {
+	if r.clusterPolicyCtrl.singleton.Spec.Driver.UseNvidiaDriverCRDType() {
 		upgradeIncomplete, err := r.nvidiaDriverUpgradeIncomplete(ctx)
 		if err != nil {
-			clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
-			clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
+			r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
+			r.clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
 			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, fmt.Sprintf("Failed to determine NVIDIADriver upgrade state: %s", err)); condErr != nil {
 				logger.Error(condErr, "failed to set condition")
 			}
@@ -227,8 +228,8 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// failed. Unlike operand states, upgrade-only conditions are reconciled by
 	// Node label watch events rather than periodic polling.
 	if overallStatus != gpuv1.Ready {
-		clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
-		clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusNotReady)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationFailed.Inc()
 
 		err := fmt.Errorf("%s", clusterPolicyNotReadyMessage(statesNotReady, notReadyReasons))
 		logger.Error(err, "ClusterPolicy not yet ready")
@@ -242,7 +243,7 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 
-	if !clusterPolicyCtrl.hasNFDLabels {
+	if !r.clusterPolicyCtrl.hasNFDLabels {
 		// no NFD-labelled node in the cluster (required dependency),
 		// watch periodically for the labels to appear
 		var requeueAfter = time.Second * 45
@@ -255,20 +256,20 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			logger.Error(condErr, "failed to set condition")
 		}
 
-		clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusSuccess)
+		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusSuccess)
 
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 
 	// Update CR state as ready as all states are complete
 	updateCRState(ctx, r, req.NamespacedName, gpuv1.Ready)
-	clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusSuccess)
-	clusterPolicyCtrl.operatorMetrics.reconciliationLastSuccess.Set(float64(time.Now().Unix()))
+	r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusSuccess)
+	r.clusterPolicyCtrl.operatorMetrics.reconciliationLastSuccess.Set(float64(time.Now().Unix()))
 
 	var infoStr string
-	if !clusterPolicyCtrl.hasGPUNodes {
+	if !r.clusterPolicyCtrl.hasGPUNodes {
 		infoStr = "No GPU node found, watching for new nodes to join the cluster."
-		logger.Info(infoStr, "hasNFDLabels", clusterPolicyCtrl.hasNFDLabels)
+		logger.Info(infoStr, "hasNFDLabels", r.clusterPolicyCtrl.hasNFDLabels)
 		if condErr := r.conditionUpdater.SetConditionsReady(ctx, instance, conditions.NoGPUNodes, infoStr); condErr != nil {
 			logger.Error(condErr, "failed to set condition")
 			return ctrl.Result{}, condErr
@@ -329,7 +330,7 @@ func updateCRState(ctx context.Context, r *ClusterPolicyReconciler, namespacedNa
 		return
 	}
 	// Update the CR state
-	instance.SetStatus(state, clusterPolicyCtrl.operatorNamespace)
+	instance.SetStatus(state, r.clusterPolicyCtrl.operatorNamespace)
 	if err := r.Client.Status().Update(ctx, instance); err != nil {
 		log.FromContext(ctx).Error(err, "Failed to update ClusterPolicy status")
 	}
@@ -459,7 +460,7 @@ func (r *ClusterPolicyReconciler) SetupWithManager(ctx context.Context, mgr ctrl
 		return err
 	}
 
-	clusterPolicyCtrl.operatorMetrics = r.OperatorMetrics
+	r.clusterPolicyCtrl.operatorMetrics = r.OperatorMetrics
 
 	// initialize condition updater
 	r.conditionUpdater = conditions.NewClusterPolicyUpdater(mgr.GetClient())
