@@ -40,28 +40,14 @@ func annotationChanged(a, b client.Object, key string) bool {
 }
 
 func allocationEligibility(cp *gpuv1.ClusterPolicy, gc *gpu.GPUCluster) (bool, bool) {
-	dp := cp != nil && cp.DeletionTimestamp.IsZero()
-	dra := gc != nil && gc.DeletionTimestamp.IsZero()
-
-	// A single source only needs to pass its lifecycle checks.
-	if cp == nil || gc == nil {
-		return dp, dra
-	}
-	// Teardown reserves the deleting ClusterPolicy's nodes separately.
-	if !cp.DeletionTimestamp.IsZero() {
-		return dp, dra
+	devicePluginEligible := cp != nil && cp.DeletionTimestamp.IsZero()
+	draSourceEligible := gc != nil && gc.DeletionTimestamp.IsZero()
+	if clusterPolicyCreatedAfterGPUCluster(cp, gc) {
+		return false, draSourceEligible
 	}
 
-	// DRA needs a driver lifecycle independent of ClusterPolicy.
-	independentDriver := !cp.Spec.Driver.IsEnabled() || cp.Spec.Driver.UseNvidiaDriverCRDType()
-	if !independentDriver {
-		return dp, false
-	}
-	// Let ClusterPolicy establish its node placement before DRA starts.
-	if !nodeSelectionInitializedTrue(cp) {
-		return dp, false
-	}
-	return dp, dra
+	draEligible := draSourceEligible && validateDRAPrerequisites(cp, gc) == nil
+	return devicePluginEligible, draEligible
 }
 
 // desiredStackForNode uses source presence to resolve the node's requested stack.

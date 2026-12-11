@@ -261,4 +261,13 @@ rules:
   - watch
   - create
   - update
+- apiGroups:
+  - admissionregistration.k8s.io
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  resourceNames:
+  - gpu-operator-node-allocation-mode
+  - resourceslices-policy-nvidia-dra-driver
+  verbs:
   - delete
