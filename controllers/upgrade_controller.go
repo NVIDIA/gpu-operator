@@ -126,14 +126,15 @@ func (r *UpgradeReconciler) reconcileClusterPolicyDriverUpgrades(ctx context.Con
 	}
 	r.OperatorMetrics.driverAutoUpgradeEnabled.Set(driverAutoUpgradeEnabled)
 
-	// The app label is renamed per RHCOS version on OpenShift DTK DaemonSets, so select on the
-	// component label, which every ClusterPolicy driver DaemonSet carries unchanged.
-	driverLabel := map[string]string{AppComponentLabelKey: DriverAppComponentLabelValue}
-	reqLogger.Info("Using label selector", "selector", driverLabel)
+	// The component label is stable across regular and OpenShift Driver Toolkit DaemonSets;
+	// the app label changes by RHCOS version, and consulting mutable ClusterPolicy controller
+	// state here can race with its reconciliation.
+	driverLabels := map[string]string{AppComponentLabelKey: DriverAppComponentLabelValue}
+	reqLogger.Info("Using label selector", "key", AppComponentLabelKey, "value", DriverAppComponentLabelValue)
 
-	// Leftover NVIDIADriver DaemonSets share this label. Exclude them before
-	// pod-count validation, since their terminating pods can outlive the desired count.
-	state, err := r.StateManager.BuildState(ctx, r.OperatorNamespace, driverLabel,
+	// Leftover NVIDIADriver DaemonSets share this label. Exclude them before pod-count
+	// validation because their terminating pods can outlive the desired count.
+	state, err := r.StateManager.BuildState(ctx, r.OperatorNamespace, driverLabels,
 		func(ds *appsv1.DaemonSet) bool {
 			return !isOwnedByNVIDIADriver(ds)
 		},
