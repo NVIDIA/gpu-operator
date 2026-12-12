@@ -647,7 +647,7 @@ draDriver:
   # the image from this staging registry. Allow it or mirror the matching build.
   repository: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia
   image: dra-driver-nvidia-gpu
-  version: v0.6.0-dev-b1d428c3
+  version: v0.6.0-dev-fcc79785
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   # featureGates toggles DRA driver feature gates; rendered as FEATURE_GATES.
