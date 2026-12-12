@@ -69,6 +69,7 @@ type ClusterPolicyReconciler struct {
 	Scheme           *runtime.Scheme
 	Namespace        string
 	OperatorMetrics  *OperatorMetrics
+	DefaultStack     string
 	conditionUpdater conditions.Updater
 }
 
@@ -121,6 +122,10 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return reconcile.Result{}, err
 	}
 
+	if !instance.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, nil
+	}
+
 	// The ClusterPolicy with the oldest creationTimestamp (name as tie-breaker) is
 	// treated as the singleton, so the choice is stable across operator restarts and
 	// derivable by other controllers (see getSingletonClusterPolicy).
@@ -149,6 +154,12 @@ func (r *ClusterPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		r.clusterPolicyCtrl.operatorMetrics.reconciliationStatus.Set(reconciliationStatusClusterPolicyUnavailable)
 		return ctrl.Result{}, err
+	}
+
+	if initialized, err := observeStackPlacement(ctx, r.Client, instance, r.DefaultStack); err != nil {
+		return ctrl.Result{}, err
+	} else if !initialized {
+		return ctrl.Result{RequeueAfter: lifecycleRetry}, nil
 	}
 
 	if err := r.clusterPolicyCtrl.init(ctx, r, instance); err != nil {
