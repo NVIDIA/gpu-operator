@@ -198,14 +198,22 @@ func TestGetPrecompiledImagePath(t *testing.T) {
 			expectedImage: "nvcr.io/nvidia/driver:525-5.4.0-150-generic-ubuntu22.04",
 		},
 		{
+			description: "only image provided with tag and sha256 in the image name",
+			spec: &NVIDIADriverSpec{
+				Image: "nvcr.io/acme/driver-sha256:580",
+			},
+			osVersion:     "ubuntu22.04",
+			kernelVersion: "5.4.0-150-generic",
+			expectedImage: "nvcr.io/acme/driver-sha256:580-5.4.0-150-generic-ubuntu22.04",
+		},
+		{
 			description: "only image provided with digest",
 			spec: &NVIDIADriverSpec{
 				Image: "nvcr.io/nvidia/driver@sha256:" + testDigest,
 			},
 			osVersion:     "ubuntu22.04",
 			kernelVersion: "5.4.0-150-generic",
-			errorExpected: true,
-			expectedImage: "",
+			expectedImage: "nvcr.io/nvidia/driver@sha256:" + testDigest,
 		},
 		{
 			description: "repository, image, and version set but image contains a tag",
@@ -262,7 +270,7 @@ func TestGetPrecompiledImagePath(t *testing.T) {
 			},
 			osVersion:     "ubuntu22.04",
 			kernelVersion: "5.4.0-150-generic",
-			errorExpected: true,
+			expectedImage: "nvcr.io/nvidia/driver@sha256:" + testDigest,
 		},
 	}
 
