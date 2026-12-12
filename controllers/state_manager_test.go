@@ -631,14 +631,16 @@ func TestGetEffectiveStateLabels(t *testing.T) {
 	})
 }
 
-func TestRemoveAllGPUStateLabels(t *testing.T) {
-	// removeAllGPUStateLabels removes all gpuStateLabels keys plus kata-device-plugin and mig-manager.
+func TestRemoveDeployLabelsOnUndiscoveredNode(t *testing.T) {
+	nlc := &nodeLabelingController{
+		client: fake.NewClientBuilder().WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).Build(),
+	}
 	t.Run("removes kata device plugin label", func(t *testing.T) {
 		labels := map[string]string{
 			kataDevicePluginDeployLabelKey: "true",
 			"other":                        "keep",
 		}
-		modified := removeAllGPUStateLabels(labels)
+		modified := nlc.updateGPUStateLabels(t.Context(), labels, "test-node")
 		require.True(t, modified)
 		require.NotContains(t, labels, kataDevicePluginDeployLabelKey)
 		require.Equal(t, "keep", labels["other"])
@@ -647,7 +649,7 @@ func TestRemoveAllGPUStateLabels(t *testing.T) {
 		labels := map[string]string{
 			kubevirtDevicePluginDeployLabelKey: "true",
 		}
-		modified := removeAllGPUStateLabels(labels)
+		modified := nlc.updateGPUStateLabels(t.Context(), labels, "test-node")
 		require.True(t, modified)
 		require.Empty(t, labels[kubevirtDevicePluginDeployLabelKey])
 	})
@@ -661,13 +663,13 @@ func TestRemoveAllGPUStateLabels(t *testing.T) {
 			dcgmExporterDeployLabelKey: "true",
 			"other":                    "keep",
 		}
-		modified := removeAllGPUStateLabels(labels)
+		modified := nlc.updateGPUStateLabels(t.Context(), labels, "test-node")
 		require.True(t, modified)
 		require.Equal(t, map[string]string{"other": "keep"}, labels)
 	})
 	t.Run("nothing to remove", func(t *testing.T) {
 		labels := map[string]string{"kubernetes.io/hostname": "plain"}
-		modified := removeAllGPUStateLabels(labels)
+		modified := nlc.updateGPUStateLabels(t.Context(), labels, "test-node")
 		require.False(t, modified)
 		require.Equal(t, map[string]string{"kubernetes.io/hostname": "plain"}, labels)
 	})
