@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -251,6 +252,7 @@ func TestReconcile(t *testing.T) {
 // neither object exists.
 func TestReconcileStandalone(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
@@ -334,6 +336,7 @@ func TestReconcileStandalone(t *testing.T) {
 
 func TestReconcileGDSKernelModuleType(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
@@ -510,6 +513,7 @@ func TestReconcileGDSKernelModuleType(t *testing.T) {
 
 func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
@@ -558,6 +562,7 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 
 func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
@@ -596,9 +601,14 @@ func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 	}
 }
 
-func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testing.T) {
+// The condition updater runs after the status write and copies cr.Status.State
+// into an error condition, so the reconcile must set the new state on the CR
+// first. Starting from a stale Ready state catches it writing that value back.
+func TestReconcilePreservesNotReadyStateWhenSettingErrorCondition(t *testing.T) {
 	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
 	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
 
 	driver := &nvidiav1alpha1.NVIDIADriver{
 		ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
@@ -609,16 +619,18 @@ func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testin
 		WithObjects(driver).
 		WithStatusSubresource(driver).
 		Build()
-	reconciler := &NVIDIADriverReconciler{Client: k8sClient}
+	reconciler := &NVIDIADriverReconciler{
+		Client:                k8sClient,
+		Scheme:                scheme,
+		stateManager:          &fakeStateManager{results: state.Results{Status: state.SyncStateNotReady}},
+		nodeSelectorValidator: &FakeNodeSelectorValidator{},
+		conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
+	}
 
-	require.NoError(t, reconciler.updateCrStatus(context.Background(), driver, state.Results{
-		Status: state.SyncStateNotReady,
-	}))
-	require.Equal(t, nvidiav1alpha1.NotReady, driver.Status.State)
-
-	updater := conditions.NewNvDriverUpdater(k8sClient)
-	require.NoError(t, updater.SetConditionsError(
-		context.Background(), driver, conditions.DriverNotReady, "Waiting for driver pod to be ready"))
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: driver.Name},
+	})
+	require.NoError(t, err)
 
 	updated := &nvidiav1alpha1.NVIDIADriver{}
 	require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
@@ -631,6 +643,233 @@ func TestUpdateCrStatusPreservesNotReadyStateWhenSettingErrorCondition(t *testin
 		}
 		return false
 	}, "expected an Error=True condition")
+}
+
+func TestAssignedNodeCount(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	// An empty value omits the label.
+	labelsFor := func(gpuPresent, owner, pool string) map[string]string {
+		labels := map[string]string{}
+		for key, value := range map[string]string{
+			consts.GPUPresentLabel:        gpuPresent,
+			consts.NVIDIADriverOwnerLabel: owner,
+			"pool":                        pool,
+		} {
+			if value != "" {
+				labels[key] = value
+			}
+		}
+		return labels
+	}
+	driverWithSelector := func(selector map[string]string) *nvidiav1alpha1.NVIDIADriver {
+		return &nvidiav1alpha1.NVIDIADriver{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+			Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: selector},
+		}
+	}
+
+	testCases := map[string]struct {
+		driver        *nvidiav1alpha1.NVIDIADriver
+		nodes         []client.Object
+		expectedCount int32
+	}{
+		// Each excluded node differs from a counted node by exactly one required label.
+		"excludes nodes failing any required label": {
+			driver: driverWithSelector(map[string]string{"pool": "h100"}),
+			nodes: []client.Object{
+				nodeWithLabels("match-1", labelsFor("true", "test-driver", "h100")),
+				nodeWithLabels("match-2", labelsFor("true", "test-driver", "h100")),
+				nodeWithLabels("no-gpu-present", labelsFor("", "test-driver", "h100")),
+				nodeWithLabels("gpu-present-false", labelsFor("false", "test-driver", "h100")),
+				nodeWithLabels("no-owner", labelsFor("true", "", "h100")),
+				nodeWithLabels("other-owner", labelsFor("true", "other-driver", "h100")),
+				nodeWithLabels("wrong-pool", labelsFor("true", "test-driver", "a100")),
+				nodeWithLabels("no-pool", labelsFor("true", "test-driver", "")),
+			},
+			expectedCount: 2,
+		},
+		// The selector must not replace the GPU-present requirement.
+		"nodeSelector on gpu.present does not override the requirement": {
+			driver: driverWithSelector(map[string]string{consts.GPUPresentLabel: "false"}),
+			nodes: []client.Object{
+				nodeWithLabels("node-1", labelsFor("true", "test-driver", "")),
+			},
+			expectedCount: 0,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tc.nodes...).Build()
+			reconciler := &NVIDIADriverReconciler{Client: k8sClient}
+
+			count, err := reconciler.assignedNodeCount(context.Background(), tc.driver)
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedCount, count)
+		})
+	}
+}
+
+// Ready only writes the count through updateCrStatus, while not-ready also
+// writes it through the condition updater, so both outcomes are covered.
+func TestReconcilePersistsAssignedNodeCountWithState(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	for name, tc := range map[string]struct {
+		syncStatus    state.SyncState
+		expectedState nvidiav1alpha1.State
+	}{
+		"ready":    {syncStatus: state.SyncStateReady, expectedState: nvidiav1alpha1.Ready},
+		"notReady": {syncStatus: state.SyncStateNotReady, expectedState: nvidiav1alpha1.NotReady},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Start from a persisted Ready state and a stale count, so the status
+			// write must change the count even when the state is unchanged.
+			driver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{"pool": "h100"}},
+				Status:     nvidiav1alpha1.NVIDIADriverStatus{State: nvidiav1alpha1.Ready, AssignedNodeCount: 1},
+			}
+			ownedLabels := map[string]string{
+				consts.GPUPresentLabel:        "true",
+				consts.NVIDIADriverOwnerLabel: driver.Name,
+				"pool":                        "h100",
+			}
+			k8sClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(driver, nodeWithLabels("gpu-node-1", ownedLabels), nodeWithLabels("gpu-node-2", ownedLabels)).
+				WithStatusSubresource(driver).
+				Build()
+			reconciler := &NVIDIADriverReconciler{
+				Client:                k8sClient,
+				Scheme:                scheme,
+				stateManager:          &fakeStateManager{results: state.Results{Status: tc.syncStatus}},
+				nodeSelectorValidator: &FakeNodeSelectorValidator{},
+				conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
+			}
+
+			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Name: driver.Name},
+			})
+			require.NoError(t, err)
+
+			updated := &nvidiav1alpha1.NVIDIADriver{}
+			require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
+			require.Equal(t, tc.expectedState, updated.Status.State)
+			require.Equal(t, int32(2), updated.Status.AssignedNodeCount)
+		})
+	}
+}
+
+// Node ownership is assigned independently of whether this reconcile succeeds, so
+// the count must be persisted by the error paths that return before SyncState.
+func TestReconcileEarlyReturnsPersistAssignedNodeCount(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	// Every case starts from a stale persisted count that differs from the two
+	// owned nodes, so a recomputed count overwrites it and a kept one is visible.
+	const persistedCount int32 = 5
+
+	testCases := map[string]struct {
+		useNvidiaDriverCRD *bool
+		secretEnv          string
+		failList           client.ObjectList // List calls for this type return an error
+		wantErr            bool
+		wantState          nvidiav1alpha1.State
+		wantCount          int32
+	}{
+		"invalid driver configuration": {
+			useNvidiaDriverCRD: new(true),
+			secretEnv:          "does-not-exist",
+			wantState:          nvidiav1alpha1.NotReady,
+			wantCount:          2,
+		},
+		"useNvidiaDriverCRD disabled": {
+			useNvidiaDriverCRD: new(false),
+			wantState:          nvidiav1alpha1.Disabled,
+			wantCount:          2,
+		},
+		"cluster configuration error": {
+			useNvidiaDriverCRD: new(true),
+			failList:           &gpuv1.ClusterPolicyList{},
+			wantErr:            true,
+			wantState:          nvidiav1alpha1.NotReady,
+			wantCount:          2,
+		},
+		// The count cannot be computed, so the previously persisted value is kept.
+		"node list error": {
+			useNvidiaDriverCRD: new(true),
+			failList:           &corev1.NodeList{},
+			wantErr:            true,
+			wantState:          nvidiav1alpha1.NotReady,
+			wantCount:          persistedCount,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			driver := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{SecretEnv: tc.secretEnv},
+				Status:     nvidiav1alpha1.NVIDIADriverStatus{AssignedNodeCount: persistedCount},
+			}
+			clusterPolicy := &gpuv1.ClusterPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
+				Spec: gpuv1.ClusterPolicySpec{
+					Driver: gpuv1.DriverSpec{UseNvidiaDriverCRD: tc.useNvidiaDriverCRD},
+				},
+			}
+			ownedLabels := map[string]string{
+				consts.GPUPresentLabel:        "true",
+				consts.NVIDIADriverOwnerLabel: driver.Name,
+			}
+			k8sClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(clusterPolicy, driver, nodeWithLabels("gpu-node-1", ownedLabels), nodeWithLabels("gpu-node-2", ownedLabels)).
+				WithStatusSubresource(driver).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if tc.failList != nil && reflect.TypeOf(list) == reflect.TypeOf(tc.failList) {
+							return errors.New("list failed")
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}).
+				Build()
+			manager := &fakeStateManager{results: state.Results{Status: state.SyncStateReady}}
+			reconciler := &NVIDIADriverReconciler{
+				Client:                k8sClient,
+				Scheme:                scheme,
+				stateManager:          manager,
+				nodeSelectorValidator: &FakeNodeSelectorValidator{},
+				conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
+			}
+
+			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+				NamespacedName: types.NamespacedName{Name: driver.Name},
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Nil(t, manager.lastCatalog, "early returns must not reach state synchronization")
+
+			updated := &nvidiav1alpha1.NVIDIADriver{}
+			require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
+			require.Equal(t, tc.wantState, updated.Status.State)
+			require.Equal(t, tc.wantCount, updated.Status.AssignedNodeCount)
+			require.True(t, meta.IsStatusConditionTrue(updated.Status.Conditions, conditions.Error))
+		})
+	}
 }
 
 func TestEnqueueAllNVIDIADrivers(t *testing.T) {
@@ -682,9 +921,8 @@ func TestEnqueueNVIDIADriverReconcilersDedupesEventDriver(t *testing.T) {
 }
 
 func TestNVIDIADriverNodeUpdateRequiresReconcile(t *testing.T) {
-	const gpuLabel = "feature.node.kubernetes.io/pci-10de.present"
 	const selectorLabel = "example.com/pool"
-	base := map[string]string{gpuLabel: "true", consts.NVIDIADriverOwnerLabel: "default"}
+	base := map[string]string{consts.GPUPresentLabel: "true", consts.NVIDIADriverOwnerLabel: "default"}
 
 	tests := map[string]struct {
 		oldLabels      map[string]string

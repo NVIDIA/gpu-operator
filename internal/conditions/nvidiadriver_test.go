@@ -138,18 +138,35 @@ func TestNvDriverUpdater_SetConditionsErrorDefaultsState(t *testing.T) {
 	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
 }
 
-func TestNvDriverUpdater_SetConditionsErrorPreservesState(t *testing.T) {
-	drv := newNvDriver("gpu-driver")
-	drv.Status.State = nvidiav1alpha1.Ready
-	c := newNvDriverClient(t, drv)
+func TestNvDriverUpdater_SetConditionsErrorCarriesState(t *testing.T) {
+	driver := newNvDriver("d")
+	driver.Status.State = nvidiav1alpha1.Ready
+	c := newNvDriverClient(t, driver)
 	u := NewNvDriverUpdater(c)
 
-	err := u.SetConditionsError(context.Background(), drv, ConflictingNodeSelector, "conflicting nodes")
-	require.NoError(t, err)
+	observed := driver.DeepCopy()
+	observed.Status.State = nvidiav1alpha1.NotReady
+	require.NoError(t, u.SetConditionsError(context.Background(), observed, ReconcileFailed, "boom"))
 
 	got := &nvidiav1alpha1.NVIDIADriver{}
-	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: drv.Name}, got))
-	assert.Equal(t, nvidiav1alpha1.Ready, got.Status.State)
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "d"}, got))
+	assert.Equal(t, nvidiav1alpha1.NotReady, got.Status.State)
+}
+
+func TestNvDriverUpdater_SetConditionsErrorCarriesAssignedNodeCount(t *testing.T) {
+	driver := newNvDriver("d")
+	driver.Status.State = nvidiav1alpha1.Ready
+	driver.Status.AssignedNodeCount = 1
+	c := newNvDriverClient(t, driver)
+	u := NewNvDriverUpdater(c)
+
+	observed := driver.DeepCopy()
+	observed.Status.AssignedNodeCount = 4
+	require.NoError(t, u.SetConditionsError(context.Background(), observed, ReconcileFailed, "boom"))
+
+	got := &nvidiav1alpha1.NVIDIADriver{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "d"}, got))
+	assert.Equal(t, int32(4), got.Status.AssignedNodeCount)
 }
 
 func TestNvDriverUpdater_RetryOnConflict(t *testing.T) {

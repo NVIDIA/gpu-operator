@@ -25,6 +25,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -105,6 +106,18 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if instance.HasDeletionTimestamp() {
 		return reconcile.Result{}, nil
 	}
+
+	// Compute the count before validation can return early, so the error paths persist it.
+	nodeCount, err := r.assignedNodeCount(ctx, instance)
+	if err != nil {
+		logger.Error(err, "failed to get assigned node count")
+		instance.Status.State = nvidiav1alpha1.NotReady
+		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
+			logger.Error(condErr, "failed to set condition")
+		}
+		return reconcile.Result{}, err
+	}
+	instance.Status.AssignedNodeCount = nodeCount
 
 	// Resolve the active cluster configuration (ClusterPolicy, GPUCluster, or both).
 	clusterPolicy, gpuCluster, err := resolveActiveConfig(ctx, r.Client)
@@ -196,8 +209,11 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Sync state and update status
 	managerStatus := r.stateManager.SyncState(ctx, instance, infoCatalog)
 
+	// Set the desired state on the CR.
+	instance.Status.State = nvidiav1alpha1.State(managerStatus.Status)
+
 	// update CR status
-	if err := r.updateCrStatus(ctx, instance, managerStatus); err != nil {
+	if err := r.updateCrStatus(ctx, instance); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -229,17 +245,10 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return reconcile.Result{}, nil
 }
 
+// updateCrStatus persists the state and assigned node count held in cr.Status.
 func (r *NVIDIADriverReconciler) updateCrStatus(
-	ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver, status state.Results) error {
+	ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver) error {
 	reqLogger := log.FromContext(ctx)
-	desiredState := nvidiav1alpha1.State(status.Status)
-
-	// Keep the reconcile object in sync with the status about to be persisted.
-	// The condition updater is invoked immediately after this function and uses
-	// cr.Status.State when writing an error condition. Without this assignment,
-	// it can overwrite the new state with the value that was present when this
-	// reconcile started.
-	cr.Status.State = desiredState
 
 	// Fetch latest instance and update state to avoid version mismatch
 	instance := &nvidiav1alpha1.NVIDIADriver{}
@@ -249,11 +258,13 @@ func (r *NVIDIADriverReconciler) updateCrStatus(
 		return err
 	}
 
-	// Update global State
-	if instance.Status.State == desiredState {
+	// Compare only the fields set here; the condition updater owns conditions.
+	original := instance.Status.DeepCopy()
+	instance.Status.State = cr.Status.State
+	instance.Status.AssignedNodeCount = cr.Status.AssignedNodeCount
+	if equality.Semantic.DeepEqual(*original, instance.Status) {
 		return nil
 	}
-	instance.Status.State = desiredState
 
 	// send status update request to k8s API
 	reqLogger.V(consts.LogLevelInfo).Info("Updating CR Status", "Status", instance.Status)
@@ -263,6 +274,22 @@ func (r *NVIDIADriverReconciler) updateCrStatus(
 		return err
 	}
 	return nil
+}
+
+func (r *NVIDIADriverReconciler) assignedNodeCount(ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver) (int32, error) {
+	nodeList := &corev1.NodeList{}
+	if err := r.List(
+		ctx,
+		nodeList,
+		client.MatchingLabels(cr.Spec.NodeSelector),
+		client.MatchingLabels{
+			consts.GPUPresentLabel:        "true",
+			consts.NVIDIADriverOwnerLabel: cr.Name,
+		},
+	); err != nil {
+		return 0, err
+	}
+	return int32(len(nodeList.Items)), nil
 }
 
 // enqueueAllNVIDIADrivers lists all NVIDIADriver instances in the cluster and enqueues a reconcile
@@ -349,8 +376,8 @@ func nvidiaDriverSelectorLabelsChanged(ctx context.Context, reader client.Reader
 func (r *NVIDIADriverReconciler) nodeUpdateRequiresReconcile(ctx context.Context, oldNode, newNode *corev1.Node) bool {
 	oldLabels := oldNode.GetLabels()
 	newLabels := newNode.GetLabels()
-	oldHasGPU := hasGPULabels(oldLabels)
-	newHasGPU := hasGPULabels(newLabels)
+	oldHasGPU := hasCommonGPULabel(oldLabels)
+	newHasGPU := hasCommonGPULabel(newLabels)
 	if (!oldHasGPU && !newHasGPU) || maps.Equal(oldLabels, newLabels) {
 		return false
 	}
@@ -485,14 +512,14 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 	nodePredicate := predicate.TypedFuncs[*corev1.Node]{
 		CreateFunc: func(e event.TypedCreateEvent[*corev1.Node]) bool {
 			labels := e.Object.GetLabels()
-			return hasGPULabels(labels)
+			return hasCommonGPULabel(labels)
 		},
 		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
 			return r.nodeUpdateRequiresReconcile(ctx, e.ObjectOld, e.ObjectNew)
 		},
 		DeleteFunc: func(e event.TypedDeleteEvent[*corev1.Node]) bool {
 			labels := e.Object.GetLabels()
-			return hasGPULabels(labels)
+			return hasCommonGPULabel(labels)
 		},
 	}
 
