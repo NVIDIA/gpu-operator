@@ -268,7 +268,7 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 	renderData.MPSSupport = draFeatureGateEnabled(gpuGates, draGateMPSSupport, draGateAllAlpha, false)
 	renderData.PassthroughSupport = draFeatureGateEnabled(gpuGates, draGatePassthroughSupport, draGateAllAlpha, false)
 
-	return s.renderObjects(ctx, renderData)
+	return s.renderGPUClusterObjects(ctx, cr, renderData)
 }
 
 // getDRADriverSpec builds the render-time DRA driver spec, resolving the DRA driver
