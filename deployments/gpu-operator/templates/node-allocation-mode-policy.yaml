@@ -1,0 +1,36 @@
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-operator-node-allocation-mode
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchExpressions:
+      - key: nvidia.com/gpu.deploy.mode
+        operator: Exists
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["nodes"]
+      scope: Cluster
+  variables:
+  - name: mode
+    expression: "object.metadata.?labels[?'nvidia.com/gpu.deploy.mode']"
+  validations:
+  - expression: >-
+      !variables.mode.hasValue() ||
+      variables.mode.value() in ['device-plugin', 'dra'] ||
+      (oldObject != null && oldObject.metadata.?labels[?'nvidia.com/gpu.deploy.mode'] == variables.mode)
+    message: nvidia.com/gpu.deploy.mode must be device-plugin or dra, or the label can be removed.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-operator-node-allocation-mode
+spec:
+  policyName: gpu-operator-node-allocation-mode
+  validationActions: [Deny]
+{{- end }}

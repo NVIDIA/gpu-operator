@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,8 +34,6 @@ import (
 // picking the oldest is the next-best approach. Unlike a first-reconciled-wins claim
 // held in controller memory, the result is stable across operator restarts and
 // derivable by every controller. Returns nil for an empty list.
-// GPUCluster needs no selection: its CRD pins metadata.name, enforcing the singleton
-// at admission.
 func getSingletonClusterPolicy(items []gpuv1.ClusterPolicy) *gpuv1.ClusterPolicy {
 	var active *gpuv1.ClusterPolicy
 	for i := range items {
@@ -52,22 +51,72 @@ func getSingletonClusterPolicy(items []gpuv1.ClusterPolicy) *gpuv1.ClusterPolicy
 	return active
 }
 
-// resolveActiveConfig returns the active ClusterPolicy, selected with the same
-// getSingletonClusterPolicy rule the ClusterPolicy controller uses, and the GPUCluster.
+// The GPUCluster CRD enforces a singleton by requiring a fixed name.
+func getSingletonGPUCluster(items []nvidiav1alpha1.GPUCluster) *nvidiav1alpha1.GPUCluster {
+	if len(items) == 0 {
+		return nil
+	}
+	return &items[0]
+}
+
+// clusterPolicyCreatedAfterGPUCluster implements the source ordering backstop.
+// Creation timestamps have second precision, so ties follow ClusterPolicy-first
+// ordering to allow a single install to create both sources.
+func clusterPolicyCreatedAfterGPUCluster(cp *gpuv1.ClusterPolicy, gc *nvidiav1alpha1.GPUCluster) bool {
+	return cp != nil && gc != nil && gc.CreationTimestamp.Before(&cp.CreationTimestamp)
+}
+
+// clusterPolicyHostRoot keeps the effective root stable after DRA has passed its
+// prerequisites, including during temporary readiness failures and teardown.
+func clusterPolicyHostRoot(cp *gpuv1.ClusterPolicy, gc *nvidiav1alpha1.GPUCluster) string {
+	if cp == nil {
+		return defaultHostRoot
+	}
+	root := cp.Spec.HostPaths.RootFS
+	if root != "" && root != defaultHostRoot && gc != nil && nodeSelectionInitializedTrue(gc) {
+		return defaultHostRoot
+	}
+	return root
+}
+
+// validateDRAPrerequisites checks the ClusterPolicy requirements shared by GPUCluster reconciliation and node placement.
+func validateDRAPrerequisites(cp *gpuv1.ClusterPolicy, gc *nvidiav1alpha1.GPUCluster) error {
+	if cp == nil {
+		return nil
+	}
+	// The shared driver still uses the ClusterPolicy host root during its teardown.
+	if root := clusterPolicyHostRoot(cp, gc); root != "" && root != defaultHostRoot {
+		return errors.New("HostRootPrerequisiteNotMet: to use DRA alongside ClusterPolicy, set spec.hostPaths.rootFS to / or leave it empty")
+	}
+	// Nodes owned by a deleting ClusterPolicy are reserved separately until it disappears.
+	if !cp.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if cp.Spec.Driver.IsEnabled() && !cp.Spec.Driver.UseNvidiaDriverCRDType() {
+		return errors.New("DriverPrerequisiteNotMet: to use DRA alongside ClusterPolicy, set spec.driver.useNvidiaDriverCRD=true or disable the ClusterPolicy driver for host-installed drivers")
+	}
+	if !nodeSelectionInitializedTrue(cp) {
+		return errors.New("NodeAdoptionPending: waiting for ClusterPolicy node adoption")
+	}
+	return nil
+}
+
+// resolveActiveConfig returns the singleton sources that may supply cluster
+// configuration. A rejected ClusterPolicy cannot affect DRA placement or drivers.
 func resolveActiveConfig(ctx context.Context, c client.Reader) (*gpuv1.ClusterPolicy, *nvidiav1alpha1.GPUCluster, error) {
 	clusterPolicies := &gpuv1.ClusterPolicyList{}
 	if err := c.List(ctx, clusterPolicies); err != nil {
 		return nil, nil, fmt.Errorf("failed to list ClusterPolicy: %w", err)
 	}
 
-	var gpuCluster *nvidiav1alpha1.GPUCluster
 	gpuClusters := &nvidiav1alpha1.GPUClusterList{}
 	if err := c.List(ctx, gpuClusters); err != nil {
 		return nil, nil, fmt.Errorf("failed to list GPUCluster: %w", err)
 	}
-	if len(gpuClusters.Items) > 0 {
-		gpuCluster = &gpuClusters.Items[0]
+	clusterPolicy := getSingletonClusterPolicy(clusterPolicies.Items)
+	gpuCluster := getSingletonGPUCluster(gpuClusters.Items)
+	if clusterPolicyCreatedAfterGPUCluster(clusterPolicy, gpuCluster) {
+		clusterPolicy = nil
 	}
-
-	return getSingletonClusterPolicy(clusterPolicies.Items), gpuCluster, nil
+	return clusterPolicy, gpuCluster, nil
 }

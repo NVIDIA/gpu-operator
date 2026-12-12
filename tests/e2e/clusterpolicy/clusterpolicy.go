@@ -26,12 +26,16 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/allocator"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/tests/e2e/framework"
 	e2eoperands "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operands"
@@ -56,6 +60,29 @@ var _ = e2eoperator.Describe("clusterpolicy", "clusterpolicy", ginkgo.Ordered, g
 
 	ginkgo.It("brings up every operand", func(ctx context.Context) {
 		e2eoperands.WaitForOperandsReady(ctx, install.Clients, e2eoperands.DefaultOperandSelectors)
+	})
+
+	ginkgo.It("validates GPU allocation mode changes on Nodes", func(ctx context.Context) {
+		enabled, err := discovery.IsResourceEnabled(install.Kube.Discovery(), admissionv1.SchemeGroupVersion.WithResource("validatingadmissionpolicies"))
+		framework.ExpectNoError(err, "failed to discover admission policy support")
+		if !enabled {
+			ginkgo.Skip("the cluster does not serve v1 validating admission policies")
+		}
+		nodes, err := install.Nodes.ListGPUNodes(ctx)
+		framework.ExpectNoError(err, "failed to list GPU nodes")
+		gomega.Expect(nodes).NotTo(gomega.BeEmpty())
+		name := nodes[0].Name
+		patchMode := func(value string) error {
+			patch := fmt.Sprintf(`{"metadata":{"labels":{%q:%s}}}`, allocator.ModeLabel, value)
+			_, err := install.Kube.CoreV1().Nodes().Patch(ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+			return err
+		}
+		for _, value := range []string{`"device-plugin"`, `"dra"`, "null"} {
+			framework.ExpectNoError(patchMode(value), "mode %s should be allowed", value)
+		}
+		for _, value := range []string{`"deviceplugin"`, `""`} {
+			gomega.Expect(patchMode(value)).To(gomega.MatchError(gomega.ContainSubstring("nvidia.com/gpu.deploy.mode must be device-plugin or dra")))
+		}
 	})
 
 	ginkgo.It("does not restart operands repeatedly", func(ctx context.Context) {

@@ -209,12 +209,8 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	if (clusterPolicy == nil || !clusterPolicy.DeletionTimestamp.IsZero()) &&
 		(gpuCluster == nil || !gpuCluster.DeletionTimestamp.IsZero()) {
-		logger.Info("No active ClusterPolicy or GPUCluster exists, skipping node labeling")
+		logger.Info("No eligible ClusterPolicy or GPUCluster exists, skipping node labeling")
 		return reconcile.Result{}, nil
-	}
-	// TODO: allow both CRs to co-exist
-	if clusterPolicy != nil && gpuCluster != nil {
-		return reconcile.Result{}, fmt.Errorf("both ClusterPolicy and GPUCluster CRs exist; only one may be present at a time")
 	}
 
 	usesNvidiaDriverCRD := gpuCluster != nil ||
@@ -262,6 +258,7 @@ func (r *NodeLabelingReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := nlc.applyDriverAutoUpgradeAnnotation(ctx); err != nil {
 		return reconcile.Result{}, err
 	}
+
 	if nlc.draPluginRemovalDeferred {
 		// Claim cleanup or plugin termination can finish without a node update.
 		return reconcile.Result{RequeueAfter: 30 * time.Second}, nil
@@ -767,6 +764,14 @@ func nodeLabelingSourcePredicate[T client.Object]() predicate.TypedFuncs[T] {
 	return p
 }
 
+func sourceAdoptionPredicate[T client.Object]() predicate.TypedFuncs[T] {
+	return predicate.TypedFuncs[T]{
+		UpdateFunc: func(e event.TypedUpdateEvent[T]) bool {
+			return !nodeSelectionInitializedTrue(e.ObjectOld) && nodeSelectionInitializedTrue(e.ObjectNew)
+		},
+	}
+}
+
 // SetupWithManager registers the NodeLabelingReconciler with the controller-runtime manager.
 func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
 	r.recorder = mgr.GetEventRecorder("nvidia-gpu-operator")
@@ -794,7 +799,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		mgr.GetCache(),
 		&gpuv1.ClusterPolicy{},
 		handler.TypedEnqueueRequestsFromMapFunc(clusterPolicyMapFn),
-		nodeLabelingSourcePredicate[*gpuv1.ClusterPolicy](),
+		predicate.Or(nodeLabelingSourcePredicate[*gpuv1.ClusterPolicy](), sourceAdoptionPredicate[*gpuv1.ClusterPolicy]()),
 	)); err != nil {
 		return fmt.Errorf("error watching ClusterPolicy: %w", err)
 	}
@@ -808,7 +813,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		mgr.GetCache(),
 		&nvidiav1alpha1.GPUCluster{},
 		handler.TypedEnqueueRequestsFromMapFunc(gpuClusterMapFn),
-		nodeLabelingSourcePredicate[*nvidiav1alpha1.GPUCluster](),
+		predicate.Or(nodeLabelingSourcePredicate[*nvidiav1alpha1.GPUCluster](), sourceAdoptionPredicate[*nvidiav1alpha1.GPUCluster]()),
 	)); err != nil {
 		return fmt.Errorf("error watching GPUCluster: %w", err)
 	}
