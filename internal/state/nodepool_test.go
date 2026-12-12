@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
@@ -466,4 +467,93 @@ func nodePoolsForLabels(t *testing.T, labels map[string]string, driver *nvidiav1
 	nodePools, err := getNodePools(context.Background(), k8sClient, driver, openshift)
 	require.NoError(t, err)
 	return nodePools
+}
+
+func TestGetNodePoolsPrecompiledImageDigest(t *testing.T) {
+	require.NoError(t, corev1.AddToScheme(scheme.Scheme))
+
+	const digest = "sha256:10d1df8034373061366d4fb17b364b3b28d766b54d5a0b700c1a5a75378cf125"
+	node := func(name, kernel string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				consts.GPUPresentLabel:        "true",
+				consts.NVIDIADriverOwnerLabel: "driver-a",
+				nfdOSReleaseIDLabelKey:        "ubuntu",
+				nfdOSVersionIDLabelKey:        "22.04",
+				nfdOSVersionIDMajorLabelKey:   "22",
+				nfdKernelLabelKey:             kernel,
+			},
+		}}
+	}
+	singleKernel := []client.Object{
+		node("node-a", "5.15.0-70-generic"),
+		node("node-b", "5.15.0-70-generic"),
+	}
+	multiKernel := []client.Object{
+		node("node-a", "5.15.0-70-generic"),
+		node("node-b", "5.15.0-91-generic"),
+	}
+
+	testCases := map[string]struct {
+		spec          nvidiav1alpha1.NVIDIADriverSpec
+		nodes         []client.Object
+		expectedPools int
+		errorExpected bool
+	}{
+		"digest in image with a single kernel": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Image: "nvcr.io/nvidia/driver@" + digest},
+			nodes:         singleKernel,
+			expectedPools: 1,
+		},
+		"digest in version with a single kernel": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Repository: "nvcr.io/nvidia", Image: "driver", Version: digest},
+			nodes:         singleKernel,
+			expectedPools: 1,
+		},
+		"digest in image with multiple kernels": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Image: "nvcr.io/nvidia/driver@" + digest},
+			nodes:         multiKernel,
+			errorExpected: true,
+		},
+		"digest in version with multiple kernels": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Repository: "nvcr.io/nvidia", Image: "driver", Version: digest},
+			nodes:         multiKernel,
+			errorExpected: true,
+		},
+		"default CR and digest in version": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{Default: true, UsePrecompiled: new(true), Repository: "nvcr.io/nvidia", Image: "driver", Version: digest},
+			nodes:         singleKernel,
+			errorExpected: true,
+		},
+		"tag with sha256 in the image name with multiple kernels": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Image: "nvcr.io/acme/driver-sha256:580"},
+			nodes:         multiKernel,
+			expectedPools: 2,
+		},
+		"tag with multiple kernels": {
+			spec:          nvidiav1alpha1.NVIDIADriverSpec{UsePrecompiled: new(true), Repository: "nvcr.io/nvidia", Image: "driver", Version: "580"},
+			nodes:         multiKernel,
+			expectedPools: 2,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(tc.nodes...).Build()
+			nvd := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "driver-a"},
+				Spec:       tc.spec,
+			}
+
+			nodePools, err := getNodePools(context.Background(), k8sClient, nvd, false)
+
+			if tc.errorExpected {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, nodePools, tc.expectedPools)
+		})
+	}
 }
