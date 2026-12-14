@@ -76,6 +76,7 @@ const (
 	// Deploy labels shared by the ClusterPolicy gpuStateLabels map and the GPUCluster
 	// (DRA) node-labeling path, so each key string has a single definition.
 	driverDeployLabelKey           = "nvidia.com/gpu.deploy.driver"
+	gpuClientDeployLabelKey        = "nvidia.com/gpu.deploy.client"
 	draDriverDeployLabelKey        = "nvidia.com/gpu.deploy.dra-driver"
 	draValidatorDeployLabelKey     = "nvidia.com/gpu.deploy.dra-validator"
 	draDCGMDeployLabelKey          = "nvidia.com/gpu.deploy.dcgm-dra"
@@ -107,7 +108,7 @@ var gpuStateLabels = map[string]map[string]string{
 		dcgmExporterDeployLabelKey:                   "true",
 		"nvidia.com/gpu.deploy.node-status-exporter": "true",
 		"nvidia.com/gpu.deploy.operator-validator":   "true",
-		"nvidia.com/gpu.deploy.client":               "true",
+		gpuClientDeployLabelKey:                      "true",
 		gpuConfigManagerDeployLabelKey:               "true",
 	},
 	gpuWorkloadConfigVMPassthrough: {
@@ -116,7 +117,7 @@ var gpuStateLabels = map[string]map[string]string{
 		"nvidia.com/gpu.deploy.vfio-manager":          "true",
 		"nvidia.com/gpu.deploy.kata-manager":          "true",
 		"nvidia.com/gpu.deploy.cc-manager":            "true",
-		"nvidia.com/gpu.deploy.client":                "true",
+		gpuClientDeployLabelKey:                       "true",
 	},
 	gpuWorkloadConfigVMVgpu: {
 		"nvidia.com/gpu.deploy.sandbox-device-plugin": "true",
@@ -124,15 +125,15 @@ var gpuStateLabels = map[string]map[string]string{
 		"nvidia.com/gpu.deploy.vgpu-device-manager":   "true",
 		"nvidia.com/gpu.deploy.sandbox-validator":     "true",
 		"nvidia.com/gpu.deploy.cc-manager":            "true",
-		"nvidia.com/gpu.deploy.client":                "true",
+		gpuClientDeployLabelKey:                       "true",
 	},
 }
 
-// gpuClusterStateLabels are the nvidia.com/gpu.deploy.* labels the DRA-based
-// GPUCluster operands gate their nodeSelectors on, analogous to gpuStateLabels for
-// the ClusterPolicy stack.
+// gpuClusterStateLabels controls placement of DRA operands and external GPU clients.
+// Both stacks share the client label so a stack switch preserves driver upgrade pauses.
 var gpuClusterStateLabels = map[string]string{
 	driverDeployLabelKey:           "true",
+	gpuClientDeployLabelKey:        "true",
 	draDriverDeployLabelKey:        "true",
 	draValidatorDeployLabelKey:     "true",
 	draDCGMDeployLabelKey:          "true",
