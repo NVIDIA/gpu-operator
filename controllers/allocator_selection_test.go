@@ -151,6 +151,221 @@ func TestDRAPlacementDuringDriverUpgrade(t *testing.T) {
 	}
 }
 
+func TestUseClusterPolicyCleanup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cp, gc bool
+		record string
+		labels map[string]string
+		want   bool
+	}{
+		"ClusterPolicy only without metadata":      {cp: true, want: true},
+		"GPUCluster only with stale selection":     {gc: true, record: allocator.DP},
+		"coexistence without metadata":             {cp: true, gc: true},
+		"coexistence with device plugin selection": {cp: true, gc: true, record: allocator.DP, want: true},
+		"coexistence with device plugin labels": {
+			cp: true, gc: true, labels: map[string]string{devicePluginDeployLabelKey: "true"}, want: true,
+		},
+		"coexistence with both stacks": {
+			cp: true, gc: true, record: allocator.DP, labels: map[string]string{draDriverDeployLabelKey: "true"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nlc := &nodeLabelingController{}
+			if tc.cp {
+				nlc.clusterPolicy = testSourceCP()
+			}
+			if tc.gc {
+				nlc.gpuCluster = testSourceGC()
+			}
+			node := selectedNode(tc.record)
+			maps.Copy(node.Labels, tc.labels)
+			require.Equal(t, tc.want, nlc.useClusterPolicyCleanup(node))
+		})
+	}
+}
+
+func gpuClaimAndConsumer() (*resourcev1.ResourceClaim, *corev1.Pod) {
+	gpuClaim := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "gpu-claim", Namespace: "default"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+				{Request: "gpu", Driver: NVIDIAGPUDRADriverName, Pool: "pool", Device: "gpu-0"},
+			}},
+		}},
+	}
+	claimPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "claim-pod", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			NodeName:       "test-node",
+			ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("gpu-claim")}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	return gpuClaim, claimPod
+}
+
+func TestGPUClusterHonorsOperandsDisabled(t *testing.T) {
+	gpuClaim, claimPod := gpuClaimAndConsumer()
+	computeDomainClaim := gpuClaim.DeepCopy()
+	computeDomainClaim.Name = "channel-claim"
+	computeDomainClaim.Status.Allocation.Devices.Results[0].Driver = nvidiaComputeDomainDRADriverName
+	computeDomainPod := claimPod.DeepCopy()
+	computeDomainPod.Name = "channel-pod"
+	computeDomainPod.Spec.ResourceClaims[0].ResourceClaimName = new("channel-claim")
+	extendedResourcePod := claimPod.DeepCopy()
+	extendedResourcePod.Name = "extended-resource-pod"
+	extendedResourcePod.Spec.ResourceClaims = nil
+	extendedResourcePod.Status.ExtendedResourceClaimStatus = &corev1.PodExtendedResourceClaimStatus{ResourceClaimName: "gpu-claim"}
+	gpuBase := map[string]string{commonGPULabelKey: commonGPULabelValue}
+	disabled := map[string]string{commonOperandsLabelKey: "false"}
+	pluginDeferred := map[string]string{draDriverDeployLabelKey: "true", driverDeployLabelKey: "true", draConfigManagerDeployLabelKey: "true"}
+
+	for name, tc := range map[string]struct {
+		objects        []client.Object
+		initialLabels  map[string]string
+		expectedLabels map[string]string
+		wantDeferred   bool
+	}{
+		"operands=false removes all deploy labels": {
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled),
+		},
+		"missing gpu.present clears deploy labels from both stacks": {
+			initialLabels:  mergeLabels(gpuClusterStateLabels, gpuStateLabels[gpuWorkloadConfigContainer], disabled),
+			expectedLabels: disabled,
+		},
+		"operands=false leaves unrelated labels and MIG configuration alone": {
+			initialLabels: mergeLabels(gpuBase, gpuClusterStateLabels, disabled, map[string]string{
+				"nvidia.com/gpu.deploy.nvsm": "true", migConfigLabelKey: migConfigDisabledValue, migManagerLabelKey: "true",
+			}),
+			expectedLabels: mergeLabels(gpuBase, disabled, map[string]string{
+				"nvidia.com/gpu.deploy.nvsm": "true", migConfigLabelKey: migConfigDisabledValue,
+			}),
+		},
+		"operands=false removes device-plugin leftovers but keeps the vgpu-manager gate": {
+			initialLabels:  mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigVMVgpu], disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, map[string]string{vgpuManagerDeployLabelKey: "true"}),
+		},
+		"operands=false defers plugin removal while GPU claim pods remain": {
+			objects:        []client.Object{gpuClaim, claimPod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=false defers plugin removal while compute-domain claim pods remain": {
+			objects:        []client.Object{computeDomainClaim, computeDomainPod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=false defers plugin removal while extended resource claim pods remain": {
+			objects:        []client.Object{gpuClaim, extendedResourcePod},
+			initialLabels:  mergeLabels(gpuBase, gpuClusterStateLabels, disabled),
+			expectedLabels: mergeLabels(gpuBase, disabled, pluginDeferred),
+			wantDeferred:   true,
+		},
+		"operands=true restores deploy labels": {
+			initialLabels:  mergeLabels(gpuBase, map[string]string{commonOperandsLabelKey: "true"}),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels, map[string]string{commonOperandsLabelKey: "true"}),
+		},
+		"removed operands label restores deploy labels": {
+			initialLabels:  mergeLabels(gpuBase),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nlc := &nodeLabelingController{client: lifecycleClient(t, tc.objects...), gpuCluster: testSourceGC()}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "test-node", Labels: maps.Clone(tc.initialLabels)}}
+			for _, wantChanged := range []bool{true, false} {
+				nlc.draPluginRemovalDeferred = false
+				changed, err := nlc.reconcileNodeAllocator(t.Context(), node)
+				require.NoError(t, err)
+				require.Equal(t, wantChanged, changed)
+				require.Equal(t, tc.expectedLabels, node.Labels)
+				require.Equal(t, tc.wantDeferred, nlc.draPluginRemovalDeferred)
+			}
+		})
+	}
+
+	for name, operands := range map[string]map[string]string{
+		"discovery lost with operands enabled":  nil,
+		"discovery lost with operands disabled": disabled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name: "test-node", Labels: mergeLabels(gpuBase, gpuClusterStateLabels, operands, map[string]string{"other": "keep"}),
+			}}
+			c := lifecycleClient(t, node, gpuClaim, claimPod)
+			nlc := &nodeLabelingController{client: c, gpuCluster: testSourceGC()}
+			result, err := nlc.labelGPUNodes(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, 1, result.gpuDiscoveryStateChangedNodeCount)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(node), node))
+			require.Equal(t, mergeLabels(operands, map[string]string{commonGPULabelKey: "false", "other": "keep"}), node.Labels)
+			require.False(t, nlc.draPluginRemovalDeferred)
+		})
+	}
+}
+
+func TestDisabledOperandsKeepDriverUntilClaimConsumersExit(t *testing.T) {
+	ctx := t.Context()
+	plugin := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "plugin", Namespace: "gpu-operator", OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: "apps/v1", Kind: "DaemonSet", Name: draKubeletPluginDaemonSetName, Controller: new(true),
+		}}},
+		Spec: corev1.PodSpec{NodeName: "test-node"},
+	}
+	claim, consumer := gpuClaimAndConsumer()
+	c := lifecycleClient(t, claim, consumer, plugin)
+	nlc := &nodeLabelingController{client: c, namespace: plugin.Namespace, gpuCluster: testSourceGC(), clusterPolicy: testSourceCP()}
+	node := selectedNode(allocator.DRA)
+	node.Name = "test-node"
+	maps.Copy(node.Labels, gpuClusterStateLabels)
+	node.Labels[commonOperandsLabelKey] = "false"
+
+	reconcile := func() bool {
+		t.Helper()
+		nlc.draPluginRemovalDeferred = false
+		changed, err := nlc.reconcileNodeAllocator(ctx, node)
+		require.NoError(t, err)
+		require.NotContains(t, node.Annotations, allocator.SelectionAnnotation)
+		require.NotContains(t, node.Labels, gpuClientDeployLabelKey)
+		return changed
+	}
+
+	require.True(t, reconcile())
+	require.Equal(t, "true", node.Labels[draDriverDeployLabelKey])
+	require.Equal(t, "true", node.Labels[driverDeployLabelKey])
+	require.True(t, nlc.draPluginRemovalDeferred)
+
+	// Once the last consumer exits, remove both labels even if the plugin Pod still exists.
+	require.NoError(t, c.Delete(ctx, consumer))
+	require.True(t, reconcile())
+	require.NotContains(t, node.Labels, draDriverDeployLabelKey)
+	require.NotContains(t, node.Labels, driverDeployLabelKey)
+	require.False(t, nlc.draPluginRemovalDeferred)
+	require.False(t, reconcile())
+}
+
+func TestGPUClusterOperandsRoundTripKeepsVGPUManager(t *testing.T) {
+	nlc := &nodeLabelingController{client: lifecycleClient(t), gpuCluster: testSourceGC()}
+	node := selectedNode(allocator.DRA)
+	maps.Copy(node.Labels, gpuClusterStateLabels)
+	node.Labels[vgpuManagerDeployLabelKey] = "true"
+	enabled := maps.Clone(node.Labels)
+	node.Labels[commonOperandsLabelKey] = "false"
+
+	_, err := nlc.reconcileNodeAllocator(t.Context(), node)
+	require.NoError(t, err)
+	require.Equal(t, "true", node.Labels[vgpuManagerDeployLabelKey])
+	require.NotContains(t, node.Labels, driverDeployLabelKey)
+
+	delete(node.Labels, commonOperandsLabelKey)
+	_, err = nlc.reconcileNodeAllocator(t.Context(), node)
+	require.NoError(t, err)
+	require.Equal(t, enabled, node.Labels)
+}
+
 func TestDisabledNodeReselectsOnEnable(t *testing.T) {
 	for _, tc := range []struct {
 		name, initialDefault, newDefault, mode, want string
@@ -180,6 +395,7 @@ func TestDisabledNodeReselectsOnEnable(t *testing.T) {
 			require.True(t, reconcile())
 			require.NotContains(t, node.Annotations, allocator.SelectionAnnotation)
 			require.NotContains(t, node.Labels, devicePluginDeployLabelKey)
+			require.NotContains(t, node.Labels, draDriverDeployLabelKey)
 			require.False(t, reconcile())
 			for _, stack := range []string{allocator.DP, allocator.DRA} {
 				require.Empty(t, nodePlacementBlocker(node, stack, nlc.clusterPolicy, true))
