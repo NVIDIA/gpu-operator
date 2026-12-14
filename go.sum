@@ -20,8 +20,6 @@ github.com/NVIDIA/go-nvml v0.13.5-0 h1:2AJgjNJ2TrvKON05NlqPRLvwcP/nW+VuCVdMt2zJP
 github.com/NVIDIA/go-nvml v0.13.5-0/go.mod h1:fEymWBlTqky9Flgv5Aj3EFVdRqzxZjKl/TngyRcZAoI=
 github.com/NVIDIA/k8s-kata-manager v0.2.3 h1:d5+gRFqU5el/fKMXhHUaPY7haj+dbHL4nDsO/q05LBo=
 github.com/NVIDIA/k8s-kata-manager v0.2.3/go.mod h1:xx5OUiMsHyKbyX0JjKHqAftvqS8vx00LFn/5EaMdtB4=
-github.com/NVIDIA/k8s-operator-libs v0.0.0-20261208110133-46abec60aee7 h1:sRSxZopOVA9xd/lLAUU2FFzEqvkIbiUiwcfFxggbGy0=
-github.com/NVIDIA/k8s-operator-libs v0.0.0-20261208110133-46abec60aee7/go.mod h1:TfactzFEcVt03/Qi40SkwOawkVVTXfNZJvhkS7hzTaM=
 github.com/NVIDIA/nvidia-container-toolkit v1.20.2 h1:ndvx+2v4c8HmRf8A5aONf1+sE32jNDZ7qnIaBEAN5i8=
 github.com/NVIDIA/nvidia-container-toolkit v1.20.2/go.mod h1:q/O2jOSbK8JeHYhHMWwhuwof0yXzs7VE5uVjfSZriDw=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
@@ -203,6 +201,8 @@ github.com/prometheus/common v0.72.0 h1:tAYsE+sPJxIncDAobm4H5aQjmox9ZxEIIqPbiffa
 github.com/prometheus/common v0.72.0/go.mod h1:77NWqAQ2tXT7BIK40qjJdw5Acrsrg1TlHAnsQi3i6mk=
 github.com/prometheus/procfs v0.22.0 h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0oics=
 github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyWMQLHCHab58=
+github.com/rajathagasthya/k8s-operator-libs v0.0.0-20261210200558-9214eb1c61d5 h1:4+VrmkzCFKjHmaMdJq8s0yDYxj2CYybqTsWXqsvDWkA=
+github.com/rajathagasthya/k8s-operator-libs v0.0.0-20261210200558-9214eb1c61d5/go.mod h1:7s2bNk6frWMCrs2tbPrn2v0NrmcMCuG7QlQ6cMgPyJ4=
 github.com/regclient/regclient v0.11.7 h1:Jsjlnd0ZQ2Blh0vaJtxJ0pU549VajvZ6BTL/4R7noMo=
 github.com/regclient/regclient v0.11.7/go.mod h1:nsjcfCoYFqSUbBqmfDOP15PeVZv4EsCpkPU+21vzxPU=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=

@@ -284,6 +284,12 @@ func (m *RequestorNodeStateManagerImpl) ProcessUpgradeRequiredNodes(
 
 	SetDefaultNodeMaintenance(m.opts, upgradePolicy)
 	for _, nodeState := range currentClusterState.NodeStates[UpgradeStateUpgradeRequired] {
+		if nodeState.UntoleratedTaint != nil {
+			m.Log.V(consts.LogLevelDebug).Info(
+				"Not starting the upgrade, the driver DaemonSet does not tolerate a node taint",
+				"node", nodeState.Node.Name, "taint", nodeState.UntoleratedTaint.ToString())
+			continue
+		}
 		if m.IsUpgradeRequested(nodeState.Node) {
 			// make sure to remove the upgrade-requested annotation
 			err := m.NodeUpgradeStateProvider.ChangeNodeUpgradeAnnotation(ctx, nodeState.Node,
