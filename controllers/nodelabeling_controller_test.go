@@ -850,6 +850,14 @@ func TestUpdateGPUStateLabelsModeSweep(t *testing.T) {
 			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels),
 		},
 		{
+			name:       "GPUCluster preserves a paused GPU client when switching from ClusterPolicy",
+			gpuCluster: gpuCluster,
+			initialLabels: mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigContainer],
+				map[string]string{gpuClientDeployLabelKey: "paused-for-driver-upgrade"}),
+			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels,
+				map[string]string{gpuClientDeployLabelKey: "paused-for-driver-upgrade"}),
+		},
+		{
 			name:           "GPUCluster sweeps vm-passthrough leftovers",
 			gpuCluster:     gpuCluster,
 			initialLabels:  mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigVMPassthrough]),
@@ -1025,7 +1033,6 @@ func TestModeSweepDeleteSets(t *testing.T) {
 		gpuConfigManagerDeployLabelKey,
 		kataDevicePluginDeployLabelKey,
 		kubevirtDevicePluginDeployLabelKey,
-		"nvidia.com/gpu.deploy.client",
 		"nvidia.com/gpu.deploy.container-toolkit",
 		"nvidia.com/gpu.deploy.device-plugin",
 		"nvidia.com/gpu.deploy.node-status-exporter",
@@ -1322,6 +1329,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			initialLabels: map[string]string{commonGPULabelKey: commonGPULabelValue},
 			expectedLabels: map[string]string{
 				commonGPULabelKey:              commonGPULabelValue,
+				gpuClientDeployLabelKey:        "true",
 				driverDeployLabelKey:           "true",
 				draDriverDeployLabelKey:        "true",
 				draValidatorDeployLabelKey:     "true",
@@ -1339,6 +1347,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			},
 			expectedLabels: map[string]string{
 				commonGPULabelKey:              commonGPULabelValue,
+				gpuClientDeployLabelKey:        "true",
 				driverDeployLabelKey:           "true",
 				draDriverDeployLabelKey:        "true",
 				draValidatorDeployLabelKey:     "true",
@@ -1352,6 +1361,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			name: "paused deploy labels are honored, not overwritten",
 			initialLabels: map[string]string{
 				commonGPULabelKey:              commonGPULabelValue,
+				gpuClientDeployLabelKey:        "false",
 				driverDeployLabelKey:           "false",
 				draDriverDeployLabelKey:        "false",
 				draValidatorDeployLabelKey:     "false",
@@ -1361,6 +1371,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			},
 			expectedLabels: map[string]string{
 				commonGPULabelKey:              commonGPULabelValue,
+				gpuClientDeployLabelKey:        "false",
 				driverDeployLabelKey:           "false",
 				draDriverDeployLabelKey:        "false",
 				draValidatorDeployLabelKey:     "false",
@@ -1373,6 +1384,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 		{
 			name: "empty deploy labels are treated as absent and set",
 			initialLabels: map[string]string{
+				gpuClientDeployLabelKey:       "",
 				commonGPULabelKey:             commonGPULabelValue,
 				driverDeployLabelKey:          "",
 				draDCGMDeployLabelKey:         "",
@@ -1380,6 +1392,7 @@ func TestUpdateGPUClusterStateLabels(t *testing.T) {
 			},
 			expectedLabels: map[string]string{
 				commonGPULabelKey:              commonGPULabelValue,
+				gpuClientDeployLabelKey:        "true",
 				driverDeployLabelKey:           "true",
 				draDriverDeployLabelKey:        "true",
 				draValidatorDeployLabelKey:     "true",
