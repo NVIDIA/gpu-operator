@@ -311,6 +311,41 @@ func TestGetDriverSpecPreservesUserStartupProbe(t *testing.T) {
 	assert.Equal(t, userProbe, constructedDriverSpec.Spec.StartupProbe)
 }
 
+func TestGetDriverSpecLivenessAndReadinessProbes(t *testing.T) {
+	userProbe := &nvidiav1alpha1.ContainerProbeSpec{
+		InitialDelaySeconds: 7, TimeoutSeconds: 3, PeriodSeconds: 2, SuccessThreshold: 1, FailureThreshold: 9,
+	}
+	testCases := map[string]struct {
+		userProbe         *nvidiav1alpha1.ContainerProbeSpec
+		expectedLiveness  *nvidiav1alpha1.ContainerProbeSpec
+		expectedReadiness *nvidiav1alpha1.ContainerProbeSpec
+	}{
+		"unset probes get defaults": {
+			userProbe:         nil,
+			expectedLiveness:  getDefaultLivenessProbe(),
+			expectedReadiness: getDefaultReadinessProbe(),
+		},
+		"user probes are preserved": {
+			userProbe:         userProbe,
+			expectedLiveness:  userProbe,
+			expectedReadiness: userProbe,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			driverCR := newDriverCR("driver-a")
+			driverCR.Spec.LivenessProbe = tc.userProbe
+			driverCR.Spec.ReadinessProbe = tc.userProbe
+
+			constructedDriverSpec, err := getDriverSpec(driverCR, nodePool{osTag: "ubuntu22.04"})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedLiveness, constructedDriverSpec.Spec.LivenessProbe)
+			assert.Equal(t, tc.expectedReadiness, constructedDriverSpec.Spec.ReadinessProbe)
+		})
+	}
+}
+
 func TestGetDriverSpecManagerImageError(t *testing.T) {
 	// An empty Manager spec only errors when the DRIVER_MANAGER_IMAGE fallback is
 	// also unset.

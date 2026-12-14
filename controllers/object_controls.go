@@ -2811,7 +2811,7 @@ func setRuntimeClassName(podSpec *corev1.PodSpec, config *gpuv1.ClusterPolicySpe
 	podSpec.RuntimeClassName = &runtimeClassName
 }
 
-func setContainerProbe(container *corev1.Container, probe *gpuv1.ContainerProbeSpec, probeType ContainerProbe, logger logr.Logger) {
+func setContainerProbe(container *corev1.Container, probe *gpuv1.ContainerProbeSpec, probeType ContainerProbe) {
 	var containerProbe *corev1.Probe
 
 	// determine probe type to update
@@ -2822,12 +2822,6 @@ func setContainerProbe(container *corev1.Container, probe *gpuv1.ContainerProbeS
 		containerProbe = container.LivenessProbe
 	case Readiness:
 		containerProbe = container.ReadinessProbe
-	}
-
-	if containerProbe == nil {
-		logger.Info("Probe settings will not be applied: container does not define probe",
-			"container", container.Name, "probe", probeType)
-		return
 	}
 
 	// set probe parameters if specified
@@ -3663,13 +3657,13 @@ func transformDriverContainer(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicy
 
 	// set container probe timeouts
 	if config.Driver.StartupProbe != nil {
-		setContainerProbe(driverContainer, config.Driver.StartupProbe, Startup, n.logger)
+		setContainerProbe(driverContainer, config.Driver.StartupProbe, Startup)
 	}
 	if config.Driver.LivenessProbe != nil {
-		setContainerProbe(driverContainer, config.Driver.LivenessProbe, Liveness, n.logger)
+		setContainerProbe(driverContainer, config.Driver.LivenessProbe, Liveness)
 	}
 	if config.Driver.ReadinessProbe != nil {
-		setContainerProbe(driverContainer, config.Driver.ReadinessProbe, Readiness, n.logger)
+		setContainerProbe(driverContainer, config.Driver.ReadinessProbe, Readiness)
 	}
 
 	if config.GDRCopy != nil && config.GDRCopy.IsEnabled() {

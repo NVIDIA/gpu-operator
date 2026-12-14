@@ -608,6 +608,24 @@ func getDefaultStartupProbe(spec *nvidiav1alpha1.NVIDIADriverSpec) *nvidiav1alph
 	}
 }
 
+func getDefaultLivenessProbe() *nvidiav1alpha1.ContainerProbeSpec {
+	return &nvidiav1alpha1.ContainerProbeSpec{
+		TimeoutSeconds:   10,
+		PeriodSeconds:    30,
+		SuccessThreshold: 1,
+		FailureThreshold: 3,
+	}
+}
+
+func getDefaultReadinessProbe() *nvidiav1alpha1.ContainerProbeSpec {
+	return &nvidiav1alpha1.ContainerProbeSpec{
+		TimeoutSeconds:   60,
+		PeriodSeconds:    30,
+		SuccessThreshold: 1,
+		FailureThreshold: 3,
+	}
+}
+
 func getDriverImagePath(spec *nvidiav1alpha1.NVIDIADriverSpec, nodePool nodePool) (string, error) {
 	os := nodePool.osTag
 
@@ -655,6 +673,12 @@ func getDriverSpec(cr *nvidiav1alpha1.NVIDIADriver, nodePool nodePool) (*driverS
 
 	if spec.StartupProbe == nil {
 		spec.StartupProbe = getDefaultStartupProbe(spec)
+	}
+	if spec.LivenessProbe == nil {
+		spec.LivenessProbe = getDefaultLivenessProbe()
+	}
+	if spec.ReadinessProbe == nil {
+		spec.ReadinessProbe = getDefaultReadinessProbe()
 	}
 
 	spec.Labels = sanitizeDriverLabels(spec.Labels)

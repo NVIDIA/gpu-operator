@@ -147,6 +147,27 @@ spec:
           successThreshold: 1
           periodSeconds: 10
           timeoutSeconds: 60
+        # A liveness failure restarts the driver container, so keep this check
+        # cheap and limited to the kernel module still being loaded.
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - test -e /sys/module/nvidia/refcnt
+          failureThreshold: 3
+          successThreshold: 1
+          periodSeconds: 30
+          timeoutSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - /usr/local/bin/startup-probe.sh
+          failureThreshold: 3
+          successThreshold: 1
+          periodSeconds: 30
+          timeoutSeconds: 60
         lifecycle:
           preStop:
             exec:

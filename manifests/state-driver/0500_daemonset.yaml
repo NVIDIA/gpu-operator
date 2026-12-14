@@ -377,6 +377,29 @@ spec:
           successThreshold: {{ .Driver.Spec.StartupProbe.SuccessThreshold }}
           periodSeconds: {{ .Driver.Spec.StartupProbe.PeriodSeconds }}
           timeoutSeconds: {{ .Driver.Spec.StartupProbe.TimeoutSeconds }}
+        # A liveness failure restarts the driver container, so keep this check
+        # cheap and limited to the kernel module still being loaded.
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - test -e /sys/module/nvidia/refcnt
+          initialDelaySeconds: {{ .Driver.Spec.LivenessProbe.InitialDelaySeconds }}
+          failureThreshold: {{ .Driver.Spec.LivenessProbe.FailureThreshold }}
+          successThreshold: {{ .Driver.Spec.LivenessProbe.SuccessThreshold }}
+          periodSeconds: {{ .Driver.Spec.LivenessProbe.PeriodSeconds }}
+          timeoutSeconds: {{ .Driver.Spec.LivenessProbe.TimeoutSeconds }}
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - /usr/local/bin/startup-probe.sh
+          initialDelaySeconds: {{ .Driver.Spec.ReadinessProbe.InitialDelaySeconds }}
+          failureThreshold: {{ .Driver.Spec.ReadinessProbe.FailureThreshold }}
+          successThreshold: {{ .Driver.Spec.ReadinessProbe.SuccessThreshold }}
+          periodSeconds: {{ .Driver.Spec.ReadinessProbe.PeriodSeconds }}
+          timeoutSeconds: {{ .Driver.Spec.ReadinessProbe.TimeoutSeconds }}
         lifecycle:
           preStop:
             exec:
