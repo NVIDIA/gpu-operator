@@ -100,17 +100,49 @@ func (nlc *nodeLabelingController) reconcileNodeAllocator(ctx context.Context, n
 	return changed, selectionErr
 }
 
-// A disabled node can still need ClusterPolicy operand cleanup. Use its existing
-// placement rather than activating the mode or default it will use on re-enable.
+// Clean up the existing placement without selecting an allocator for re-enable.
 func (nlc *nodeLabelingController) reconcileDisabledNodeLabels(ctx context.Context, node *corev1.Node) bool {
-	stack := ""
-	if nlc.clusterPolicy != nil {
-		cpOnly := nlc.gpuCluster == nil
-		if cpOnly || (hasStackMetadata(node, allocator.DP) && !hasStackMetadata(node, allocator.DRA)) {
-			stack = allocator.DP
-		}
+	if !hasCommonGPULabel(node.Labels) {
+		return removeAllGPUStateLabels(node.Labels)
 	}
-	return nlc.updateGPUStateLabels(ctx, node.Labels, node.Name, stack)
+	if nlc.useClusterPolicyCleanup(node) {
+		return nlc.updateGPUStateLabels(ctx, node.Labels, node.Name, allocator.DP)
+	}
+	if nlc.gpuCluster != nil {
+		return nlc.removeDisabledGPUClusterOperands(ctx, node)
+	}
+	return false
+}
+
+// useClusterPolicyCleanup reports whether ClusterPolicy should clean up a node
+// with operands disabled. When both ClusterPolicy and GPUCluster exist, the node
+// must have device-plugin metadata and no DRA metadata to use this path.
+func (nlc *nodeLabelingController) useClusterPolicyCleanup(node *corev1.Node) bool {
+	if nlc.clusterPolicy == nil {
+		return false
+	}
+	if nlc.gpuCluster == nil {
+		return true
+	}
+
+	// During coexistence, DRA cleanup takes precedence while the node still
+	// has DRA metadata because the kubelet may need to unprepare claims.
+	return hasStackMetadata(node, allocator.DP) && !hasStackMetadata(node, allocator.DRA)
+}
+
+// removeDisabledGPUClusterOperands keeps the driver while the DRA plugin
+// needs it to unprepare claims. GPUCluster cannot restore the vGPU manager
+// gate on re-enable, so we leave it in place.
+func (nlc *nodeLabelingController) removeDisabledGPUClusterOperands(ctx context.Context, node *corev1.Node) bool {
+	labels := node.Labels
+	previous := maps.Clone(labels)
+	waitingForClaims := nlc.withdrawPlacement(ctx, node, "")
+	// Allocator switches preserve external clients. Disabling operands stops them.
+	delete(labels, gpuClientDeployLabelKey)
+	if !waitingForClaims {
+		delete(labels, driverDeployLabelKey)
+	}
+	return !maps.Equal(previous, labels)
 }
 
 func (nlc *nodeLabelingController) reconcileAllocatorPlacement(ctx context.Context, node *corev1.Node, stack string) {
@@ -129,9 +161,9 @@ func (nlc *nodeLabelingController) reconcileAllocatorPlacement(ctx context.Conte
 	// while kubelet needs it to unprepare claims. After removing its deploy label,
 	// wait for the plugin Pod to disappear before enabling device-plugin placement.
 	if stack == allocator.DP && nlc.draPlacementPending(ctx, node) {
-		nlc.withdrawPlacement(ctx, node, stack)
+		waitingForClaims := nlc.withdrawPlacement(ctx, node, stack)
 		nlc.draPluginRemovalDeferred = true
-		if labels[draDriverDeployLabelKey] != "" {
+		if waitingForClaims {
 			nlc.logger.Info("Waiting for DRA claim cleanup before enabling device-plugin placement", "node", node.Name)
 		} else {
 			nlc.logger.Info("Waiting to confirm the DRA kubelet plugin has exited before enabling device-plugin placement", "node", node.Name)
@@ -143,7 +175,9 @@ func (nlc *nodeLabelingController) reconcileAllocatorPlacement(ctx context.Conte
 	nlc.updateGPUStateLabels(ctx, labels, node.Name, stack)
 }
 
-func (nlc *nodeLabelingController) withdrawPlacement(ctx context.Context, node *corev1.Node, requestedStack string) {
+// withdrawPlacement removes allocator placement and reports whether this node
+// still needs the DRA plugin for claim cleanup.
+func (nlc *nodeLabelingController) withdrawPlacement(ctx context.Context, node *corev1.Node, requestedStack string) bool {
 	labels := node.Labels
 	// Driver and external client lifecycles are independent of allocator placement.
 	retained := map[string]string{}
@@ -168,7 +202,9 @@ func (nlc *nodeLabelingController) withdrawPlacement(ctx context.Context, node *
 	if plugin != "" && nlc.nodeHasDRAClaimPods(ctx, node.Name) {
 		retainDRAPluginLabels(labels, plugin, configManager, configManagerSet)
 		nlc.draPluginRemovalDeferred = true
+		return true
 	}
+	return false
 }
 
 // If the DRA kubelet plugin Pod restarts during claim cleanup, its gpu-config

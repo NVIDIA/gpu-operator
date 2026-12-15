@@ -527,18 +527,30 @@ func TestUpdateGPUStateLabels(t *testing.T) {
 			),
 		},
 		{
-			name:          "operands disabled, all state labels removed",
-			clusterPolicy: &gpuv1.ClusterPolicy{},
+			name: "operands disabled, all state labels removed and MIG config initialized",
+			clusterPolicy: &gpuv1.ClusterPolicy{
+				Spec: gpuv1.ClusterPolicySpec{
+					MIGManager: gpuv1.MIGManagerSpec{
+						Enabled: new(true),
+						Config:  &gpuv1.MIGPartedConfigSpec{Default: migConfigDisabledValue},
+					},
+				},
+			},
 			initialLabels: mergeLabels(
 				map[string]string{
 					commonGPULabelKey:      commonGPULabelValue,
 					commonOperandsLabelKey: "false",
+					migCapableLabelKey:     migCapableLabelValue,
+					migManagerLabelKey:     migManagerLabelValue,
 				},
 				gpuStateLabels[gpuWorkloadConfigContainer],
+				gpuStateLabels[gpuWorkloadConfigVMVgpu],
 			),
 			expectedLabels: map[string]string{
 				commonGPULabelKey:      commonGPULabelValue,
 				commonOperandsLabelKey: "false",
+				migCapableLabelKey:     migCapableLabelValue,
+				migConfigLabelKey:      migConfigDisabledValue,
 			},
 		},
 		{
@@ -790,7 +802,8 @@ func TestUpdateGPUStateLabels(t *testing.T) {
 			}
 			labels := mergeLabels(tc.initialLabels)
 			expectedLabels := mergeLabels(tc.expectedLabels)
-			nlc.updateGPUStateLabels(context.Background(), labels, "test-node", allocator.DP)
+			modified := nlc.updateGPUStateLabels(context.Background(), labels, "test-node", allocator.DP)
+			assert.Equal(t, !maps.Equal(tc.initialLabels, expectedLabels), modified)
 			assert.Equal(t, expectedLabels, labels)
 		})
 	}
@@ -854,6 +867,21 @@ func TestUpdateGPUStateLabelsModeSweep(t *testing.T) {
 		expectedLabels map[string]string
 	}{
 		{
+			name:  "empty stack removes only device-plugin-specific labels",
+			stack: "",
+			initialLabels: mergeLabels(gpuBase, map[string]string{
+				devicePluginDeployLabelKey: "true",
+				draDriverDeployLabelKey:    "true",
+				driverDeployLabelKey:       "true",
+				gpuClientDeployLabelKey:    "paused-for-driver-upgrade",
+			}),
+			expectedLabels: mergeLabels(gpuBase, map[string]string{
+				draDriverDeployLabelKey: "true",
+				driverDeployLabelKey:    "true",
+				gpuClientDeployLabelKey: "paused-for-driver-upgrade",
+			}),
+		},
+		{
 			name:           "GPUCluster sweeps container-config leftovers, keeps shared keys",
 			stack:          allocator.DRA,
 			initialLabels:  mergeLabels(gpuBase, gpuStateLabels[gpuWorkloadConfigContainer]),
@@ -896,17 +924,17 @@ func TestUpdateGPUStateLabelsModeSweep(t *testing.T) {
 				map[string]string{draDriverDeployLabelKey: "paused-for-driver-upgrade"}),
 		},
 		{
-			name:  "sweep removes only other-stack keys, sparing unrecognized keys and the operands kill switch",
+			name:  "sweep preserves unrecognized keys and the enabled operands label",
 			stack: allocator.DRA,
 			initialLabels: mergeLabels(gpuBase, map[string]string{
 				"nvidia.com/gpu.deploy.nvsm": "true",
 				migManagerLabelKey:           "true",
-				commonOperandsLabelKey:       "false",
+				commonOperandsLabelKey:       "true",
 				migConfigLabelKey:            migConfigDisabledValue,
 			}),
 			expectedLabels: mergeLabels(gpuBase, gpuClusterStateLabels, map[string]string{
 				"nvidia.com/gpu.deploy.nvsm": "true",
-				commonOperandsLabelKey:       "false",
+				commonOperandsLabelKey:       "true",
 				migConfigLabelKey:            migConfigDisabledValue,
 			}),
 		},
