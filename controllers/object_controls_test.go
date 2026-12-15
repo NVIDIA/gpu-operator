@@ -122,6 +122,8 @@ type commonDaemonsetSpec struct {
 	env                []gpuv1.EnvVar
 	resources          *gpuv1.ResourceRequirements
 	startupProbe       *gpuv1.ContainerProbeSpec
+	livenessProbe      *gpuv1.ContainerProbeSpec
+	readinessProbe     *gpuv1.ContainerProbeSpec
 	kernelModuleConfig *gpuv1.KernelModuleConfigSpec
 }
 
@@ -795,6 +797,8 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 			env:              cp.Spec.Driver.Env,
 			resources:        cp.Spec.Driver.Resources,
 			startupProbe:     cp.Spec.Driver.StartupProbe,
+			livenessProbe:    cp.Spec.Driver.LivenessProbe,
+			readinessProbe:   cp.Spec.Driver.ReadinessProbe,
 		}
 		dsLabel = "nvidia-driver-daemonset"
 		mainCtrName = "nvidia-driver"
@@ -972,12 +976,9 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 	require.Equal(t, gpuv1.ImagePullPolicy(spec.imagePullPolicy), mainCtr.ImagePullPolicy, "unexpected ImagePullPolicy")
 	require.Equal(t, spec.imagePullSecrets, ds.Spec.Template.Spec.ImagePullSecrets, "unexpected ImagePullSecrets")
 
-	if spec.startupProbe != nil {
-		require.Equal(t, spec.startupProbe.InitialDelaySeconds, mainCtr.StartupProbe.InitialDelaySeconds)
-		require.Equal(t, spec.startupProbe.PeriodSeconds, mainCtr.StartupProbe.PeriodSeconds)
-		require.Equal(t, spec.startupProbe.TimeoutSeconds, mainCtr.StartupProbe.TimeoutSeconds)
-		require.Equal(t, spec.startupProbe.FailureThreshold, mainCtr.StartupProbe.FailureThreshold)
-	}
+	requireProbeTimings(t, spec.startupProbe, mainCtr.StartupProbe)
+	requireProbeTimings(t, spec.livenessProbe, mainCtr.LivenessProbe)
+	requireProbeTimings(t, spec.readinessProbe, mainCtr.ReadinessProbe)
 
 	if spec.args != nil {
 		require.Equal(t, spec.args, mainCtr.Args, "unexpected Args")
@@ -988,6 +989,17 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 	// TODO: implement checks for other common fields (i.e. Resources, securityContext, Tolerations, etc.)
 
 	return &ds, nil
+}
+
+func requireProbeTimings(t *testing.T, expected *gpuv1.ContainerProbeSpec, actual *corev1.Probe) {
+	if expected == nil {
+		return
+	}
+	require.NotNil(t, actual)
+	require.Equal(t, expected.InitialDelaySeconds, actual.InitialDelaySeconds)
+	require.Equal(t, expected.PeriodSeconds, actual.PeriodSeconds)
+	require.Equal(t, expected.TimeoutSeconds, actual.TimeoutSeconds)
+	require.Equal(t, expected.FailureThreshold, actual.FailureThreshold)
 }
 
 // getDriverTestInput return a ClusterPolicy instance for a particular
@@ -1007,6 +1019,8 @@ func getDriverTestInput(testCase string) *gpuv1.ClusterPolicy {
 	cp.Spec.Driver.Manager.ImagePullSecrets = []string{"ngc-secret"}
 
 	cp.Spec.Driver.StartupProbe = &gpuv1.ContainerProbeSpec{InitialDelaySeconds: 20, PeriodSeconds: 5, FailureThreshold: 1, TimeoutSeconds: 60}
+	cp.Spec.Driver.LivenessProbe = &gpuv1.ContainerProbeSpec{InitialDelaySeconds: 15, PeriodSeconds: 20, FailureThreshold: 4, TimeoutSeconds: 5}
+	cp.Spec.Driver.ReadinessProbe = &gpuv1.ContainerProbeSpec{InitialDelaySeconds: 10, PeriodSeconds: 15, FailureThreshold: 2, TimeoutSeconds: 30}
 
 	switch testCase {
 	case "default":

@@ -294,7 +294,28 @@ spec:
               - /bin/sh
               - -c
               - rm -f /run/nvidia/validations/.driver-ctr-ready /run/nvidia/validations/.driver-daemons-status
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - test -e /sys/module/nvidia/refcnt
+          failureThreshold: 120
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 60
         name: nvidia-driver-ctr
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - /usr/local/bin/startup-probe.sh
+          failureThreshold: 120
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 60
         resources:
           limits:
             cpu: 500m
