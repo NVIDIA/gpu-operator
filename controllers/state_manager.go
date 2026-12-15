@@ -19,6 +19,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -76,11 +77,13 @@ const (
 	// Deploy labels shared by the ClusterPolicy gpuStateLabels map and the GPUCluster
 	// (DRA) node-labeling path, so each key string has a single definition.
 	driverDeployLabelKey           = "nvidia.com/gpu.deploy.driver"
+	gpuClientDeployLabelKey        = "nvidia.com/gpu.deploy.client"
 	draDriverDeployLabelKey        = "nvidia.com/gpu.deploy.dra-driver"
 	draValidatorDeployLabelKey     = "nvidia.com/gpu.deploy.dra-validator"
 	draDCGMDeployLabelKey          = "nvidia.com/gpu.deploy.dcgm-dra"
 	draDCGMExporterDeployLabelKey  = "nvidia.com/gpu.deploy.dcgm-exporter-dra"
 	gpuConfigManagerDeployLabelKey = "nvidia.com/gpu.deploy.gpu-config-manager"
+	draConfigManagerDeployLabelKey = "nvidia.com/gpu.deploy.gpu-config-manager-dra"
 	gfdDeployLabelKey              = "nvidia.com/gpu.deploy.gpu-feature-discovery"
 	dcgmDeployLabelKey             = "nvidia.com/gpu.deploy.dcgm"
 	dcgmExporterDeployLabelKey     = "nvidia.com/gpu.deploy.dcgm-exporter"
@@ -106,7 +109,7 @@ var gpuStateLabels = map[string]map[string]string{
 		dcgmExporterDeployLabelKey:                   "true",
 		"nvidia.com/gpu.deploy.node-status-exporter": "true",
 		"nvidia.com/gpu.deploy.operator-validator":   "true",
-		"nvidia.com/gpu.deploy.client":               "true",
+		gpuClientDeployLabelKey:                      "true",
 		gpuConfigManagerDeployLabelKey:               "true",
 	},
 	gpuWorkloadConfigVMPassthrough: {
@@ -115,7 +118,7 @@ var gpuStateLabels = map[string]map[string]string{
 		"nvidia.com/gpu.deploy.vfio-manager":          "true",
 		"nvidia.com/gpu.deploy.kata-manager":          "true",
 		"nvidia.com/gpu.deploy.cc-manager":            "true",
-		"nvidia.com/gpu.deploy.client":                "true",
+		gpuClientDeployLabelKey:                       "true",
 	},
 	gpuWorkloadConfigVMVgpu: {
 		"nvidia.com/gpu.deploy.sandbox-device-plugin": "true",
@@ -123,27 +126,25 @@ var gpuStateLabels = map[string]map[string]string{
 		"nvidia.com/gpu.deploy.vgpu-device-manager":   "true",
 		"nvidia.com/gpu.deploy.sandbox-validator":     "true",
 		"nvidia.com/gpu.deploy.cc-manager":            "true",
-		"nvidia.com/gpu.deploy.client":                "true",
+		gpuClientDeployLabelKey:                       "true",
 	},
 }
 
-// gpuClusterStateLabels are the nvidia.com/gpu.deploy.* labels the DRA-based
-// GPUCluster operands gate their nodeSelectors on, analogous to gpuStateLabels for
-// the ClusterPolicy stack.
+// gpuClusterStateLabels controls placement of DRA operands and external GPU clients.
+// Both stacks share the client label so a stack switch preserves driver upgrade pauses.
 var gpuClusterStateLabels = map[string]string{
-	driverDeployLabelKey:          "true",
-	draDriverDeployLabelKey:       "true",
-	draValidatorDeployLabelKey:    "true",
-	draDCGMDeployLabelKey:         "true",
-	draDCGMExporterDeployLabelKey: "true",
-	// In both stacks' sets so a node keeps a "false" or paused value when switching stacks.
-	gpuConfigManagerDeployLabelKey: "true",
+	driverDeployLabelKey:           "true",
+	gpuClientDeployLabelKey:        "true",
+	draDriverDeployLabelKey:        "true",
+	draValidatorDeployLabelKey:     "true",
+	draDCGMDeployLabelKey:          "true",
+	draDCGMExporterDeployLabelKey:  "true",
+	draConfigManagerDeployLabelKey: "true",
 }
 
 // clusterPolicyStateLabelKeys returns every deploy-label key the ClusterPolicy
 // (device-plugin) stack may set on a node. The sandbox device-plugin keys are added
-// explicitly (and the result computed per call) because getEffectiveStateLabels
-// mutates the vm-passthrough map in place; mig-manager is added explicitly because
+// explicitly because the sandbox mode selects either key; mig-manager is added because
 // addGPUStateLabels sets it per MIG capability rather than via the workload-config maps.
 func clusterPolicyStateLabelKeys() map[string]bool {
 	keys := make(map[string]bool)
@@ -422,6 +423,9 @@ func getEffectiveStateLabels(config, mode string) map[string]string {
 		return labels
 	}
 
+	// Source adoption and node labeling read these maps concurrently. Keep
+	// sandbox-specific substitutions local to this reconciliation.
+	labels = maps.Clone(labels)
 	// update labels for the sandbox modes for passthrough
 	switch gpuv1.SandboxWorkloadsMode(mode) {
 	case gpuv1.Kata:
@@ -623,7 +627,7 @@ func (n *ClusterPolicyController) getGPUNodeOSInfo() (string, string, error) {
 
 func (n *ClusterPolicyController) setPodSecurityLabelsForNamespace() error {
 	ctx := n.ctx
-	namespaceName := clusterPolicyCtrl.operatorNamespace
+	namespaceName := n.operatorNamespace
 
 	if n.openshift != "" && namespaceName != ocpSuggestedNamespace {
 		// The GPU Operator is not installed in the suggested
@@ -673,7 +677,7 @@ func (n *ClusterPolicyController) setPodSecurityLabelsForNamespace() error {
 
 func (n *ClusterPolicyController) ocpEnsureNamespaceMonitoring() error {
 	ctx := n.ctx
-	namespaceName := clusterPolicyCtrl.operatorNamespace
+	namespaceName := n.operatorNamespace
 
 	if namespaceName != ocpSuggestedNamespace {
 		// The GPU Operator is not installed in the suggested
@@ -783,7 +787,7 @@ func (n *ClusterPolicyController) init(ctx context.Context, reconciler *ClusterP
 	n.scheme = reconciler.Scheme
 
 	if len(n.controls) == 0 {
-		clusterPolicyCtrl.operatorNamespace = reconciler.Namespace
+		n.operatorNamespace = reconciler.Namespace
 
 		version, err := OpenshiftVersion(ctx)
 		if err != nil && !apierrors.IsNotFound(err) {

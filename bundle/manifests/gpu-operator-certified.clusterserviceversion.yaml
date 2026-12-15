@@ -986,11 +986,20 @@ spec:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings
           verbs:
+          - create
           - get
           - list
-          - watch
-          - create
           - update
+          - watch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - gpu-operator-node-allocation-mode
+          - resourceslices-policy-nvidia-dra-driver
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
           - delete
       permissions:
       - serviceAccountName: gpu-operator

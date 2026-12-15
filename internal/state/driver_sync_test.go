@@ -450,6 +450,17 @@ func TestGetDriverName(t *testing.T) {
 	}
 }
 
+func TestGetDriverSpecTaggedManagerImageWithDigest(t *testing.T) {
+	driverCR := newDriverCR("driver-a")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	driverCR.Spec.Manager.Image = "k8s-driver-manager:v0.6.2"
+	driverCR.Spec.Manager.Version = digest
+
+	spec, err := getDriverSpec(driverCR, nodePool{osTag: "ubuntu22.04"})
+	require.NoError(t, err)
+	assert.Equal(t, "nvcr.io/nvidia/cloud-native/k8s-driver-manager:v0.6.2@"+digest, spec.ManagerImagePath)
+}
+
 func TestGetDriverSpecErrors(t *testing.T) {
 	t.Run("nil CR", func(t *testing.T) {
 		_, err := getDriverSpec(nil, nodePool{})
@@ -480,7 +491,7 @@ func TestHandleDefaultImagesInObjectsManagerImageSet(t *testing.T) {
 	renderData := getMinimalDriverRenderData()
 	objects := []*unstructured.Unstructured{newDaemonSetUnstructured("ds-a", "test-operator")}
 
-	objectsWithDefaultImages, err := driverState.handleDefaultImagesInObjects(context.Background(), objects, driverCR, *renderData)
+	objectsWithDefaultImages, err := driverState.preserveDriverDaemonSetConfig(context.Background(), objects, driverCR, *renderData)
 	require.NoError(t, err)
 	assert.Equal(t, objects, objectsWithDefaultImages)
 }
@@ -495,7 +506,7 @@ func TestHandleDefaultImagesInObjectsCurrentDaemonSetNotFound(t *testing.T) {
 	renderData := getMinimalDriverRenderData()
 	objects := []*unstructured.Unstructured{newDaemonSetUnstructured("nvidia-gpu-driver-test", "test-operator")}
 
-	objectsWithDefaultImages, err := driverState.handleDefaultImagesInObjects(context.Background(), objects, driverCR, *renderData)
+	objectsWithDefaultImages, err := driverState.preserveDriverDaemonSetConfig(context.Background(), objects, driverCR, *renderData)
 	require.NoError(t, err)
 	assert.Equal(t, objects, objectsWithDefaultImages)
 }

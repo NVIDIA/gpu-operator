@@ -84,7 +84,7 @@ spec:
       containers:
       - name: compute-domain
         terminationMessagePolicy: FallbackToLogsOnError
-        image: {{ .DRADriver.ImagePath }}
+        image: {{ .DRADriver.ImagePath | quote }}
         {{- if .DRADriver.Spec.ImagePullPolicy }}
         imagePullPolicy: {{ .DRADriver.Spec.ImagePullPolicy }}
         {{- end }}

@@ -35,6 +35,8 @@ jobs:
       operator_image_base: ${{ steps.vars.outputs.operator_image_base }}
       operator_image_source: ${{ steps.vars.outputs.operator_image_source }}
       operator_image_latest: ${{ steps.vars.outputs.operator_image_latest }}
+      must_gather_image_source: ${{ steps.vars.outputs.must_gather_image_source }}
+      must_gather_image_latest: ${{ steps.vars.outputs.must_gather_image_latest }}
     steps:
       - name: Calculate release variables
         id: vars
@@ -48,12 +50,16 @@ jobs:
           # Calculate derived values
           OPERATOR_IMAGE_SOURCE="${OPERATOR_IMAGE_BASE}:${COMMIT_SHORT_SHA}"
           OPERATOR_IMAGE_LATEST="${OPERATOR_IMAGE_BASE}:main-latest"
+          MUST_GATHER_IMAGE_SOURCE="${OPERATOR_IMAGE_BASE}/must-gather:${COMMIT_SHORT_SHA}"
+          MUST_GATHER_IMAGE_LATEST="${OPERATOR_IMAGE_BASE}/must-gather:main-latest"
 
           # Output all variables
           echo "commit_short_sha=${COMMIT_SHORT_SHA}" >> $GITHUB_OUTPUT
           echo "operator_image_base=${OPERATOR_IMAGE_BASE}" >> $GITHUB_OUTPUT
           echo "operator_image_source=${OPERATOR_IMAGE_SOURCE}" >> $GITHUB_OUTPUT
           echo "operator_image_latest=${OPERATOR_IMAGE_LATEST}" >> $GITHUB_OUTPUT
+          echo "must_gather_image_source=${MUST_GATHER_IMAGE_SOURCE}" >> $GITHUB_OUTPUT
+          echo "must_gather_image_latest=${MUST_GATHER_IMAGE_LATEST}" >> $GITHUB_OUTPUT
 
           # Display for debugging
           echo "::notice::Releasing: ${OPERATOR_IMAGE_SOURCE} → ${OPERATOR_IMAGE_LATEST}"
@@ -86,6 +92,13 @@ jobs:
         run: |
           printf '%s' "${GH_TOKEN}" | regctl registry login ghcr.io -u "${GITHUB_ACTOR}" --pass-stdin
           regctl image copy ${OPERATOR_IMAGE_SOURCE} ${OPERATOR_IMAGE_LATEST}
+      - name: Retag must-gather
+        env:
+          MUST_GATHER_IMAGE_SOURCE: ${{ needs.variables.outputs.must_gather_image_source }}
+          MUST_GATHER_IMAGE_LATEST: ${{ needs.variables.outputs.must_gather_image_latest }}
+        run: |
+          regctl image copy ${MUST_GATHER_IMAGE_SOURCE} ${MUST_GATHER_IMAGE_LATEST}
+          regctl image copy ${MUST_GATHER_IMAGE_SOURCE} ${MUST_GATHER_IMAGE_LATEST%:*}:latest
 
   push-gpu-operator-bundle-image:
     needs: [variables, release-latest-gpu-operator-image]

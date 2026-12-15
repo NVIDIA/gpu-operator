@@ -54,6 +54,15 @@ func ApplierDaemonSet(s Stack) string {
 	return "nvidia-gpu-config-manager"
 }
 
+// DeployLabel returns the node label that places a stack's applier. Each stack has its
+// own label so the two stacks can run on different nodes of one cluster.
+func DeployLabel(s Stack) string {
+	if s == DRAStack {
+		return "nvidia.com/gpu.deploy.gpu-config-manager-dra"
+	}
+	return "nvidia.com/gpu.deploy.gpu-config-manager"
+}
+
 // ApplierComponent is the app.kubernetes.io/component value of every applier
 // pod.
 const ApplierComponent = "nvidia-gpu-config-manager"

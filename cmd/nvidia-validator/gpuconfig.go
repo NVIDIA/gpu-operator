@@ -66,6 +66,7 @@ func (g *GPUConfig) gateConfig() (gate.Config, error) {
 		NodeName:         nodeNameFlag,
 		Namespace:        namespaceFlag,
 		ApplierDaemonSet: decision.ApplierDaemonSet(stack),
+		DeployLabel:      decision.DeployLabel(stack),
 		Interval:         gate.DefaultInterval,
 		NoModuleBound:    bound,
 	}, nil
@@ -80,6 +81,7 @@ func (g *GPUConfig) validate() error {
 	if err != nil {
 		return fmt.Errorf("error getting cluster config: %w", err)
 	}
+	kubeConfig.Timeout = 30 * time.Second
 	c, err := client.New(kubeConfig, client.Options{Scheme: kube.NewScheme()})
 	if err != nil {
 		return fmt.Errorf("error getting k8s client: %w", err)

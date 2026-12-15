@@ -26,7 +26,6 @@ import (
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/decision"
-	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/gate"
 	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/publish"
 )
 
@@ -221,7 +220,11 @@ func TestGPUConfigNamesMatchOperator(t *testing.T) {
 	require.Equal(t, "nvidia-gpu-config-manager", decision.ApplierDaemonSet(decision.ContainerStack))
 	require.Equal(t, "nvidia-operator-validator", decision.ValidatorDaemonSet)
 	require.Equal(t, "gpu-config", decision.GateContainer)
-	require.Equal(t, gpuConfigManagerDeployLabelKey, gate.DeployLabel)
-	require.Equal(t, "true", gpuStateLabels[gpuWorkloadConfigContainer][gate.DeployLabel])
+	container := decision.DeployLabel(decision.ContainerStack)
+	require.Equal(t, "true", gpuStateLabels[gpuWorkloadConfigContainer][container])
+	require.NotContains(t, gpuClusterStateLabels, container)
+	dra := decision.DeployLabel(decision.DRAStack)
+	require.Equal(t, "true", gpuClusterStateLabels[dra])
+	require.NotContains(t, gpuStateLabels[gpuWorkloadConfigContainer], dra)
 	require.Equal(t, "nvidia.com/gpu-config.state", publish.SyncLabel)
 }

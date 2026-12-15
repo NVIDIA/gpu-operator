@@ -254,6 +254,9 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 		GPUsHealthcheckPort:           gpusHealthcheckPort,
 		ComputeDomainsHealthcheckPort: computeDomainsHealthcheckPort,
 	}
+	if cr.Spec.GPUConfigManager != nil {
+		renderData.GPUConfigGateEnv = dedupeEnv(cr.Spec.GPUConfigManager.Env)
+	}
 
 	// The operator needs these two gates to render MPS RBAC and VFIO mounts.
 	// The driver validates feature gate dependencies and its own startup settings.
@@ -272,6 +275,9 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 // image (from the CR, falling back to DRA_DRIVER_IMAGE) and the init-container image
 // (the gpu-operator image carrying nvidia-validator, from VALIDATOR_IMAGE).
 func getDRADriverSpec(spec *nvidiav1alpha1.DRADriverSpec) (*draDriverSpec, error) {
+	if (spec.Repository != "" || spec.Version != "") && strings.ContainsAny(spec.Image, ":@") {
+		return nil, fmt.Errorf("invalid DRA driver image specification: repository and version must be empty when image contains a tag or digest")
+	}
 	lifecycle, err := resolveIMEXDaemonLifecycle(spec)
 	if err != nil {
 		return nil, err

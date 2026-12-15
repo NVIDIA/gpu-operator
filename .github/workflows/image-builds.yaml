@@ -45,6 +45,9 @@ jobs:
       operator_image_arm64: ${{ steps.vars.outputs.operator_image_arm64 }}
       operator_image_amd64: ${{ steps.vars.outputs.operator_image_amd64 }}
       operator_image_multiarch: ${{ steps.vars.outputs.operator_image_multiarch }}
+      must_gather_image_arm64: ${{ steps.vars.outputs.must_gather_image_arm64 }}
+      must_gather_image_amd64: ${{ steps.vars.outputs.must_gather_image_amd64 }}
+      must_gather_image_multiarch: ${{ steps.vars.outputs.must_gather_image_multiarch }}
     steps:
       - name: Calculate build variables
         id: vars
@@ -63,6 +66,10 @@ jobs:
           OPERATOR_IMAGE_ARM64="${OPERATOR_IMAGE_BASE}:${COMMIT_SHORT_SHA}-arm64"
           OPERATOR_IMAGE_AMD64="${OPERATOR_IMAGE_BASE}:${COMMIT_SHORT_SHA}-amd64"
           OPERATOR_IMAGE_MULTIARCH="${OPERATOR_IMAGE_BASE}:${COMMIT_SHORT_SHA}"
+          MUST_GATHER_IMAGE_BASE="${OPERATOR_IMAGE_BASE}/must-gather"
+          MUST_GATHER_IMAGE_ARM64="${MUST_GATHER_IMAGE_BASE}:${COMMIT_SHORT_SHA}-arm64"
+          MUST_GATHER_IMAGE_AMD64="${MUST_GATHER_IMAGE_BASE}:${COMMIT_SHORT_SHA}-amd64"
+          MUST_GATHER_IMAGE_MULTIARCH="${MUST_GATHER_IMAGE_BASE}:${COMMIT_SHORT_SHA}"
 
           # Output all variables
           echo "commit_short_sha=${COMMIT_SHORT_SHA}" >> $GITHUB_OUTPUT
@@ -72,11 +79,15 @@ jobs:
           echo "operator_image_arm64=${OPERATOR_IMAGE_ARM64}" >> $GITHUB_OUTPUT
           echo "operator_image_amd64=${OPERATOR_IMAGE_AMD64}" >> $GITHUB_OUTPUT
           echo "operator_image_multiarch=${OPERATOR_IMAGE_MULTIARCH}" >> $GITHUB_OUTPUT
+          echo "must_gather_image_arm64=${MUST_GATHER_IMAGE_ARM64}" >> $GITHUB_OUTPUT
+          echo "must_gather_image_amd64=${MUST_GATHER_IMAGE_AMD64}" >> $GITHUB_OUTPUT
+          echo "must_gather_image_multiarch=${MUST_GATHER_IMAGE_MULTIARCH}" >> $GITHUB_OUTPUT
 
           # Display for debugging
           echo "::notice::Commit SHA: ${COMMIT_SHORT_SHA}"
           echo "::notice::Push on build: ${PUSH_ON_BUILD}"
           echo "::notice::Multi-arch image: ${OPERATOR_IMAGE_MULTIARCH}"
+          echo "::notice::Multi-arch must-gather image: ${MUST_GATHER_IMAGE_MULTIARCH}"
 
   build-gpu-operator-arm64:
     needs: [variables]
@@ -111,6 +122,15 @@ jobs:
         run: |
           echo "${VERSION}"
           make build-image
+      - name: Build must-gather image
+        env:
+          IMAGE_NAME: ${{ needs.variables.outputs.operator_image_base }}
+          VERSION: ${{ needs.variables.outputs.commit_short_sha }}-arm64
+          PUSH_ON_BUILD: ${{ needs.variables.outputs.push_on_build }}
+          DOCKER_BUILD_PLATFORM_OPTIONS: --platform=linux/arm64
+          GOPROXY: ${{ steps.setup-go-proxy.outputs.goproxy-url }}
+        run: |
+          make build-must-gather-image
 
   build-gpu-operator-amd64:
     needs: [variables]
@@ -145,6 +165,15 @@ jobs:
         run: |
           echo "${VERSION}"
           make build-image
+      - name: Build must-gather image
+        env:
+          IMAGE_NAME: ${{ needs.variables.outputs.operator_image_base }}
+          VERSION: ${{ needs.variables.outputs.commit_short_sha }}-amd64
+          PUSH_ON_BUILD: ${{ needs.variables.outputs.push_on_build }}
+          DOCKER_BUILD_PLATFORM_OPTIONS: --platform=linux/amd64
+          GOPROXY: ${{ steps.setup-go-proxy.outputs.goproxy-url }}
+        run: |
+          make build-must-gather-image
 
   build-multi-arch-images:
     needs: [variables, build-gpu-operator-arm64, build-gpu-operator-amd64]
@@ -176,3 +205,14 @@ jobs:
             ${OPERATOR_IMAGE_AMD} \
             ${OPERATOR_IMAGE_ARM}
           docker manifest push ${OPERATOR_MULTIARCH_IMAGE}
+      - name: Build must-gather Manifest
+        env:
+          MUST_GATHER_IMAGE_ARM: ${{ needs.variables.outputs.must_gather_image_arm64 }}
+          MUST_GATHER_IMAGE_AMD: ${{ needs.variables.outputs.must_gather_image_amd64 }}
+          MUST_GATHER_MULTIARCH_IMAGE: ${{ needs.variables.outputs.must_gather_image_multiarch }}
+        run: |
+          docker manifest create \
+            ${MUST_GATHER_MULTIARCH_IMAGE} \
+            ${MUST_GATHER_IMAGE_AMD} \
+            ${MUST_GATHER_IMAGE_ARM}
+          docker manifest push ${MUST_GATHER_MULTIARCH_IMAGE}

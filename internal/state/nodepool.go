@@ -168,6 +168,13 @@ func getNodePools(ctx context.Context, k8sClient client.Client, cr *nvidiav1alph
 		}
 	}
 
+	// A digest pins a single precompiled image, which is built for exactly one OS and kernel, so it cannot
+	// serve more than one node pool; don't allow digest pinning of precompiled images in a default CR
+	if cr.Spec.UsePrecompiledDrivers() && cr.Spec.HasImageDigest() && (len(nodePoolMap) > 1 || cr.IsDefault()) {
+		return nil, fmt.Errorf("specifying an image digest with precompiled drivers is unsupported as "+
+			"NVIDIADriver %s is a Default CR or selects nodes with more than one OS/kernel combination", cr.Name)
+	}
+
 	return sortedNodePools(nodePoolMap), nil
 }
 

@@ -52,6 +52,23 @@ spec:
                 operator: In
                 values:
                 - "true"
+              - key: nvidia.com/gpu.deploy.mode
+                operator: DoesNotExist
+            - matchExpressions:
+              - key: nvidia.com/gpu.present
+                operator: In
+                values:
+                - "true"
+              - key: nvidia.com/gpu.deploy.mode
+                operator: In
+                values:
+                - dra
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                nvidia.com/gpu-operator.operand-stack: device-plugin
+            topologyKey: kubernetes.io/hostname
       containers:
       - command:
         - sh

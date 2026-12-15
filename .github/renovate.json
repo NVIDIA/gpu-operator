@@ -69,7 +69,8 @@
       "customType": "regex",
       "managerFilePatterns": [
         "docker/Dockerfile",
-        "docker/Dockerfile.devel"
+        "docker/Dockerfile.devel",
+        "docker/must-gather.Dockerfile"
       ],
       "matchStrings": [
         "FROM (?<depName>\\S+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
@@ -186,7 +187,7 @@
     },
     {
       "description": "No digest-only updates for builder-stage images; digests are still re-pinned on tag changes",
-      "matchFileNames": ["docker/Dockerfile", "docker/Dockerfile.devel"],
+      "matchFileNames": ["docker/Dockerfile", "docker/Dockerfile.devel", "docker/must-gather.Dockerfile"],
       "matchPackageNames": ["golang", "registry.access.redhat.com/ubi9/ubi", "debian"],
       "matchUpdateTypes": ["digest"],
       "enabled": false
