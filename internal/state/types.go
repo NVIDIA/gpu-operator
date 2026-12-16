@@ -114,6 +114,10 @@ type dcgmExporterRenderData struct {
 	ServiceAnnotations           map[string]string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+	// ServiceAccountName is the ServiceAccount the operands reference; CreateServiceAccount
+	// reports whether the operator owns its lifecycle (false = supplied by the user).
+	ServiceAccountName   string
+	CreateServiceAccount bool
 }
 
 // gpuConfigManagerSpec is a wrapper of GPUConfigManagerSpec with the resolved image
