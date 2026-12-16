@@ -289,7 +289,7 @@ toolkit:
   enabled: true
   repository: nvcr.io/nvidia/k8s
   image: container-toolkit
-  version: v1.20.2
+  version: v1.20.3
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
