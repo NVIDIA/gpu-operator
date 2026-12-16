@@ -9,6 +9,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -290,7 +291,7 @@ var SuiteConfigFlags = GinkgoFlags{
 	{KeyPath: "S.FailOnPending", Name: "fail-on-pending", SectionKey: "failure", DeprecatedName: "failOnPending", DeprecatedDocLink: "changed-command-line-flags",
 		Usage: "If set, ginkgo will mark the test suite as failed if any specs are pending."},
 	{KeyPath: "S.FailFast", Name: "fail-fast", SectionKey: "failure", DeprecatedName: "failFast", DeprecatedDocLink: "changed-command-line-flags",
-		Usage: "If set, ginkgo will stop running a test suite after a failure occurs."},
+		Usage: "If set, ginkgo will stop running a test suite after a failure occurs.  Also enabled by go test's -failfast / -test.failfast."},
 	{KeyPath: "S.FlakeAttempts", Name: "flake-attempts", SectionKey: "failure", UsageDefaultValue: "0 - failed tests are not retried", DeprecatedName: "flakeAttempts", DeprecatedDocLink: "changed-command-line-flags",
 		Usage: "Make up to this many attempts to run each spec. If any of the attempts succeed, the suite will not be failed."},
 	{KeyPath: "S.FailOnEmpty", Name: "fail-on-empty", SectionKey: "failure",
@@ -311,7 +312,7 @@ var SuiteConfigFlags = GinkgoFlags{
 	{KeyPath: "S.GracePeriod", Name: "grace-period", SectionKey: "debug", UsageDefaultValue: "30s",
 		Usage: "When interrupted, Ginkgo will wait for GracePeriod for the current running node to exit before moving on to the next one."},
 	{KeyPath: "S.OutputInterceptorMode", Name: "output-interceptor-mode", SectionKey: "debug", UsageArgument: "dup, swap, or none",
-		Usage: "If set, ginkgo will use the specified output interception strategy when running in parallel.  Defaults to dup on unix and swap on windows."},
+		Usage: "If set, ginkgo will use the specified output interception strategy.  Only applies to parallel runs: serial runs never intercept stdout/stderr, and ginkgo warns if this is set in one.  Defaults to dup on unix and swap on windows."},
 
 	{KeyPath: "S.LabelFilter", Name: "label-filter", SectionKey: "filter", UsageArgument: "expression",
 		Usage: "If set, ginkgo will only run specs with labels that match the label-filter.  The passed-in expression can include boolean operations (!, &&, ||, ','), groupings via '()', and regular expressions '/regexp/'.  e.g. '(cat || dog) && !fruit'"},
@@ -365,13 +366,13 @@ var ReporterConfigFlags = GinkgoFlags{
 	{KeyPath: "R.FdOutput", Name: "fd", SectionKey: "output",
 		Usage: "If set, emits RSpec-style 'format documentation' output instead of Ginkgo's default output.  --fd is exclusive: it overrides -p/-procs and -randomize-all, forcing specs to run serially in declaration order, since fd's hierarchical output can't be rendered sensibly when specs are parallelized or randomized."},
 	{KeyPath: "R.JSONReport", Name: "json-report", UsageArgument: "filename.json", SectionKey: "output",
-		Usage: "If set, Ginkgo will generate a JSON-formatted test report at the specified location."},
+		Usage: "If set, Ginkgo will generate a JSON-formatted test report at the specified location.  An absolute path is used as given."},
 	{KeyPath: "R.GoJSONReport", Name: "gojson-report", UsageArgument: "filename.json", SectionKey: "output",
-		Usage: "If set, Ginkgo will generate a Go JSON-formatted test report at the specified location."},
+		Usage: "If set, Ginkgo will generate a Go JSON-formatted test report at the specified location.  An absolute path is used as given."},
 	{KeyPath: "R.JUnitReport", Name: "junit-report", UsageArgument: "filename.xml", SectionKey: "output", DeprecatedName: "reportFile", DeprecatedDocLink: "improved-reporting-infrastructure",
-		Usage: "If set, Ginkgo will generate a conformant junit test report in the specified file."},
+		Usage: "If set, Ginkgo will generate a conformant junit test report in the specified file.  An absolute path is used as given."},
 	{KeyPath: "R.TeamcityReport", Name: "teamcity-report", UsageArgument: "filename", SectionKey: "output",
-		Usage: "If set, Ginkgo will generate a Teamcity-formatted test report at the specified location."},
+		Usage: "If set, Ginkgo will generate a Teamcity-formatted test report at the specified location.  An absolute path is used as given."},
 
 	{KeyPath: "D.SlowSpecThresholdWithFLoatUnits", DeprecatedName: "slowSpecThreshold", DeprecatedDocLink: "changed--slowspecthreshold",
 		Usage: "use --slow-spec-threshold instead and pass in a duration string (e.g. '5s', not '5.0')"},
@@ -380,6 +381,10 @@ var ReporterConfigFlags = GinkgoFlags{
 	{KeyPath: "D.SlowSpecThreshold", DeprecatedName: "slow-spec-threshold", SectionKey: "output", Usage: "--slow-spec-threshold has been deprecated and will be removed in a future version of Ginkgo.  This feature has proved to be more noisy than useful.  You can use --poll-progress-after, instead, to get more actionable feedback about potentially slow specs and understand where they might be getting stuck.", DeprecatedVersion: "2.5.0"},
 	{KeyPath: "D.AlwaysEmitGinkgoWriter", DeprecatedName: "always-emit-ginkgo-writer", SectionKey: "output", Usage: " - use -v instead, or one of Ginkgo's machine-readable report formats to get GinkgoWriter output for passing specs."},
 }
+
+// testFailFastAlias lets the ginkgo CLI accept go test's -test.failfast as a synonym for --fail-fast.
+// It is only used by the CLI: the test binary already has a test.failfast flag, which it honors directly.
+var testFailFastAlias = GinkgoFlag{KeyPath: "S.FailFast", Name: "test.failfast", hidden: true}
 
 // BuildTestSuiteFlagSet attaches to the CommandLine flagset and provides flags for the Ginkgo test process
 func BuildTestSuiteFlagSet(suiteConfig *SuiteConfig, reporterConfig *ReporterConfig) (GinkgoFlagSet, error) {
@@ -440,6 +445,20 @@ func VetConfig(flagSet GinkgoFlagSet, suiteConfig SuiteConfig, reporterConfig Re
 
 	if suiteConfig.SleepOnFailure > 0 && suiteConfig.ParallelTotal > 1 {
 		errors = append(errors, GinkgoErrors.SleepOnFailureInParallelConfiguration())
+	}
+
+	if len(suiteConfig.FocusStrings) > 0 {
+		_, err := regexp.Compile(strings.Join(suiteConfig.FocusStrings, "|"))
+		if err != nil {
+			errors = append(errors, GinkgoErrors.InvalidTextFilterRegularExpression("--focus", err))
+		}
+	}
+
+	if len(suiteConfig.SkipStrings) > 0 {
+		_, err := regexp.Compile(strings.Join(suiteConfig.SkipStrings, "|"))
+		if err != nil {
+			errors = append(errors, GinkgoErrors.InvalidTextFilterRegularExpression("--skip", err))
+		}
 	}
 
 	if len(suiteConfig.FocusFiles) > 0 {
@@ -519,7 +538,7 @@ var GinkgoCLISharedFlags = GinkgoFlags{
 		Usage: "If set, ginkgo finds and runs test suites under the current directory recursively."},
 	{KeyPath: "C.SkipPackage", Name: "skip-package", SectionKey: "multiple-suites", DeprecatedName: "skipPackage", DeprecatedDocLink: "changed-command-line-flags",
 		UsageArgument: "comma-separated list of packages",
-		Usage:         "A comma-separated list of package names to be skipped.  If any part of the package's path matches, that package is ignored."},
+		Usage:         "A comma-separated list of package names to be skipped.  Entries are trimmed and empty entries are ignored.  If any part of the package's path matches, that package is ignored."},
 	{KeyPath: "C.RequireSuite", Name: "require-suite", SectionKey: "failure", DeprecatedName: "requireSuite", DeprecatedDocLink: "changed-command-line-flags",
 		Usage: "If set, Ginkgo fails if there are ginkgo tests in a directory but no invocation of RunSpecs."},
 	{KeyPath: "C.NumCompilers", Name: "compilers", SectionKey: "multiple-suites", UsageDefaultValue: "0 (will autodetect)",
@@ -537,11 +556,11 @@ var GinkgoCLIRunAndWatchFlags = GinkgoFlags{
 	{KeyPath: "C.AfterRunHook", Name: "after-run-hook", SectionKey: "misc", DeprecatedName: "afterSuiteHook", DeprecatedDocLink: "changed-command-line-flags",
 		Usage: "Command to run when a test suite completes."},
 	{KeyPath: "C.OutputDir", Name: "output-dir", SectionKey: "output", UsageArgument: "directory", DeprecatedName: "outputdir", DeprecatedDocLink: "improved-profiling-support",
-		Usage: "A location to place all generated profiles and reports."},
+		Usage: "Directory for generated profiles and reports. Pass only the filename to each report flag, e.g. --junit-report=report.xml --output-dir=/tmp/reports.  A report flag given an absolute path ignores --output-dir."},
 	{KeyPath: "C.KeepSeparateCoverprofiles", Name: "keep-separate-coverprofiles", SectionKey: "code-and-coverage-analysis",
 		Usage: "If set, Ginkgo does not merge coverprofiles into one monolithic coverprofile.  The coverprofiles will remain in their respective package directories or in -output-dir if set."},
 	{KeyPath: "C.KeepSeparateReports", Name: "keep-separate-reports", SectionKey: "output",
-		Usage: "If set, Ginkgo does not merge per-suite reports (e.g. -json-report) into one monolithic report for the entire testrun.  The reports will remain in their respective package directories or in -output-dir if set."},
+		Usage: "If set, Ginkgo does not merge per-suite reports (e.g. -json-report) into one monolithic report for the entire testrun.  The reports will remain in their respective package directories or in -output-dir if set.  A report flag given an absolute path keeps each suite's report in that path's directory instead, prefixed with the suite's name."},
 
 	{KeyPath: "D.Stream", DeprecatedName: "stream", DeprecatedDocLink: "removed--stream", DeprecatedVersion: "2.0.0"},
 	{KeyPath: "D.Notify", DeprecatedName: "notify", DeprecatedDocLink: "removed--notify", DeprecatedVersion: "2.0.0"},
@@ -782,6 +801,7 @@ func BuildRunCommandFlagSet(suiteConfig *SuiteConfig, reporterConfig *ReporterCo
 	flags = flags.CopyAppend(GinkgoCLIRunFlags...)
 	flags = flags.CopyAppend(GoBuildFlags...)
 	flags = flags.CopyAppend(GoRunFlags...)
+	flags = flags.CopyAppend(testFailFastAlias)
 
 	bindings := map[string]any{
 		"S":  suiteConfig,
@@ -803,6 +823,7 @@ func BuildWatchCommandFlagSet(suiteConfig *SuiteConfig, reporterConfig *Reporter
 	flags = flags.CopyAppend(GinkgoCLIWatchFlags...)
 	flags = flags.CopyAppend(GoBuildFlags...)
 	flags = flags.CopyAppend(GoRunFlags...)
+	flags = flags.CopyAppend(testFailFastAlias)
 
 	bindings := map[string]any{
 		"S":  suiteConfig,
