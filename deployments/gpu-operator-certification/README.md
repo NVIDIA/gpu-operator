@@ -54,6 +54,11 @@ When the namespace is not `gpu-operator`, pass the same namespace to `kubectl lo
 | `TARGET_DRIVER_REPOSITORY` | `""` | Driver repository for TS1003 (skipped if any driver key is empty) |
 | `TARGET_DRIVER_IMAGE` | `""` | Driver image for TS1003 |
 | `TARGET_DRIVER_VERSION` | `""` | Driver version for TS1003 |
+| `RDMA_BASE_IMAGE` | `nvcr.io/nvidia/doca/doca:full-rt-3.6.0-host` | Image for the TS1006 RDMA test pods; must provide `ib_write_bw` built with CUDA DMA-BUF support on `PATH` |
+
+The TS1006 pods use the RDMA userspace libraries from the image, not from the host, so a custom `RDMA_BASE_IMAGE` must also provide libibverbs and the matching verbs provider, for example mlx5; a plain CUDA image does not work.
+The image does not need CUDA libraries, because the container toolkit injects the host driver's libcuda.
+On air-gapped clusters, mirror the image to a local registry and point `RDMA_BASE_IMAGE` at the mirror.
 
 ### Rerunning with a different configuration
 
