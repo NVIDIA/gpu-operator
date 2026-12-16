@@ -91,7 +91,7 @@ spec:
       - exactly:
           adminAccess: true
           allocationMode: All
-          deviceClassName: gpu.nvidia.com
+          deviceClassName: admin.gpu.nvidia.com
         name: admin-gpus
 ---
 apiVersion: v1
@@ -166,6 +166,8 @@ spec:
         - name: DCGM_REMOTE_HOSTENGINE_INFO
           value: nvidia-dcgm-dra:5555
         - name: KUBERNETES_ENABLE_DRA
+          value: "true"
+        - name: DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH
           value: "true"
         image: nvcr.io/nvidia/k8s/dcgm-exporter:test
         livenessProbe:

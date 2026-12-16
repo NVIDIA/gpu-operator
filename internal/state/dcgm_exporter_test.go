@@ -102,6 +102,7 @@ func TestDCGMExporterEnabledByDefault(t *testing.T) {
 	assert.Equal(t, ":9400", env["DCGM_EXPORTER_LISTEN"])
 	// Pod attribution on DRA nodes is on by default; pod labels and UID are not.
 	assert.Equal(t, "true", env["KUBERNETES_ENABLE_DRA"])
+	assert.Equal(t, "true", env["DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH"])
 	assert.NotContains(t, env, "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS")
 	assert.NotContains(t, env, "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID")
 	assert.Equal(t, "/etc/dcgm-exporter/default-counters.csv", env["DCGM_EXPORTER_COLLECTORS"])

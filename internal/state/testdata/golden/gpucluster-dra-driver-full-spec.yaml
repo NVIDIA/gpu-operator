@@ -441,6 +441,16 @@ spec:
       expression: device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type
         == 'vfio'
 ---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: admin.gpu.nvidia.com
+spec:
+  selectors:
+  - cel:
+      expression: device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type
+        == 'admin'
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

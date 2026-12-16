@@ -29,11 +29,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -168,7 +171,7 @@ func TestDRADriverRenderGPUsCut(t *testing.T) {
 	assert.Equal(t, 1, kinds["ServiceAccount"])
 	assert.Equal(t, 1, kinds["ClusterRole"])
 	assert.Equal(t, 1, kinds["ClusterRoleBinding"])
-	assert.Equal(t, 3, kinds["DeviceClass"], "expected gpu.nvidia.com, mig.nvidia.com and vfio.gpu.nvidia.com")
+	assert.Equal(t, 4, kinds["DeviceClass"], "expected gpu.nvidia.com, mig.nvidia.com, vfio.gpu.nvidia.com and admin.gpu.nvidia.com")
 	assert.Equal(t, 1, kinds["DaemonSet"])
 
 	// DeviceClass apiVersion is injected from discovery, not hardcoded.
@@ -673,8 +676,8 @@ func TestDRADriverRenderComputeDomains(t *testing.T) {
 		kinds[o.GetKind()]++
 		names[o.GetKind()+"/"+o.GetName()] = true
 	}
-	// gpu + mig + vfio + compute-domain-daemon + both channel classes
-	assert.Equal(t, 6, kinds["DeviceClass"])
+	// gpu + mig + vfio + admin + compute-domain-daemon + both channel classes
+	assert.Equal(t, 7, kinds["DeviceClass"])
 	assert.True(t, names["DeviceClass/compute-domain-daemon.nvidia.com"])
 	assert.True(t, names["DeviceClass/compute-domain-default-channel.nvidia.com"])
 	// compute-domain controller Deployment + its SA/RBAC and the daemon SA/RBAC
@@ -820,10 +823,106 @@ func TestGPUClusterSecondSyncUpdatesUnconditionalKinds(t *testing.T) {
 		"ValidatingAdmissionPolicy/resourceslices-policy-nvidia-dra-driver",
 		"ValidatingAdmissionPolicyBinding/resourceslices-policy-nvidia-dra-driver",
 		"Service/nvidia-dcgm-exporter-dra",
-		"ResourceClaimTemplate/nvidia-dcgm-exporter-admin",
 	} {
 		assert.Zero(t, createAttempts[object], "create attempts for %s on the second sync", object)
 		assert.Equal(t, 1, updates[object], "updates to %s on the second sync", object)
+	}
+}
+
+// The API server rejects a change to the spec of a ResourceClaimTemplate, so an
+// upgrade must recreate a template whose spec changed.
+func TestGPUClusterSyncRecreatesChangedClaimTemplates(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	cluster.Spec.DCGM = &nvidiav1.DCGMSpec{Enabled: new(true)}
+	cluster.Spec.DCGMExporter = &nvidiav1.DCGMExporterSpec{}
+
+	earlierTemplate := func(name, request string, mode resourcev1.DeviceAllocationMode, count int64) *resourcev1.ResourceClaimTemplate {
+		return &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-operator"},
+			Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{
+				Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+					Name: request,
+					Exactly: &resourcev1.ExactDeviceRequest{
+						DeviceClassName: "gpu.nvidia.com",
+						AllocationMode:  mode,
+						Count:           count,
+						AdminAccess:     new(true),
+					},
+				}}},
+			}},
+		}
+	}
+
+	rejectSpecChange := interceptor.Funcs{
+		Update: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.UpdateOption) error {
+			if object.GetObjectKind().GroupVersionKind().Kind != "ResourceClaimTemplate" {
+				return wrappedClient.Update(ctx, object, opts...)
+			}
+			current := &resourcev1.ResourceClaimTemplate{}
+			if err := wrappedClient.Get(ctx, client.ObjectKeyFromObject(object), current); err != nil {
+				return err
+			}
+			desiredObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(object)
+			if err != nil {
+				return err
+			}
+			desired := &resourcev1.ResourceClaimTemplate{}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(desiredObj, desired); err != nil {
+				return err
+			}
+			if !equality.Semantic.DeepEqual(current.Spec, desired.Spec) {
+				return apierrors.NewInvalid(schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceClaimTemplate"},
+					object.GetName(), field.ErrorList{field.Invalid(field.NewPath("spec"), desired.Spec, "field is immutable")})
+			}
+			return wrappedClient.Update(ctx, object, opts...)
+		},
+	}
+
+	tests := map[string]struct {
+		newState func(t *testing.T) *configurableState
+		earlier  *resourcev1.ResourceClaimTemplate
+	}{
+		"dcgm": {
+			newState: newTestDCGMState,
+			earlier:  earlierTemplate("nvidia-dcgm-admin", "admin-gpus", resourcev1.DeviceAllocationModeAll, 0),
+		},
+		"dcgm-exporter": {
+			newState: func(t *testing.T) *configurableState { return newTestDCGMExporterState(t, false) },
+			earlier:  earlierTemplate("nvidia-dcgm-exporter-admin", "admin-gpus", resourcev1.DeviceAllocationModeAll, 0),
+		},
+		"dra-validation": {
+			newState: newTestDRAValidationState,
+			earlier:  earlierTemplate("nvidia-dra-validator-gpu", "validation-gpu", resourcev1.DeviceAllocationModeExactCount, 1),
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			deletes := 0
+			funcs := rejectSpecChange
+			funcs.Delete = func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+				if object.GetObjectKind().GroupVersionKind().Kind == "ResourceClaimTemplate" {
+					deletes++
+				}
+				return wrappedClient.Delete(ctx, object, opts...)
+			}
+			fakeClient := newDriverClientWithInterceptors(scheme, funcs, cluster.DeepCopy(), newGPUNode("node", ""), tc.earlier)
+			s := tc.newState(t)
+			s.client, s.scheme = fakeClient, scheme
+
+			for range 2 {
+				_, err := s.Sync(t.Context(), cluster, draSupportedCatalog())
+				require.NoError(t, err)
+			}
+			assert.Equal(t, 1, deletes, "only the first sync recreates the template")
+
+			template := &resourcev1.ResourceClaimTemplate{}
+			require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(tc.earlier), template))
+			require.Len(t, template.Spec.Spec.Devices.Requests, 1)
+			assert.Equal(t, "admin.gpu.nvidia.com", template.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
+		})
 	}
 }
 

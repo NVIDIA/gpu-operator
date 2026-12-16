@@ -5,12 +5,13 @@
 # ClusterPolicy renders a nvidia-operator-validator DaemonSet in the same namespace.
 #
 # Validation chain (each step gates the next):
-#  1. Scheduling gate (implicit): the pod consumes the adminAccess GPU claim, so
-#     it cannot be scheduled/started until the DRA driver is up and can allocate a
-#     GPU on the node -- the device-plugin-validation analog, via a ResourceClaim.
-#  2. gpu-validation initContainer: the claimed GPU is CDI-injected (device nodes +
-#     driver libs, including nvidia-smi); `nvidia-smi -L` enumerating it proves the
-#     DRA driver allocated and injected a working GPU against the current driver.
+#  1. Scheduling gate (implicit): the pod consumes an adminAccess claim on the
+#     node's admin device, so it cannot be scheduled/started until the DRA driver
+#     is up on the node -- the device-plugin-validation analog, via a ResourceClaim.
+#  2. gpu-validation initContainer: the admin device CDI-injects the device nodes
+#     of all GPUs and the driver libs, including nvidia-smi. `nvidia-smi --version`
+#     must succeed, to show that the driver libs were injected. The validator does
+#     not check the GPUs.
 #  3. main container: holds the pod Ready as the success signal.
 apiVersion: apps/v1
 kind: DaemonSet
@@ -68,9 +69,6 @@ spec:
       - name: {{ . }}
       {{- end }}
       {{- end }}
-      # Run only on compute GPU nodes. Passthrough (vfio-pci) GPUs are exposed via
-      # the vfio-gpu device class, not gpu.nvidia.com, so the claim is unsatisfiable
-      # there and the pod would stay Pending (see README: open question 1).
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -112,8 +110,13 @@ spec:
         command:
         - sh
         - -c
-        # nvidia-smi is provided by the gpu.nvidia.com CDI injection, not the image.
-        - nvidia-smi -L
+        - |-
+          echo "Running 'nvidia-smi --version' to check that the DRA driver injected the driver libraries"
+          if ! nvidia-smi --version; then
+            echo "DRA validation failed: 'nvidia-smi --version' did not succeed"
+            exit 1
+          fi
+          echo "DRA validation passed"
         resources:
           claims:
           - name: validation-gpu

@@ -248,7 +248,7 @@ spec:
     - name: gpu-operator-image
       image: ghcr.io/nvidia/gpu-operator:main-latest
     - name: nvidia-dra-driver-image
-      image: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-b1d428c3@sha256:2c17609fcfc9663bdd0d82b2dacca1fc9ec52e4c7577b9f84e8cace0ad5b1e52
+      image: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-67290d61@sha256:6539f3453c6973ad4a042fc31fe35933beff290a3dd640ac9e0b52839c24a12a
     - name: dcgm-exporter-image
       image: nvcr.io/nvidia/k8s/dcgm-exporter:4.9.0@sha256:2490e1dfb5baaee6765ef2841813af7d978bb459a566c22c326a8fc27c64eea9
     - name: dcgm-image
@@ -1161,7 +1161,7 @@ spec:
                   - name: "VALIDATOR_IMAGE"
                     value: "ghcr.io/nvidia/gpu-operator:main-latest"
                   - name: "DRA_DRIVER_IMAGE"
-                    value: "us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-b1d428c3@sha256:2c17609fcfc9663bdd0d82b2dacca1fc9ec52e4c7577b9f84e8cace0ad5b1e52"
+                    value: "us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.6.0-dev-67290d61@sha256:6539f3453c6973ad4a042fc31fe35933beff290a3dd640ac9e0b52839c24a12a"
                   - name: "GFD_IMAGE"
                     value: "nvcr.io/nvidia/k8s-device-plugin:v0.20.2@sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463"
                   - name: "CONTAINER_TOOLKIT_IMAGE"

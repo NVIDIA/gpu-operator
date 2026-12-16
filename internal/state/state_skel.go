@@ -342,6 +342,19 @@ func (s *stateSkel) updateObj(ctx context.Context, obj *unstructured.Unstructure
 	return desired, nil
 }
 
+// recreateObj deletes current and creates obj in its place.
+func (s *stateSkel) recreateObj(ctx context.Context, obj, current *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	reqLogger := log.FromContext(ctx)
+	reqLogger.V(consts.LogLevelInfo).Info("Recreating Object", "Namespace:", obj.GetNamespace(), "Name:", obj.GetName())
+	uid, resourceVersion := current.GetUID(), current.GetResourceVersion()
+	err := s.client.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("failed to delete resource: %w", err)
+	}
+	obj.SetResourceVersion("")
+	return s.createObj(ctx, obj)
+}
+
 // createOrUpdateObjs creates or updates each object in objs that is missing or
 // changed, and returns the latest known state of each. An entry is nil when
 // state is unknown.
@@ -383,11 +396,22 @@ func (s *stateSkel) createOrUpdateObjs(
 			return nil, err
 		}
 
-		upToDate := upToDateCheck(desiredObj.GroupVersionKind().GroupKind())
+		gk := desiredObj.GroupVersionKind().GroupKind()
+		upToDate := upToDateCheck(gk)
 		if upToDate != nil && upToDate(s.client.Scheme(), desiredObj, currentObj) {
 			reqLogger.V(consts.LogLevelDebug).Info("Object is unchanged, so skipping update",
 				"Kind", desiredObj.GetKind(), "Name", desiredObj.GetName())
 			latest[i] = currentObj
+			continue
+		}
+
+		// The API server rejects any change to the spec of a ResourceClaimTemplate.
+		if gk == (schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceClaimTemplate"}) {
+			recreated, err := s.recreateObj(ctx, desiredObj, currentObj)
+			if err != nil {
+				return nil, err
+			}
+			latest[i] = recreated
 			continue
 		}
 
@@ -509,7 +533,6 @@ func upToDateCheck(gk schema.GroupKind) objsync.UpToDateFunc {
 		return objsync.ContentEqual
 	case schema.GroupKind{Group: corev1.GroupName, Kind: "Service"},
 		schema.GroupKind{Group: appsv1.GroupName, Kind: "Deployment"},
-		schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceClaimTemplate"},
 		schema.GroupKind{Group: admissionv1.GroupName, Kind: "ValidatingAdmissionPolicy"},
 		schema.GroupKind{Group: admissionv1.GroupName, Kind: "ValidatingAdmissionPolicyBinding"}:
 		// Update on every pass to revert live edits even when the API server adds defaults.
