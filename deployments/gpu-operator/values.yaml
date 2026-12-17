@@ -666,7 +666,7 @@ draDriver:
   # the image from this staging registry. Allow it or mirror the matching build.
   repository: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia
   image: dra-driver-nvidia-gpu
-  version: v0.6.0-dev-b1d428c3
+  version: v0.6.0-dev-67290d61
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   # featureGates toggles DRA driver feature gates; rendered as FEATURE_GATES.
@@ -674,9 +674,9 @@ draDriver:
   # at startup. A GPU kubeletPlugin.env FEATURE_GATES override must be literal.
   # e.g. featureGates: {MPSSupport: true, NVMLDeviceHealthCheck: true}
   featureGates: {}
-  # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com
-  # capability (the gpus container of the kubelet-plugin DaemonSet). It is
-  # always deployed.
+  # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com /
+  # admin.gpu.nvidia.com capability (the gpus container of the kubelet-plugin
+  # DaemonSet). It is always deployed.
   gpus:
     # kubeletPlugin overrides env/resources for the gpus container.
     # Scheduling is opinionated and not configurable here. All fields are optional:

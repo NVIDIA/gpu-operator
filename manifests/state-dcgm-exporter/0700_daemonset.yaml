@@ -123,6 +123,8 @@ spec:
         # them. Without this the metrics carry no pod, namespace or container label.
         - name: KUBERNETES_ENABLE_DRA
           value: "true"
+        - name: DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH
+          value: "true"
         {{- if .EnablePodLabels }}
         - name: DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS
           value: "true"

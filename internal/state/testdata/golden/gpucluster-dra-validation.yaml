@@ -20,7 +20,7 @@ spec:
           adminAccess: true
           allocationMode: ExactCount
           count: 1
-          deviceClassName: gpu.nvidia.com
+          deviceClassName: admin.gpu.nvidia.com
         name: validation-gpu
 ---
 apiVersion: apps/v1
@@ -81,7 +81,13 @@ spec:
       - command:
         - sh
         - -c
-        - nvidia-smi -L
+        - |-
+          echo "Running 'nvidia-smi --version' to check that the DRA driver injected the driver libraries"
+          if ! nvidia-smi --version; then
+            echo "DRA validation failed: 'nvidia-smi --version' did not succeed"
+            exit 1
+          fi
+          echo "DRA validation passed"
         image: nvcr.io/nvidia/gpu-operator-validator:test
         imagePullPolicy: IfNotPresent
         name: gpu-validation

@@ -45,7 +45,7 @@ spec:
       - exactly:
           adminAccess: true
           allocationMode: All
-          deviceClassName: gpu.nvidia.com
+          deviceClassName: admin.gpu.nvidia.com
         name: admin-gpus
 ---
 apiVersion: apps/v1

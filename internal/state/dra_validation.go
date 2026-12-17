@@ -38,8 +38,8 @@ func NewStateDRAValidation(
 	}
 	return &configurableState{
 		stateSkel: skel,
-		// The validator claims a gpu.nvidia.com device, which the always-deployed gpus
-		// capability of the DRA driver allocates.
+		// The validator claims the admin.gpu.nvidia.com device, which the always-deployed
+		// gpus capability of the DRA driver allocates.
 		isEnabled: func(_ *nvidiav1alpha1.GPUCluster) bool {
 			return true
 		},
