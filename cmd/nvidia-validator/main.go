@@ -49,6 +49,7 @@ import (
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/driver"
+	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/gate"
 	"github.com/NVIDIA/gpu-operator/internal/info"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -232,6 +233,8 @@ const (
 	CCCapableLabelKey = "nvidia.com/cc.capable"
 	// appComponentLabelKey indicates the label key of the component
 	appComponentLabelKey = "app.kubernetes.io/component"
+	// driverDeployLabelKey gates the operator driver DaemonSets on a node
+	driverDeployLabelKey = "nvidia.com/gpu.deploy.driver"
 	// wslNvidiaSMIPath indicates the path to the nvidia-smi binary on WSL
 	wslNvidiaSMIPath = "/usr/lib/wsl/lib/nvidia-smi"
 	// shell indicates what shell to use when invoking commands in a subprocess
@@ -712,15 +715,10 @@ func assertDriverContainerReady(silent bool) error {
 	return runCommand(command, args, silent)
 }
 
-// isDriverManagedByOperator determines if the NVIDIA driver is managed by the GPU Operator.
+// isDriverManagedByOperator determines if the NVIDIA driver on this node is managed by the GPU Operator.
 // We check if at least one driver DaemonSet exists in the operator namespace that is
-// owned by the ClusterPolicy or NVIDIADriver controllers.
-func isDriverManagedByOperator(ctx context.Context) (bool, error) {
-	client, err := getKubeClient()
-	if err != nil {
-		return false, err
-	}
-
+// owned by the ClusterPolicy or NVIDIADriver controllers, and that this node has not opted out of it.
+func isDriverManagedByOperator(ctx context.Context, client kubernetes.Interface, nodeName string) (bool, error) {
 	opts := meta_v1.ListOptions{LabelSelector: labels.Set{appComponentLabelKey: "nvidia-driver"}.AsSelector().String()}
 	dsList, err := client.AppsV1().DaemonSets(namespaceFlag).List(ctx, opts)
 	if err != nil {
@@ -734,15 +732,35 @@ func isDriverManagedByOperator(ctx context.Context) (bool, error) {
 			continue
 		}
 		if strings.HasPrefix(owner.APIVersion, "nvidia.com/") && (owner.Kind == nvidiav1.ClusterPolicyCRDName || owner.Kind == nvidiav1alpha1.NVIDIADriverCRDName) {
-			return true, nil
+			return isDriverDeployedOnNode(ctx, client, nodeName)
 		}
 	}
 
 	return false, nil
 }
 
+// isDriverDeployedOnNode reports whether the operator driver DaemonSets can schedule on the node.
+// They all select nvidia.com/gpu.deploy.driver=true, so a node labelled otherwise (e.g. "false")
+// uses a driver installed by other means even though the DaemonSets exist in the cluster.
+func isDriverDeployedOnNode(ctx context.Context, client kubernetes.Interface, nodeName string) (bool, error) {
+	if nodeName == "" {
+		// Only on manifests that predate NODE_NAME; keep their behaviour.
+		log.Warnf("NODE_NAME is not set, assuming the node runs an operator driver container")
+		return true, nil
+	}
+	// A failed read is returned rather than assumed: the decision is taken once, and the wrong
+	// assumption on a node without a driver container waits forever, while an error restarts the pod.
+	node, err := client.CoreV1().Nodes().Get(ctx, nodeName, meta_v1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("error getting node %s: %w", nodeName, err)
+	}
+	value := node.Labels[driverDeployLabelKey]
+	deployed := gate.ApplierExpected(value)
+	log.Infof("Node label %s=%q, operator driver container expected on this node: %t", driverDeployLabelKey, value, deployed)
+	return deployed, nil
+}
+
 func validateHostDriver(silent bool) error {
-	log.Info("Attempting to validate a pre-installed driver on the host")
 	if fileInfo, err := os.Lstat(filepath.Join("/host", wslNvidiaSMIPath)); err == nil && fileInfo.Size() != 0 {
 		log.Infof("WSL2 system detected, assuming driver is pre-installed")
 		disableDevCharSymlinkCreation = true
@@ -768,11 +786,13 @@ func nvidiaSMIArgs() []string {
 	return nil
 }
 
-func validateDriverContainer(silent bool, driverManagedByOperator bool) error {
+// validateDriverContainer validates the driver under the driver install dir. It reports whether
+// the driver was instead found on the host while waiting.
+func validateDriverContainer(silent bool, driverManagedByOperator bool) (bool, error) {
 	if driverManagedByOperator {
 		log.Infof("Driver is not pre-installed on the host and is managed by GPU Operator. Checking driver container status.")
 		if err := assertDriverContainerReady(silent); err != nil {
-			return fmt.Errorf("error checking driver container status: %w", err)
+			return false, fmt.Errorf("error checking driver container status: %w", err)
 		}
 	}
 
@@ -798,22 +818,57 @@ func validateDriverContainer(silent bool, driverManagedByOperator bool) error {
 		return cmd.Run()
 	}
 
-	for {
+	return waitForDriver(withWaitFlag, sleepIntervalSecondsFlag, func() error {
 		log.Info("Attempting to validate a driver container installation")
-		err := validateDriver(silent)
-		if err != nil {
-			if !withWaitFlag {
-				return fmt.Errorf("error validating driver: %w", err)
-			}
-			log.Warningf("failed to validate the driver, retrying after %d seconds\n", sleepIntervalSecondsFlag)
-			time.Sleep(time.Duration(sleepIntervalSecondsFlag) * time.Second)
-			continue
+		if err := validateDriver(silent); err != nil {
+			return fmt.Errorf("error validating driver: %w", err)
 		}
 		return nil
+	}, hostReprobe(driverManagedByOperator))
+}
+
+// probeHostDriver is the host probe retried while waiting for the driver; tests replace it.
+var probeHostDriver = func() error { return validateHostDriver(true) }
+
+// hostReprobe returns the host probe to retry while waiting for the driver, or nil when not waiting
+// or when an operator driver container is expected on this node: once it loads the kernel modules,
+// the host nvidia-smi can pass before the container is ready, which would skip its additional
+// component checks.
+func hostReprobe(driverManagedByOperator bool) func() error {
+	if driverManagedByOperator || !withWaitFlag {
+		return nil
+	}
+	log.Info("No operator driver container is expected on this node, re-probing the host while waiting")
+	return probeHostDriver
+}
+
+// waitForDriver retries probeDriver until it succeeds. When probeHost is set, it is tried after
+// each failed attempt, and waitForDriver reports whether the driver was found on the host.
+func waitForDriver(wait bool, intervalSeconds int, probeDriver, probeHost func() error) (bool, error) {
+	for {
+		err := probeDriver()
+		if err == nil {
+			return false, nil
+		}
+		if !wait {
+			return false, err
+		}
+		log.Warningf("failed to validate the driver, retrying after %d seconds\n", intervalSeconds)
+		time.Sleep(time.Duration(intervalSeconds) * time.Second)
+
+		if probeHost == nil {
+			continue
+		}
+		hostErr := probeHost()
+		if hostErr == nil {
+			return true, nil
+		}
+		log.Infof("No pre-installed driver detected on the host yet: %v", hostErr)
 	}
 }
 
 func (d *Driver) runValidation(silent bool) (driverInfo, error) {
+	log.Info("Attempting to validate a pre-installed driver on the host")
 	err := validateHostDriver(silent)
 	if err == nil {
 		log.Info("Detected a pre-installed driver on the host")
@@ -824,14 +879,22 @@ func (d *Driver) runValidation(silent bool) (driverInfo, error) {
 
 	log.Info("Validating containerized driver installation")
 
-	driverManagedByOperator, err := isDriverManagedByOperator(d.ctx)
+	client, err := getKubeClient()
+	if err != nil {
+		return driverInfo{}, fmt.Errorf("error checking if driver is managed by GPU Operator: %w", err)
+	}
+	driverManagedByOperator, err := isDriverManagedByOperator(d.ctx, client, nodeNameFlag)
 	if err != nil {
 		return driverInfo{}, fmt.Errorf("error checking if driver is managed by GPU Operator: %w", err)
 	}
 
-	err = validateDriverContainer(silent, driverManagedByOperator)
+	hostDriver, err := validateDriverContainer(silent, driverManagedByOperator)
 	if err != nil {
 		return driverInfo{}, err
+	}
+	if hostDriver {
+		log.Info("Detected a pre-installed driver on the host")
+		return getDriverInfo(true, hostRootFlag, hostRootFlag, "/host"), nil
 	}
 
 	if driverManagedByOperator {

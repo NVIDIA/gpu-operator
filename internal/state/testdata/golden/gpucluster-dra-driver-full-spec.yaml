@@ -712,6 +712,10 @@ spec:
         env:
         - name: COMPONENT
           value: driver
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
         - name: WITH_WAIT
           value: "true"
         - name: DRIVER_VALIDATION_SKIP_GPU_INIT

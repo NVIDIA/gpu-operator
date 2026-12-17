@@ -35,6 +35,10 @@ spec:
               value: "true"
             - name: COMPONENT
               value: driver
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
             - name: OPERATOR_NAMESPACE
               valueFrom:
                 fieldRef:
