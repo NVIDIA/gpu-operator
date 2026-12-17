@@ -19,6 +19,7 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"text/template"
 
@@ -128,6 +129,61 @@ func (s *stateSkel) syncObjects(ctx context.Context, owner metav1.Object, objs [
 		return SyncStateNotReady, fmt.Errorf("failed to get sync state: %w", err)
 	}
 	return syncState, nil
+}
+
+// deleteStaleObjects deletes the objects of kind gk that have the state label and are not
+// in objs. It uses the API version and namespace of the rendered objects of that kind, and
+// does nothing if objs has no object of that kind. It tries to delete every stale object, and
+// returns the errors of the deletes that failed.
+func (s *stateSkel) deleteStaleObjects(ctx context.Context, gk schema.GroupKind, objs []*unstructured.Unstructured) error {
+	var rendered *unstructured.Unstructured
+	names := map[string]bool{}
+	for _, obj := range objs {
+		if obj.GroupVersionKind().GroupKind() == gk {
+			rendered = obj
+			names[obj.GetName()] = true
+		}
+	}
+	if rendered == nil {
+		return nil
+	}
+
+	gvk := rendered.GroupVersionKind()
+	// The client reads unstructured objects from the API server and typed objects from the
+	// informer cache, so list typed objects when the scheme knows the kind.
+	list, ok := s.newTypedList(gvk)
+	if !ok {
+		u := &unstructured.UnstructuredList{}
+		u.SetGroupVersionKind(gvk)
+		list = u
+	}
+	listOpts := []client.ListOption{client.MatchingLabels{consts.StateLabel: s.name}}
+	if rendered.GetNamespace() != "" {
+		listOpts = append(listOpts, client.InNamespace(rendered.GetNamespace()))
+	}
+	if err := s.client.List(ctx, list, listOpts...); err != nil {
+		return fmt.Errorf("failed to list %s objects: %w", gk.Kind, err)
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		return fmt.Errorf("failed to read the %s list: %w", gk.Kind, err)
+	}
+	var errs []error
+	for _, item := range items {
+		obj, ok := item.(client.Object)
+		if !ok {
+			return fmt.Errorf("unexpected %T in the %s list", item, gk.Kind)
+		}
+		if names[obj.GetName()] || obj.GetDeletionTimestamp() != nil {
+			continue
+		}
+		log.FromContext(ctx).V(consts.LogLevelInfo).Info("Deleting stale object", "Kind:", gk.Kind,
+			"Namespace:", obj.GetNamespace(), "Name:", obj.GetName())
+		if err := s.client.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("failed to delete %s %s/%s: %w", gk.Kind, obj.GetNamespace(), obj.GetName(), err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func getSupportedGVKs() []schema.GroupVersionKind {
@@ -282,6 +338,16 @@ func (s *stateSkel) newTypedObject(gvk schema.GroupVersionKind) (client.Object, 
 	return typed, ok
 }
 
+// newTypedList returns an empty typed list for the kind gvk, if the scheme knows it.
+func (s *stateSkel) newTypedList(gvk schema.GroupVersionKind) (client.ObjectList, bool) {
+	obj, err := s.client.Scheme().New(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	if err != nil {
+		return nil, false
+	}
+	list, ok := obj.(client.ObjectList)
+	return list, ok
+}
+
 // getTypedObj reads the object into typed and copies the result into out.
 func (s *stateSkel) getTypedObj(ctx context.Context, key types.NamespacedName, typed client.Object, out *unstructured.Unstructured) error {
 	if err := s.client.Get(ctx, key, typed); err != nil {
@@ -342,19 +408,6 @@ func (s *stateSkel) updateObj(ctx context.Context, obj *unstructured.Unstructure
 	return desired, nil
 }
 
-// recreateObj deletes current and creates obj in its place.
-func (s *stateSkel) recreateObj(ctx context.Context, obj, current *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	reqLogger := log.FromContext(ctx)
-	reqLogger.V(consts.LogLevelInfo).Info("Recreating Object", "Namespace:", obj.GetNamespace(), "Name:", obj.GetName())
-	uid, resourceVersion := current.GetUID(), current.GetResourceVersion()
-	err := s.client.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &resourceVersion})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("failed to delete resource: %w", err)
-	}
-	obj.SetResourceVersion("")
-	return s.createObj(ctx, obj)
-}
-
 // createOrUpdateObjs creates or updates each object in objs that is missing or
 // changed, and returns the latest known state of each. An entry is nil when
 // state is unknown.
@@ -402,16 +455,6 @@ func (s *stateSkel) createOrUpdateObjs(
 			reqLogger.V(consts.LogLevelDebug).Info("Object is unchanged, so skipping update",
 				"Kind", desiredObj.GetKind(), "Name", desiredObj.GetName())
 			latest[i] = currentObj
-			continue
-		}
-
-		// The API server rejects any change to the spec of a ResourceClaimTemplate.
-		if gk == (schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceClaimTemplate"}) {
-			recreated, err := s.recreateObj(ctx, desiredObj, currentObj)
-			if err != nil {
-				return nil, err
-			}
-			latest[i] = recreated
 			continue
 		}
 

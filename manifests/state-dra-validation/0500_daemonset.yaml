@@ -100,6 +100,7 @@ spec:
       {{- end }}
       resourceClaims:
       - name: validation-gpu
+        # The operator appends "-<hash of the template spec>" to this name.
         resourceClaimTemplateName: nvidia-dra-validator-gpu
       initContainers:
       - name: gpu-validation

@@ -49,7 +49,18 @@ type configurableState struct {
 	// image path and DRA apiVersion. It receives ctx and the skeleton so operands that
 	// need the client or logging (e.g. dcgm-exporter's ServiceMonitor CRD probe) can use them.
 	buildRenderData func(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error)
+
+	// beforeSync changes the rendered objects before the operator creates or updates them.
+	// It may be nil.
+	beforeSync syncHook
+
+	// afterSyncReady runs after the sync when all objects of the state are ready. It may
+	// be nil.
+	afterSyncReady syncHook
 }
+
+// syncHook runs on the rendered objects of a configurableState.
+type syncHook func(ctx context.Context, s *configurableState, objs []*unstructured.Unstructured) error
 
 var _ State = (*configurableState)(nil)
 
@@ -68,7 +79,19 @@ func (s *configurableState) Sync(ctx context.Context, customResource any, infoCa
 		return s.handleStateObjectsDeletion(ctx)
 	}
 
-	return s.syncObjects(ctx, cr, objs)
+	if s.beforeSync != nil {
+		if err := s.beforeSync(ctx, s, objs); err != nil {
+			return SyncStateNotReady, fmt.Errorf("failed to prepare objects: %w", err)
+		}
+	}
+	syncState, err := s.syncObjects(ctx, cr, objs)
+	if err != nil || syncState != SyncStateReady || s.afterSyncReady == nil {
+		return syncState, err
+	}
+	if err := s.afterSyncReady(ctx, s, objs); err != nil {
+		return SyncStateNotReady, fmt.Errorf("failed to clean up objects: %w", err)
+	}
+	return syncState, nil
 }
 
 func (s *configurableState) GetWatchSources(mgr ctrlManager) map[string]SyncingSource {

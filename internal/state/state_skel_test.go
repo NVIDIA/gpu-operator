@@ -213,6 +213,42 @@ func TestUpdateObj(t *testing.T) {
 	require.ErrorContains(t, err, "failed to update resource")
 }
 
+// deleteStaleObjects tries every stale object and returns the errors of the failed deletes,
+// so that the caller decides what a failed delete means.
+func TestDeleteStaleObjectsReturnsDeleteErrors(t *testing.T) {
+	labeled := func(name string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "test-ns",
+			Labels:    map[string]string{consts.StateLabel: "test-state"},
+		}}
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(skelTestScheme(t)).
+		WithObjects(labeled("current"), labeled("stale-failing"), labeled("stale-other")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if obj.GetName() == "stale-failing" {
+					return fmt.Errorf("injected delete error")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+	skel := newTestSkel(t, fakeClient)
+
+	err := skel.deleteStaleObjects(context.Background(), schema.GroupKind{Kind: "ConfigMap"},
+		[]*unstructured.Unstructured{newConfigMapUnstructured("current", "test-ns")})
+	require.ErrorContains(t, err, "stale-failing")
+
+	for name, wantFound := range map[string]bool{"current": true, "stale-failing": true, "stale-other": false} {
+		err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-ns", Name: name}, &corev1.ConfigMap{})
+		if wantFound {
+			assert.NoError(t, err, "%s stays", name)
+		} else {
+			assert.True(t, apierrors.IsNotFound(err), "%s is deleted, got %v", name, err)
+		}
+	}
+}
+
 func TestAddStateSpecificLabels(t *testing.T) {
 	skel := newTestSkel(t, fake.NewClientBuilder().WithScheme(skelTestScheme(t)).Build())
 	configMap := newConfigMapUnstructured("cm", "test-ns")

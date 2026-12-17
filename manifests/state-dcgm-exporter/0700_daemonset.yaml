@@ -86,6 +86,7 @@ spec:
       {{- end }}
       resourceClaims:
       - name: admin-gpus
+        # The operator appends "-<hash of the template spec>" to this name.
         resourceClaimTemplateName: nvidia-dcgm-exporter-admin
       containers:
       - name: nvidia-dcgm-exporter-dra

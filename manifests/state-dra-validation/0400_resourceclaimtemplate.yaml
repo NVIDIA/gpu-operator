@@ -3,6 +3,8 @@
 apiVersion: {{ .ResourceClaimAPIVersion }}
 kind: ResourceClaimTemplate
 metadata:
+  # The operator appends "-<hash of spec>" to this name and to the DaemonSet's
+  # resourceClaimTemplateName, because the API server rejects changes to the spec.
   name: nvidia-dra-validator-gpu
   namespace: {{ .Namespace }}
 spec:

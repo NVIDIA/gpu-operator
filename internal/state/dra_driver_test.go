@@ -43,6 +43,7 @@ import (
 
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/decision"
 )
 
@@ -830,8 +831,8 @@ func TestGPUClusterSecondSyncUpdatesUnconditionalKinds(t *testing.T) {
 }
 
 // The API server rejects a change to the spec of a ResourceClaimTemplate, so an
-// upgrade must recreate a template whose spec changed.
-func TestGPUClusterSyncRecreatesChangedClaimTemplates(t *testing.T) {
+// upgrade must create a new template for a changed spec and delete the earlier one.
+func TestGPUClusterSyncReplacesChangedClaimTemplates(t *testing.T) {
 	scheme := driverTestScheme(t)
 	require.NoError(t, resourcev1.AddToScheme(scheme))
 	cluster := sampleGPUCluster()
@@ -903,27 +904,87 @@ func TestGPUClusterSyncRecreatesChangedClaimTemplates(t *testing.T) {
 			deletes := 0
 			funcs := rejectSpecChange
 			funcs.Delete = func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
-				if object.GetObjectKind().GroupVersionKind().Kind == "ResourceClaimTemplate" {
+				// A typed object from a list has an empty TypeMeta, so also check the Go type.
+				if _, ok := object.(*resourcev1.ResourceClaimTemplate); ok || object.GetObjectKind().GroupVersionKind().Kind == "ResourceClaimTemplate" {
 					deletes++
 				}
 				return wrappedClient.Delete(ctx, object, opts...)
 			}
-			fakeClient := newDriverClientWithInterceptors(scheme, funcs, cluster.DeepCopy(), newGPUNode("node", ""), tc.earlier)
+			unstructuredTemplateLists := 0
+			funcs.List = func(ctx context.Context, wrappedClient client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if u, ok := list.(*unstructured.UnstructuredList); ok && u.GroupVersionKind().Kind == "ResourceClaimTemplate" {
+					unstructuredTemplateLists++
+				}
+				return wrappedClient.List(ctx, list, opts...)
+			}
 			s := tc.newState(t)
+			tc.earlier.Labels = map[string]string{consts.StateLabel: s.Name()}
+			fakeClient := newDriverClientWithInterceptors(scheme, funcs, cluster.DeepCopy(), newGPUNode("node", ""), tc.earlier)
 			s.client, s.scheme = fakeClient, scheme
 
 			for range 2 {
 				_, err := s.Sync(t.Context(), cluster, draSupportedCatalog())
 				require.NoError(t, err)
 			}
-			assert.Equal(t, 1, deletes, "only the first sync recreates the template")
+			assert.Equal(t, 1, deletes, "only the first sync deletes the earlier template")
+			assert.Zero(t, unstructuredTemplateLists, "the cleanup lists typed templates, which the client reads from the cache")
+			err := fakeClient.Get(t.Context(), client.ObjectKeyFromObject(tc.earlier), &resourcev1.ResourceClaimTemplate{})
+			assert.True(t, apierrors.IsNotFound(err), "the earlier template is deleted, got %v", err)
 
-			template := &resourcev1.ResourceClaimTemplate{}
-			require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(tc.earlier), template))
+			templates := &resourcev1.ResourceClaimTemplateList{}
+			require.NoError(t, fakeClient.List(t.Context(), templates, client.InNamespace("test-operator")))
+			require.Len(t, templates.Items, 1)
+			template := templates.Items[0]
+			assert.True(t, strings.HasPrefix(template.Name, tc.earlier.Name+"-"), "template name %q", template.Name)
 			require.Len(t, template.Spec.Spec.Devices.Requests, 1)
 			assert.Equal(t, "admin.gpu.nvidia.com", template.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName)
+
+			daemonSets := &appsv1.DaemonSetList{}
+			require.NoError(t, fakeClient.List(t.Context(), daemonSets, client.InNamespace("test-operator")))
+			require.Len(t, daemonSets.Items, 1)
+			podClaims := daemonSets.Items[0].Spec.Template.Spec.ResourceClaims
+			require.Len(t, podClaims, 1)
+			require.NotNil(t, podClaims[0].ResourceClaimTemplateName)
+			assert.Equal(t, template.Name, *podClaims[0].ResourceClaimTemplateName)
 		})
 	}
+}
+
+// The claim template hook only logs a failed delete of a stale template, so the sync does
+// not fail, and the other stale templates are still deleted.
+func TestGPUClusterSyncContinuesAfterStaleClaimTemplateDeleteError(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	s := newTestDRAValidationState(t)
+
+	staleTemplate := func(name string) *resourcev1.ResourceClaimTemplate {
+		return &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "test-operator",
+			Labels:    map[string]string{consts.StateLabel: s.Name()},
+		}}
+	}
+	failing, other := staleTemplate("stale-failing"), staleTemplate("stale-other")
+	failDelete := interceptor.Funcs{
+		Delete: func(ctx context.Context, wrappedClient client.WithWatch, object client.Object, opts ...client.DeleteOption) error {
+			if object.GetName() == failing.Name {
+				return apierrors.NewServiceUnavailable("delete failed")
+			}
+			return wrappedClient.Delete(ctx, object, opts...)
+		},
+	}
+	fakeClient := newDriverClientWithInterceptors(scheme, failDelete, cluster.DeepCopy(), newGPUNode("node", ""), failing, other)
+	s.client, s.scheme = fakeClient, scheme
+
+	syncState, err := s.Sync(t.Context(), cluster, draSupportedCatalog())
+	require.NoError(t, err)
+	assert.Equal(t, SyncState(SyncStateReady), syncState)
+	require.NoError(t, fakeClient.Get(t.Context(), client.ObjectKeyFromObject(failing), &resourcev1.ResourceClaimTemplate{}),
+		"the template whose delete failed stays")
+	err = fakeClient.Get(t.Context(), client.ObjectKeyFromObject(other), &resourcev1.ResourceClaimTemplate{})
+	assert.True(t, apierrors.IsNotFound(err), "the other stale template is deleted, got %v", err)
 }
 
 func TestDRADriverComputeDomainsContainerAndController(t *testing.T) {

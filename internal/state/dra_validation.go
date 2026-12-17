@@ -47,6 +47,8 @@ func NewStateDRAValidation(
 		// so it has no per-CR image overrides and relies solely on VALIDATOR_IMAGE.
 		imageEnvName:    draValidatorImageEnvName,
 		buildRenderData: buildValidatorRenderData,
+		beforeSync:      useClaimTemplateSpecHash,
+		afterSyncReady:  deleteStaleClaimTemplates,
 	}, nil
 }
 

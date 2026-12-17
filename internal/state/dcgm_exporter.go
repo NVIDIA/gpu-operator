@@ -68,6 +68,8 @@ func NewStateDCGMExporter(
 		},
 		imageEnvName:    dcgmExporterImageEnvName,
 		buildRenderData: buildDCGMExporterRenderData,
+		beforeSync:      useClaimTemplateSpecHash,
+		afterSyncReady:  deleteStaleClaimTemplates,
 	}, nil
 }
 

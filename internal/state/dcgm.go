@@ -51,6 +51,8 @@ func NewStateDCGM(
 		},
 		imageEnvName:    dcgmImageEnvName,
 		buildRenderData: buildDCGMRenderData,
+		beforeSync:      useClaimTemplateSpecHash,
+		afterSyncReady:  deleteStaleClaimTemplates,
 	}, nil
 }
 
