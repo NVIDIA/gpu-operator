@@ -46,14 +46,15 @@ daemonsets:
   - key: nvidia.com/gpu
     operator: Exists
     effect: NoSchedule
-  # configuration for controlling update strategy("OnDelete" or "RollingUpdate") of GPU Operands
-  # note that driver Daemonset is always set with OnDelete to avoid unintended disruptions
+  # updateStrategy controls operand rollouts. The NVIDIA driver always uses OnDelete.
   updateStrategy: "RollingUpdate"
-  # configuration for controlling rolling update of GPU Operands
+  # maxUnavailable is a positive count ("1") or a percentage from 1% to 100% ("25%"); other
+  # values fail the reconcile. Leave it empty to keep each DaemonSet's default: 100% for the
+  # GPUCluster DRA kubelet plugin and validator, and 1 for the others. Upgrades with
+  # --reuse-values keep the former default "1", which rolls the DRA plugin and validator one
+  # Pod at a time; clear it to keep their default.
   rollingUpdate:
-    # maximum number of nodes to simultaneously apply pod updates on.
-    # can be specified either as number or percentage of nodes. Default 1.
-    maxUnavailable: "1"
+    maxUnavailable: ""
   # Optional: pod-level security context applied to ALL operand DaemonSets.
   # Example (SELinux):
   # podSecurityContext:

@@ -46,23 +46,30 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 	}
 }
 
-// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
-func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+// helmTemplate renders the chart in the gpu-operator namespace and returns its YAML documents.
+// It reports DRA as served, which only the GPUCluster checks read.
+func helmTemplate(t *testing.T, values string) []string {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm binary not found in PATH")
 	}
 
-	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator", "--values", "-")
+	cmd := exec.Command("helm", "template", "gpu-operator", ".", "--namespace", "gpu-operator",
+		"--api-versions", "resource.k8s.io/v1/DeviceClass", "--values", "-")
 	cmd.Stdin = strings.NewReader(values)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, stderr.String())
+	return strings.Split(string(out), "\n---\n")
+}
 
+// renderChart returns the operator Deployment and, if rendered, its PodDisruptionBudget.
+func renderChart(t *testing.T, values string) (*appsv1.Deployment, *policyv1.PodDisruptionBudget) {
+	t.Helper()
 	var deployment *appsv1.Deployment
 	var pdb *policyv1.PodDisruptionBudget
-	for doc := range strings.SplitSeq(string(out), "\n---\n") {
+	for _, doc := range helmTemplate(t, values) {
 		var meta metav1.PartialObjectMetadata
 		require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
 		if meta.Name != "gpu-operator" {
@@ -180,5 +187,49 @@ operator:
 			deployment, pdb := renderChart(t, tc.values)
 			tc.check(t, deployment, pdb)
 		})
+	}
+}
+
+// TestDaemonSetRollingUpdateValues checks the default and numeric Helm override in both CRs.
+func TestDaemonSetRollingUpdateValues(t *testing.T) {
+	testCases := map[string]struct {
+		values string
+		// want is the maxUnavailable string the CR must carry; a bare 2 would fail the CRD.
+		want string
+	}{
+		"default":    {want: ""},
+		"count":      {values: "daemonsets: {rollingUpdate: {maxUnavailable: 2}}", want: "2"},
+		"percentage": {values: "daemonsets: {rollingUpdate: {maxUnavailable: '25%'}}", want: "25%"},
+	}
+
+	for _, kind := range []string{"ClusterPolicy", "GPUCluster"} {
+		for name, tc := range testCases {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				values := "clusterPolicy: {deployCR: true}\n"
+				if kind == "GPUCluster" {
+					values = "clusterPolicy: {deployCR: false}\ngpuCluster: {deployCR: true}\ndriver: {nvidiaDriverCRD: {enabled: true}}\n"
+				}
+				values += tc.values + "\n"
+
+				matches := 0
+				for _, doc := range helmTemplate(t, values) {
+					var cr struct {
+						metav1.TypeMeta
+						Spec struct {
+							Daemonsets struct {
+								RollingUpdate struct{ MaxUnavailable any }
+							}
+						}
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &cr))
+					if cr.Kind != kind {
+						continue
+					}
+					require.Equal(t, tc.want, cr.Spec.Daemonsets.RollingUpdate.MaxUnavailable)
+					matches++
+				}
+				require.Equal(t, 1, matches)
+			})
+		}
 	}
 }
