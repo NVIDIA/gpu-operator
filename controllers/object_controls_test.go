@@ -982,8 +982,13 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 	if spec.args != nil {
 		require.Equal(t, spec.args, mainCtr.Args, "unexpected Args")
 	}
+	// setContainerEnv replaces earlier entries with the same name.
+	expectedEnv := make(map[string]string)
 	for _, env := range spec.env {
-		require.Contains(t, mainCtr.Env, corev1.EnvVar{Name: env.Name, Value: env.Value}, "env var not present")
+		expectedEnv[env.Name] = env.Value
+	}
+	for name, value := range expectedEnv {
+		require.Contains(t, mainCtr.Env, corev1.EnvVar{Name: name, Value: value}, "env var not present")
 	}
 	// TODO: implement checks for other common fields (i.e. Resources, securityContext, Tolerations, etc.)
 
@@ -1822,6 +1827,13 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
 		}
+	case "metadata-overrides":
+		cp.Spec.DCGMExporter.EnablePodUID = new(true)
+		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "false"},
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "false"},
+		}
 	case "configmap-data-env":
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "gpu-operator:custom-metrics"},
@@ -1870,6 +1882,11 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 		}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
+	case "metadata-overrides":
+		output["env"] = map[string]string{
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS": "false",
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID":    "false",
+		}
 	case "configmap-data-env":
 		output["env"] = map[string]string{
 			"DCGM_EXPORTER_CONFIGMAP_DATA": "gpu-operator:custom-metrics",
@@ -1914,6 +1931,11 @@ func TestDCGMExporter(t *testing.T) {
 			"PodLabelsViaEnv",
 			getDCGMExporterTestInput("pod-labels-env"),
 			getDCGMExporterTestOutput("pod-labels-env"),
+		},
+		{
+			"MetadataOverrides",
+			getDCGMExporterTestInput("metadata-overrides"),
+			getDCGMExporterTestOutput("metadata-overrides"),
 		},
 		{
 			"ConfigMapDataViaEnv",
