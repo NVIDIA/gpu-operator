@@ -18,10 +18,16 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"strings"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,7 +50,21 @@ const (
 	dcgmExporterCustomCollectors      = "/etc/dcgm-exporter/dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
+	dcgmExporterServiceMonitorName    = "nvidia-dcgm-exporter-dra"
 )
+
+var serviceMonitorGVK = schema.GroupVersionKind{
+	Group: "monitoring.coreos.com", Version: "v1", Kind: "ServiceMonitor",
+}
+
+// dcgmExporterState deletes the exporter ServiceMonitor that this GPUCluster owns once
+// spec.dcgmExporter.serviceMonitor turns it off. configurableState only creates and updates
+// the objects it renders, so it never removes one that stops being rendered.
+type dcgmExporterState struct {
+	*configurableState
+}
+
+var _ State = (*dcgmExporterState)(nil)
 
 func NewStateDCGMExporter(
 	k8sClient client.Client,
@@ -57,7 +77,7 @@ func NewStateDCGMExporter(
 	if err != nil {
 		return nil, err
 	}
-	return &configurableState{
+	return &dcgmExporterState{configurableState: &configurableState{
 		stateSkel: skel,
 		isEnabled: func(cr *nvidiav1alpha1.GPUCluster) bool {
 			return cr.Spec.DCGMExporter != nil && cr.Spec.DCGMExporter.IsEnabled()
@@ -68,7 +88,68 @@ func NewStateDCGMExporter(
 		},
 		imageEnvName:    dcgmExporterImageEnvName,
 		buildRenderData: buildDCGMExporterRenderData,
-	}, nil
+	}}, nil
+}
+
+// Sync applies the rendered exporter objects, then deletes the ServiceMonitor this
+// GPUCluster owns if the spec no longer enables it.
+func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {
+	syncState, err := s.configurableState.Sync(ctx, customResource, infoCatalog)
+	if err != nil {
+		return syncState, err
+	}
+
+	cr := customResource.(*nvidiav1alpha1.GPUCluster)
+	if !s.isEnabled(cr) {
+		return syncState, nil
+	}
+	if monitor := cr.Spec.DCGMExporter.ServiceMonitor; monitor != nil && monitor.IsEnabled() {
+		return syncState, nil
+	}
+
+	if err := s.deleteOwnedServiceMonitor(ctx, cr); err != nil {
+		// Recheck ownership on the next reconcile before reporting cleanup complete.
+		if apierrors.IsConflict(err) {
+			return SyncStateNotReady, nil
+		}
+		return SyncStateNotReady, fmt.Errorf("failed to remove disabled dcgm-exporter ServiceMonitor: %w", err)
+	}
+	return syncState, nil
+}
+
+// deleteOwnedServiceMonitor deletes the exporter ServiceMonitor when this GPUCluster
+// controls it, and leaves one created by anyone else.
+func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner *nvidiav1alpha1.GPUCluster) error {
+	// This runs on every reconcile of a default install, where the ServiceMonitor is off and
+	// the Prometheus Operator may be absent. The cache watches this CRD by name, so the Get
+	// is cheap; a RESTMapper lookup like serviceMonitorCRDServed would repeat API discovery
+	// each time the kind is not served. Rendering keeps that lookup because it runs only
+	// when the user turns the ServiceMonitor on.
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := s.client.Get(ctx, client.ObjectKey{Name: consts.ServiceMonitorCRDName}, crd); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(serviceMonitorGVK)
+	monitor.SetNamespace(s.namespace)
+	monitor.SetName(dcgmExporterServiceMonitorName)
+	if err := s.getObj(ctx, monitor); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil
+		}
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(monitor, owner) {
+		return nil
+	}
+
+	log.FromContext(ctx).V(consts.LogLevelInfo).Info("Deleting disabled ServiceMonitor",
+		"Namespace", monitor.GetNamespace(), "Name", monitor.GetName())
+	// Ownership can change without changing the UID. Delete only the version we checked.
+	uid, version := monitor.GetUID(), monitor.GetResourceVersion()
+	err := s.client.Delete(ctx, monitor, client.Preconditions{UID: &uid, ResourceVersion: &version})
+	return client.IgnoreNotFound(err)
 }
 
 func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *nvidiav1alpha1.GPUCluster, imagePath, apiVersion, openshiftVersion string) (any, error) {
@@ -102,8 +183,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 
 	// Skip the ServiceMonitor when its CRD is absent so a default install without the
 	// Prometheus Operator does not fail (matches the ClusterPolicy path).
-	serviceMonitorEnabled := spec.ServiceMonitor != nil &&
-		spec.ServiceMonitor.Enabled != nil && *spec.ServiceMonitor.Enabled
+	serviceMonitorEnabled := spec.ServiceMonitor != nil && spec.ServiceMonitor.IsEnabled()
 	if serviceMonitorEnabled && !serviceMonitorCRDServed(s.client) {
 		log.FromContext(ctx).V(consts.LogLevelInfo).Info(
 			"ServiceMonitor CRD not served; skipping dcgm-exporter ServiceMonitor creation")
@@ -140,6 +220,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
+		ServiceMonitorName:           dcgmExporterServiceMonitorName,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,
 		ServiceType:                  serviceType,
@@ -151,6 +232,6 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 // ServiceMonitor kind (i.e. the Prometheus Operator CRDs are installed).
 func serviceMonitorCRDServed(k8sClient client.Client) bool {
 	_, err := k8sClient.RESTMapper().RESTMapping(
-		schema.GroupKind{Group: "monitoring.coreos.com", Kind: "ServiceMonitor"}, "v1")
+		serviceMonitorGVK.GroupKind(), serviceMonitorGVK.Version)
 	return err == nil
 }
