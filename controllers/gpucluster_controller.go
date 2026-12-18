@@ -67,6 +67,7 @@ type GPUClusterReconciler struct {
 	OperatorMetrics *OperatorMetrics
 	DefaultStack    string
 
+	draManifestDir   string
 	stateManager     state.Manager
 	conditionUpdater conditions.Updater
 	recorder         events.EventRecorder
@@ -129,6 +130,11 @@ func (r *GPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.PrerequisiteNotMet, msg); condErr != nil {
 			logger.Error(condErr, "failed to set condition")
 		}
+		if draNonRootConflict(instance) {
+			if err := state.SyncDRAAdmission(ctx, r.Client, r.Namespace, r.draManifestDir, instance); err != nil {
+				return ctrl.Result{}, fmt.Errorf("repair DRA ResourceSlice admission: %w", err)
+			}
+		}
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 
@@ -180,11 +186,15 @@ func (r *GPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: time.Minute}, nil
 }
 
+func draNonRootConflict(gc *nvidiav1alpha1.GPUCluster) bool {
+	security := gc.Spec.Daemonsets.PodSecurityContext
+	return security != nil && security.RunAsNonRoot != nil && *security.RunAsNonRoot
+}
+
 // Keep workload checks out of validateDRAPrerequisites. Node placement also
 // uses it and would withdraw working DRA plugins on a configuration error.
 func validateGPUClusterPrerequisites(cp *gpuv1.ClusterPolicy, gc *nvidiav1alpha1.GPUCluster) error {
-	security := gc.Spec.Daemonsets.PodSecurityContext
-	if security != nil && security.RunAsNonRoot != nil && *security.RunAsNonRoot {
+	if draNonRootConflict(gc) {
 		return errors.New("the DRA kubelet plugin needs root for its init containers. " +
 			"Remove spec.daemonsets.podSecurityContext.runAsNonRoot or set it to false")
 	}
@@ -350,6 +360,7 @@ func (r *GPUClusterReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Ma
 		return fmt.Errorf("error creating state manager: %w", err)
 	}
 	r.stateManager = stateManager
+	r.draManifestDir = state.DRADriverManifestDir
 
 	r.conditionUpdater = conditions.NewGPUClusterUpdater(mgr.GetClient())
 	r.recorder = mgr.GetEventRecorder("nvidia-gpu-operator")

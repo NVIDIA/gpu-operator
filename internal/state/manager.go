@@ -137,6 +137,9 @@ func newNVIDIADriverStates(k8sClient client.Client, namespace string, scheme *ru
 }
 
 // newGPUClusterStates returns the states reconciled for a GPUCluster.
+// DRADriverManifestDir contains the plugin and its ResourceSlice admission controls.
+const DRADriverManifestDir = "/opt/gpu-operator/manifests/state-dra-driver"
+
 func newGPUClusterStates(k8sClient client.Client, namespace string, scheme *runtime.Scheme) ([]State, error) {
 	operands := []struct {
 		name        string
@@ -147,7 +150,7 @@ func newGPUClusterStates(k8sClient client.Client, namespace string, scheme *runt
 		// plugin's gpu-config init container doesn't wait when the manager's
 		// DaemonSet doesn't exist.
 		{"GPU configuration manager", "/opt/gpu-operator/manifests/state-gpu-config-manager", NewStateGPUConfigManager},
-		{"DRA driver", "/opt/gpu-operator/manifests/state-dra-driver", NewStateDRADriver},
+		{"DRA driver", DRADriverManifestDir, NewStateDRADriver},
 		{"DCGM", "/opt/gpu-operator/manifests/state-dcgm", NewStateDCGM},
 		{"DCGM Exporter", "/opt/gpu-operator/manifests/state-dcgm-exporter", NewStateDCGMExporter},
 		{"DRA validator", "/opt/gpu-operator/manifests/state-dra-validation", NewStateDRAValidation},

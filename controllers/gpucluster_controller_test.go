@@ -71,6 +71,7 @@ func newGPUClusterReconciler(t *testing.T, objs ...client.Object) (*GPUClusterRe
 		Client:           c,
 		Scheme:           scheme,
 		Namespace:        "test-namespace",
+		draManifestDir:   "../manifests/state-dra-driver",
 		stateManager:     &fakeStateManager{results: state.Results{Status: state.SyncStateReady}},
 		conditionUpdater: &FakeConditionUpdater{},
 		recorder:         events.NewFakeRecorder(100),
@@ -158,8 +159,17 @@ func TestGPUClusterReconcilePreservesPluginOnNonRootConflict(t *testing.T) {
 	require.Contains(t, problem.Message, "spec.daemonsets.podSecurityContext.runAsNonRoot")
 	require.Contains(t, problem.Message, "root")
 
-	_, eligible := allocationEligibility(nil, current)
-	require.True(t, eligible, "existing DRA nodes must keep their placement")
+	key := client.ObjectKey{Name: "resourceslices-policy-nvidia-dra-driver"}
+	for _, control := range []client.Object{&admissionv1.ValidatingAdmissionPolicy{}, &admissionv1.ValidatingAdmissionPolicyBinding{}} {
+		require.NoError(t, c.Get(t.Context(), key, control))
+		require.NoError(t, c.Delete(t.Context(), control))
+		gccReconcile(t, r, cfg.Name)
+		require.NoError(t, c.Get(t.Context(), key, control))
+		require.True(t, metav1.IsControlledBy(control, cfg))
+	}
+	require.Nil(t, manager.lastCatalog)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cfg), current))
+
 	stored := &appsv1.DaemonSet{}
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(plugin), stored))
 	require.Equal(t, plugin.Spec.Template, stored.Spec.Template)
