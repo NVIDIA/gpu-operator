@@ -1133,3 +1133,29 @@ func TestDRADriverGPUConfigGate(t *testing.T) {
 		})
 	}
 }
+
+func TestDRADriverRepairsAdmissionWithInvalidRollout(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	c := newDriverClientWithInterceptors(scheme, interceptor.Funcs{}, cluster, newGPUNode("node", ""))
+	driver := newTestDRAState(t)
+	driver.client, driver.scheme = c, scheme
+	ctx := t.Context()
+	_, err := driver.Sync(ctx, cluster, draSupportedCatalog())
+	require.NoError(t, err)
+
+	key := client.ObjectKey{Name: "resourceslices-policy-nvidia-dra-driver"}
+	cluster.Spec.Daemonsets.RollingUpdate = &nvidiav1.RollingUpdateSpec{MaxUnavailable: "101%"}
+	for _, control := range []client.Object{&admissionv1.ValidatingAdmissionPolicy{}, &admissionv1.ValidatingAdmissionPolicyBinding{}} {
+		require.NoError(t, c.Get(ctx, key, control))
+		require.NoError(t, c.Delete(ctx, control))
+		status, err := driver.Sync(ctx, cluster, draSupportedCatalog())
+		require.ErrorContains(t, err, "daemonsets.rollingUpdate.maxUnavailable")
+		require.Equal(t, SyncState(SyncStateNotReady), status)
+		require.NoError(t, c.Get(ctx, key, control))
+		require.True(t, metav1.IsControlledBy(control, cluster))
+	}
+}

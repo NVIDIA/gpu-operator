@@ -233,3 +233,19 @@ func TestDaemonSetRollingUpdateValues(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUClusterWithoutDaemonSetSettings(t *testing.T) {
+	docs := helmTemplate(t, "gpuCluster: {deployCR: true}\nclusterPolicy: {deployCR: false}\ndriver: {enabled: false}\ndaemonsets: null\n")
+	for _, doc := range docs {
+		var cr struct {
+			metav1.TypeMeta
+			Spec struct{ Daemonsets map[string]any }
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(doc), &cr))
+		if cr.Kind == "GPUCluster" {
+			require.Empty(t, cr.Spec.Daemonsets)
+			return
+		}
+	}
+	t.Fatal("GPUCluster was not rendered")
+}
