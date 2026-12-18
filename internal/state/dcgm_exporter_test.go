@@ -277,6 +277,30 @@ func TestDCGMExporterSyncWithoutServiceMonitorCRD(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDCGMExporterDisabledMonitorLookup(t *testing.T) {
+	for _, lookupErr := range []error{&meta.NoKindMatchError{GroupKind: serviceMonitorGVK.GroupKind()}, assert.AnError} {
+		s, _ := newTestDCGMExporterSyncState(t, true, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == dcgmExporterServiceMonitorName {
+					if _, ok := obj.(*promv1.ServiceMonitor); ok || obj.GetObjectKind().GroupVersionKind() == serviceMonitorGVK {
+						return lookupErr
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+			Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+		})
+		_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+		if meta.IsNoMatchError(lookupErr) {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, lookupErr)
+		}
+	}
+}
+
 // TestDCGMExporterRemovesDisabledServiceMonitor checks that disabling scraping, or removing
 // the serviceMonitor block, removes the Operator's monitor and keeps one managed by the user.
 func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
@@ -375,11 +399,15 @@ func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			s, _ := newTestDCGMExporterSyncState(t, true, interceptor.Funcs{
+			var attempted bool
+			s, k8sClient := newTestDCGMExporterSyncState(t, true, interceptor.Funcs{
 				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 					if _, ok := obj.(*unstructured.Unstructured); ok && obj.GetObjectKind().GroupVersionKind().Kind == "ServiceMonitor" {
+						attempted = true
 						options := (&client.DeleteOptions{}).ApplyOptions(opts)
 						require.NotNil(t, options.Preconditions)
+						require.NotEmpty(t, obj.GetUID())
+						require.Equal(t, new(obj.GetUID()), options.Preconditions.UID)
 						require.Equal(t, new(obj.GetResourceVersion()), options.Preconditions.ResourceVersion)
 						return tc.deleteErr
 					}
@@ -394,14 +422,21 @@ func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
 			_, err := s.Sync(t.Context(), cr, draSupportedCatalog())
 			require.NoError(t, err)
 
+			monitor := &promv1.ServiceMonitor{}
+			key := client.ObjectKey{Namespace: "test-operator", Name: dcgmExporterServiceMonitorName}
+			require.NoError(t, k8sClient.Get(t.Context(), key, monitor))
+			monitor.UID = "stored-monitor"
+			require.NoError(t, k8sClient.Update(t.Context(), monitor))
+
 			cr.Spec.DCGMExporter.ServiceMonitor.Enabled = new(false)
 			syncState, err := s.Sync(t.Context(), cr, draSupportedCatalog())
+			require.True(t, attempted)
+			assert.Equal(t, SyncState(SyncStateNotReady), syncState)
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErr)
-			assert.Equal(t, SyncState(SyncStateNotReady), syncState)
 		})
 	}
 }

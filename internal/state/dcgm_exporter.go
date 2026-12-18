@@ -25,6 +25,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -107,6 +108,10 @@ func (s *dcgmExporterState) Sync(ctx context.Context, customResource any, infoCa
 	}
 
 	if err := s.deleteOwnedServiceMonitor(ctx, cr); err != nil {
+		// Recheck ownership on the next reconcile before reporting cleanup complete.
+		if apierrors.IsConflict(err) {
+			return SyncStateNotReady, nil
+		}
 		return SyncStateNotReady, fmt.Errorf("failed to remove disabled dcgm-exporter ServiceMonitor: %w", err)
 	}
 	return syncState, nil
@@ -130,6 +135,9 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 	monitor.SetNamespace(s.namespace)
 	monitor.SetName(dcgmExporterServiceMonitorName)
 	if err := s.getObj(ctx, monitor); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil
+		}
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(monitor, owner) {
@@ -141,9 +149,6 @@ func (s *dcgmExporterState) deleteOwnedServiceMonitor(ctx context.Context, owner
 	// Ownership can change without changing the UID. Delete only the version we checked.
 	uid, version := monitor.GetUID(), monitor.GetResourceVersion()
 	err := s.client.Delete(ctx, monitor, client.Preconditions{UID: &uid, ResourceVersion: &version})
-	if apierrors.IsConflict(err) {
-		return nil
-	}
 	return client.IgnoreNotFound(err)
 }
 
