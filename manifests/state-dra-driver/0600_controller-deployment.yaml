@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/component: nvidia-dra-driver-controller
     app: nvidia-dra-driver-controller
     {{- range $k, $v := .Daemonsets.Labels }}
-    {{ $k }}: {{ $v | quote }}
+    {{ $k | quote }}: {{ $v | quote }}
     {{- end }}
   {{- if .Daemonsets.Annotations }}
   annotations:
@@ -35,7 +35,7 @@ spec:
         app: nvidia-dra-driver-controller
         {{- range $k, $v := .Daemonsets.Labels }}
         {{- if and (ne $k "app") (ne $k "app.kubernetes.io/part-of") }}
-        {{ $k }}: {{ $v | quote }}
+        {{ $k | quote }}: {{ $v | quote }}
         {{- end }}
         {{- end }}
       {{- if .Daemonsets.Annotations }}

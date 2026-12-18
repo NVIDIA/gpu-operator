@@ -8,7 +8,7 @@ metadata:
     app.kubernetes.io/component: nvidia-gpu-config-manager
     {{- range $k, $v := .Daemonsets.Labels }}
     {{- if ne $k "app.kubernetes.io/component" }}
-    {{ $k }}: {{ $v | quote }}
+    {{ $k | quote }}: {{ $v | quote }}
     {{- end }}
     {{- end }}
   {{- if .Daemonsets.Annotations }}
@@ -30,11 +30,6 @@ spec:
         # k8s-driver-manager finds the GPU configuration manager pods of both
         # ClusterPolicy and GPUCluster by this label.
         app.kubernetes.io/component: nvidia-gpu-config-manager
-        {{- range $k, $v := .Daemonsets.Labels }}
-        {{- if and (ne $k "app") (ne $k "app.kubernetes.io/part-of") (ne $k "app.kubernetes.io/component") }}
-        {{ $k }}: {{ $v | quote }}
-        {{- end }}
-        {{- end }}
       {{- if .Daemonsets.Annotations }}
       annotations:
         {{- range $k, $v := .Daemonsets.Annotations }}
