@@ -625,6 +625,14 @@ spec:
           # operator when the OCP DriverToolkit side-car is enabled
           - name: shared-nvidia-driver-toolkit
             mountPath: /mnt/shared-nvidia-driver-toolkit
+          {{- if eq .Driver.Spec.DriverType "vgpu-host-manager" }}
+          # Currently, for the vGPU Manager, the OCP DriverToolkit side-car
+          # loads the driver and mounts the driver rootfs, so the /run/nvidia
+          # volume is needed
+          - name: run-nvidia
+            mountPath: /run/nvidia
+            mountPropagation: Bidirectional
+          {{- end }}
           - name: var-log
             mountPath: /var/log
           - name: mlnx-ofed-usr-src
