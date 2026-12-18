@@ -181,10 +181,15 @@ spec:
           readOnly: true
           mountPath: /var/lib/kubelet/pod-resources
         {{- if .MetricsConfigName }}
+        # The directory mount reloads when the ConfigMap changes; the subPath mount at the old
+        # path keeps args that name it working.
         - name: metrics-config
           readOnly: true
-          mountPath: /etc/dcgm-exporter/dcgm-metrics.csv
-          subPath: dcgm-metrics.csv
+          mountPath: {{ .MetricsConfigDir }}
+        - name: metrics-config
+          readOnly: true
+          mountPath: {{ .MetricsConfigOldPath }}
+          subPath: {{ .MetricsConfigKey }}
         {{- end }}
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
@@ -200,8 +205,8 @@ spec:
         configMap:
           name: {{ .MetricsConfigName }}
           items:
-          - key: dcgm-metrics.csv
-            path: dcgm-metrics.csv
+          - key: {{ .MetricsConfigKey }}
+            path: {{ .MetricsConfigKey }}
       {{- end }}
       {{- if .HPCJobMappingDir }}
       - name: hpc-job-mapping

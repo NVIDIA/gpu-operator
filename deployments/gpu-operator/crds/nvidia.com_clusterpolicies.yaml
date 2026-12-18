@@ -568,8 +568,10 @@ spec:
                       DCGM Exporter'
                     properties:
                       name:
-                        description: ConfigMap name with file dcgm-metrics.csv for
-                          metrics to be collected by NVIDIA DCGM Exporter
+                        description: |-
+                          ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter.
+                          The Operator mounts it at /etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv, which
+                          updates when the ConfigMap changes.
                         type: string
                     type: object
                   enablePodLabels:

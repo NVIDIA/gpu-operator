@@ -109,6 +109,9 @@ type dcgmExporterRenderData struct {
 	HostPID                      bool
 	HostNetwork                  bool
 	MetricsConfigName            string
+	MetricsConfigDir             string
+	MetricsConfigKey             string
+	MetricsConfigOldPath         string
 	ServiceMonitorEnabled        bool
 	PodResourcesDir              string
 	ServiceAnnotations           map[string]string

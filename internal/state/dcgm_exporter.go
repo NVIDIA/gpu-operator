@@ -41,7 +41,6 @@ const (
 	dcgmRemoteHostEngine = "nvidia-dcgm-dra:5555"
 
 	dcgmExporterDefaultCollectors     = "/etc/dcgm-exporter/default-counters.csv"
-	dcgmExporterCustomCollectors      = "/etc/dcgm-exporter/dcgm-metrics.csv"
 	dcgmExporterDefaultKubeletRootDir = "/var/lib/kubelet"
 	dcgmExporterDefaultJobMappingDir  = "/var/lib/dcgm-exporter/job-mapping"
 )
@@ -80,11 +79,23 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		remoteHostEngine = dcgmRemoteHostEngine
 	}
 
+	// Use the image's default CSV unless the user selects a custom ConfigMap.
 	collectors := dcgmExporterDefaultCollectors
 	metricsConfigName := ""
 	if spec.MetricsConfig != nil && spec.MetricsConfig.Name != "" {
 		metricsConfigName = spec.MetricsConfig.Name
-		collectors = dcgmExporterCustomCollectors
+		collectors = filepath.Join(consts.DCGMExporterMetricsConfigDir, consts.DCGMExporterMetricsConfigKey)
+
+		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading
+		// mount. Work on a copy so the cached CR is not changed.
+		spec = spec.DeepCopy()
+		for i, env := range spec.Env {
+			if env.Name == "DCGM_EXPORTER_COLLECTORS" && env.Value == consts.DCGMExporterOldMetricsConfigPath {
+				spec.Env[i].Value = collectors
+				log.FromContext(ctx).V(consts.LogLevelDebug).Info(
+					"Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", env.Value, "to", collectors)
+			}
+		}
 	}
 
 	hpcJobMappingDir := ""
@@ -139,6 +150,9 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
+		MetricsConfigDir:             consts.DCGMExporterMetricsConfigDir,
+		MetricsConfigKey:             consts.DCGMExporterMetricsConfigKey,
+		MetricsConfigOldPath:         consts.DCGMExporterOldMetricsConfigPath,
 		ServiceMonitorEnabled:        serviceMonitorEnabled,
 		PodResourcesDir:              filepath.Join(kubeletRootDir, "pod-resources"),
 		ServiceAnnotations:           serviceAnnotations,

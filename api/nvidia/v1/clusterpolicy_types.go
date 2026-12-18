@@ -1135,7 +1135,9 @@ type DCGMExporterHPCJobMappingConfig struct {
 
 // DCGMExporterMetricsConfig defines metrics to be collected by NVIDIA DCGM Exporter
 type DCGMExporterMetricsConfig struct {
-	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter
+	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter.
+	// The Operator mounts it at /etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv, which
+	// updates when the ConfigMap changes.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"
