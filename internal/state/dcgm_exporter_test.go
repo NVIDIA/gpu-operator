@@ -155,6 +155,53 @@ func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 	assert.Equal(t, "^app$,^team$", env["DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"])
 }
 
+// Exporter 4.9 refuses to start with pod labels on and no allowlist, and an empty
+// allowlist has always meant every label.
+func TestDCGMExporterPodLabelAllowlistDefault(t *testing.T) {
+	const allowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
+	testCases := map[string]struct {
+		spec *nvidiav1.DCGMExporterSpec
+		want []string
+	}{
+		"pod labels on without an allowlist": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true)},
+			want: []string{".*"},
+		},
+		"pod labels on in env without an allowlist": {
+			spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+			}},
+			want: []string{".*"},
+		},
+		"allowlist set in env": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true), Env: []nvidiav1.EnvVar{
+				{Name: allowlistEnvName, Value: "^app$"},
+			}},
+			want: []string{"^app$"},
+		},
+		"pod labels off": {
+			spec: &nvidiav1.DCGMExporterSpec{},
+			want: nil,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			objs, err := s.getManifestObjects(context.Background(), exporterCR(tc.spec), draSupportedCatalog())
+			require.NoError(t, err)
+
+			var got []string
+			for _, env := range findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env {
+				if env.Name == allowlistEnvName {
+					got = append(got, env.Value)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{

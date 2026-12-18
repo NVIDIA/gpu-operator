@@ -86,3 +86,63 @@ func TestImagePath(t *testing.T) {
 		assert.ErrorContains(t, err, "invalid nil spec")
 	})
 }
+
+func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
+	podLabelsEnv := func(value string) EnvVar {
+		return EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: value}
+	}
+	allowlistEnv := EnvVar{Name: "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", Value: "^app$"}
+	enabled := true
+
+	testCases := map[string]struct {
+		spec DCGMExporterSpec
+		want []string
+	}{
+		"pod labels off": {
+			spec: DCGMExporterSpec{},
+			want: nil,
+		},
+		"pod labels on with an allowlist": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, PodLabelAllowlistRegex: []string{"^app$", "^team$"}},
+			want: []string{"^app$", "^team$"},
+		},
+		"pod labels on without an allowlist": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled},
+			want: []string{".*"},
+		},
+		"pod labels on in env without an allowlist": {
+			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("true")}},
+			want: []string{".*"},
+		},
+		"pod labels on in env as 1": {
+			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("1")}},
+			want: []string{".*"},
+		},
+		"pod labels env not a bool keeps the spec on": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{podLabelsEnv("yes")}},
+			want: []string{".*"},
+		},
+		"pod labels env not a bool keeps the spec off": {
+			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("yes")}},
+			want: nil,
+		},
+		"pod labels turned off in env": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{podLabelsEnv("false")}},
+			want: nil,
+		},
+		"allowlist set in env": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{allowlistEnv}},
+			want: nil,
+		},
+		"pod UID only": {
+			spec: DCGMExporterSpec{EnablePodUID: &enabled},
+			want: nil,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.spec.EffectivePodLabelAllowlist())
+		})
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 
 	kata_v1alpha1 "github.com/NVIDIA/k8s-kata-manager/api/v1alpha1/config"
@@ -2354,6 +2355,34 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 		return false
 	}
 	return *e.EnablePodUID
+}
+
+// EffectivePodLabelAllowlist returns the pod label allowlist the Operator passes to DCGM
+// Exporter, or nil if the Operator should not set one. With pod labels on and no allowlist
+// in the spec or env, it returns ".*": exporter 4.9 refuses to start without an allowlist,
+// and an empty allowlist has always meant every label. A
+// DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS or DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX
+// entry in Env overrides the spec, as it does in the exporter.
+func (e *DCGMExporterSpec) EffectivePodLabelAllowlist() []string {
+	if len(e.PodLabelAllowlistRegex) > 0 {
+		return e.PodLabelAllowlistRegex
+	}
+	podLabelsEnabled := e.IsPodLabelsEnabled()
+	for _, env := range e.Env {
+		switch env.Name {
+		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
+			return nil
+		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
+			// The exporter parses its bool flags with strconv.ParseBool.
+			if enabled, err := strconv.ParseBool(env.Value); err == nil {
+				podLabelsEnabled = enabled
+			}
+		}
+	}
+	if podLabelsEnabled {
+		return []string{".*"}
+	}
+	return nil
 }
 
 // IsKubernetesPodMetadataEnabled returns true if any Kubernetes pod metadata
