@@ -35,6 +35,7 @@ import (
 
 	"github.com/regclient/regclient/internal/httplink"
 	"github.com/regclient/regclient/internal/reghttp"
+	"github.com/regclient/regclient/internal/regnet"
 	"github.com/regclient/regclient/internal/reqmeta"
 	"github.com/regclient/regclient/scheme"
 	"github.com/regclient/regclient/types/descriptor"
@@ -243,6 +244,9 @@ func (reg *Reg) TagList(ctx context.Context, r ref.Ref, opts ...scheme.TagOpts) 
 			link, err = link.Parse(next.URI)
 			if err != nil {
 				return tl, fmt.Errorf("tag list failed to parse Link: %w", err)
+			}
+			if err := regnet.AllowRedirect(*tl.GetURL(), *link); err != nil {
+				return tl, fmt.Errorf("refusing tag listing pagination URL: %w", err)
 			}
 			tlAdd, err := reg.tagListLink(ctx, r, config, link)
 			if err != nil {

@@ -1284,11 +1284,17 @@ func (rc *RegClient) imageExportDescriptor(ctx context.Context, r ref.Ref, desc 
 		// write blob by digest
 		err = twd.tarWriteHeader(tarFilename, int64(desc.Size))
 		if err != nil {
+			_ = blobR.Close()
 			return err
 		}
 		size, err := io.Copy(twd.tw, blobR)
 		if err != nil {
+			_ = blobR.Close()
 			return fmt.Errorf("failed to export blob %s: %w", desc.Digest.String(), err)
+		}
+		err = blobR.Close()
+		if err != nil {
+			return fmt.Errorf("failure while pulling digest %s: %w", desc.Digest.String(), err)
 		}
 		if size != desc.Size {
 			return fmt.Errorf("blob size mismatch, descriptor %d, received %d", desc.Size, size)
