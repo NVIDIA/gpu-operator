@@ -24,7 +24,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -392,7 +391,8 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
-		return dcgmExporterNeedsPodRead(&config.DCGMExporter)
+		pods, _ := dcgmExporterAccess(&config.DCGMExporter)
+		return pods
 	},
 }
 
@@ -1765,7 +1765,7 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 
 	// Override the base asset's automountServiceAccountToken=false when the
 	// configuration reads from the Kubernetes API.
-	if dcgmExporterNeedsPodRead(&config.DCGMExporter) || dcgmExporterReadsConfigMap(config.DCGMExporter.Env) {
+	if pods, configMap := dcgmExporterAccess(&config.DCGMExporter); pods || configMap {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
@@ -1810,30 +1810,6 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	return nil
-}
-
-// Match setContainerEnv: the last user value for each key overrides the spec.
-func dcgmExporterNeedsPodRead(spec *gpuv1.DCGMExporterSpec) bool {
-	labels, uid := spec.IsPodLabelsEnabled(), spec.IsPodUIDEnabled()
-	for _, env := range spec.Env {
-		switch env.Name {
-		case DCGMExporterPodLabelsEnvName:
-			labels, _ = strconv.ParseBool(env.Value)
-		case DCGMExporterPodUIDEnvName:
-			uid, _ = strconv.ParseBool(env.Value)
-		}
-	}
-	return labels || uid
-}
-
-func dcgmExporterReadsConfigMap(envs []gpuv1.EnvVar) bool {
-	for _, env := range slices.Backward(envs) {
-		if env.Name == DCGMExporterConfigMapDataEnvName {
-			value := env.Value
-			return value != "" && value != DCGMExporterUndefinedConfigMapData
-		}
-	}
-	return false
 }
 
 func addExtraAnnotations(obj *appsv1.DaemonSet, annotations map[string]string) {

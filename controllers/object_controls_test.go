@@ -1899,6 +1899,40 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	return output
 }
 
+func TestDCGMExporterAccessOverrides(t *testing.T) {
+	const uid = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	const config = "DCGM_EXPORTER_CONFIGMAP_DATA"
+	disabled := []gpuv1.EnvVar{{Name: config, Value: "ns:metrics"}, {Name: config, Value: "none"}}
+
+	for name, tc := range map[string]struct {
+		env              []gpuv1.EnvVar
+		args             []string
+		uid, pods, token bool
+	}{
+		"last ConfigMap value disables token": {env: disabled},
+		"ConfigMap argument":                  {env: disabled, args: []string{"--configmap-data=ns:metrics"}, token: true},
+		"disabled ConfigMap argument":         {env: disabled[:1], args: []string{"-m=none"}},
+		"ConfigMap alias":                     {env: disabled, args: []string{"-m", "ns:metrics"}, token: true},
+		"UID argument":                        {uid: true, env: []gpuv1.EnvVar{{Name: uid, Value: "false"}}, args: []string{"--kubernetes-enable-pod-uid=true"}, pods: true, token: true},
+		"expanded UID":                        {uid: true, env: []gpuv1.EnvVar{{Name: uid, Value: "$(DCGM_EXPORTER_KUBERNETES)"}}, pods: true, token: true},
+		"disabled by argument":                {uid: true, args: []string{"--kubernetes-enable-pod-uid=false"}},
+		"explicit label flag":                 {args: []string{"--kubernetes-enable-pod-labels", "--kubernetes-pod-label-allowlist-regex=^app$"}, pods: true, token: true},
+		"unresolved reference":                {env: []gpuv1.EnvVar{{Name: uid, Value: "$(UNKNOWN)"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+				EnablePodUID: &tc.uid, Env: tc.env, Args: tc.args,
+			}}
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+			ds.Spec.Template.Spec.AutomountServiceAccountToken = new(false)
+			require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+			require.Equal(t, tc.pods, isRBACEnabled("nvidia-dcgm-exporter-read-pods", spec))
+			require.Equal(t, &tc.token, ds.Spec.Template.Spec.AutomountServiceAccountToken)
+		})
+	}
+}
+
 // TestDCGMExporter tests that the GPU Operator correctly deploys the dcgm-exporter daemonset
 // under various scenarios/config options
 func TestDCGMExporter(t *testing.T) {
