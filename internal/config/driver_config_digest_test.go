@@ -218,7 +218,7 @@ func TestExtractVolumeMounts(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			result := ExtractVolumeMounts(tc.input)
+			result := ExtractVolumeMounts(tc.input, nil)
 			assert.Equal(t, tc.expected, result)
 		})
 	}
