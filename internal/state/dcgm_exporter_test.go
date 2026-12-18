@@ -166,11 +166,57 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 
 	ds := findDaemonSet(t, objs)
 	env := envMap(ds.Spec.Template.Spec.Containers[0].Env)
-	assert.Equal(t, "/etc/dcgm-exporter/dcgm-metrics.csv", env["DCGM_EXPORTER_COLLECTORS"])
+	assert.Equal(t, "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv", env["DCGM_EXPORTER_COLLECTORS"])
 
 	vol := findVolume(t, ds, "metrics-config")
 	require.NotNil(t, vol.ConfigMap)
 	assert.Equal(t, "custom-dcgm-exporter-metrics", vol.ConfigMap.Name)
+	assert.Equal(t, []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}}, vol.ConfigMap.Items)
+	var mounts []corev1.VolumeMount
+	for _, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if mount.Name == "metrics-config" {
+			mounts = append(mounts, mount)
+		}
+	}
+	assert.Equal(t, []corev1.VolumeMount{
+		// Without subPath, so the kubelet updates the CSV when the ConfigMap changes.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/operator/metrics"},
+		// The old path, so args that still name it keep working.
+		{Name: "metrics-config", ReadOnly: true, MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv", SubPath: "dcgm-metrics.csv"},
+	}, mounts)
+}
+
+func TestDCGMExporterOldCollectorsPath(t *testing.T) {
+	cases := map[string]struct {
+		metricsConfig *nvidiav1.DCGMExporterMetricsConfig
+		expected      string
+	}{
+		"custom metrics config rewrites the old path": {
+			metricsConfig: &nvidiav1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+			expected:      "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv",
+		},
+		"no custom metrics config keeps the value": {
+			expected: "/etc/dcgm-exporter/dcgm-metrics.csv",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+				MetricsConfig: tc.metricsConfig,
+				Env:           []nvidiav1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+			})
+
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
+
+			// The user's entry comes after the Operator's, so kubelet uses it.
+			env := envMap(findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env)
+			assert.Equal(t, tc.expected, env["DCGM_EXPORTER_COLLECTORS"])
+			assert.Equal(t, "/etc/dcgm-exporter/dcgm-metrics.csv", cr.Spec.DCGMExporter.Env[0].Value, "the CR is not changed")
+		})
+	}
 }
 
 func TestDCGMExporterHPCJobMapping(t *testing.T) {

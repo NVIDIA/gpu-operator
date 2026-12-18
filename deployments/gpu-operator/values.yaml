@@ -410,6 +410,10 @@ dcgmExporter:
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
   # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
+  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`, which
+  # updates when the ConfigMap changes. The former `/etc/dcgm-exporter/dcgm-metrics.csv` path still
+  # works but never updates: change `--collectors` or `-f` args to the new path to reload metrics.
+  # A `DCGM_EXPORTER_COLLECTORS` env var with the former path is rewritten automatically.
   # Use "data" to build an integrated ConfigMap from a set of custom metrics as
   # part of the chart. An example of some custom metrics are shown below. Note that
   # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
