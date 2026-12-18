@@ -159,6 +159,13 @@ func TestGPUClusterReconcilePreservesPluginOnNonRootConflict(t *testing.T) {
 	require.Contains(t, problem.Message, "spec.daemonsets.podSecurityContext.runAsNonRoot")
 	require.Contains(t, problem.Message, "root")
 
+	// A repair failure must be retried without resuming the rollout.
+	dir := r.draManifestDir
+	r.draManifestDir = t.TempDir()
+	_, err := r.Reconcile(t.Context(), gccRequest(cfg.Name))
+	require.ErrorContains(t, err, "repair DRA ResourceSlice admission")
+	r.draManifestDir = dir
+
 	key := client.ObjectKey{Name: "resourceslices-policy-nvidia-dra-driver"}
 	for _, control := range []client.Object{&admissionv1.ValidatingAdmissionPolicy{}, &admissionv1.ValidatingAdmissionPolicyBinding{}} {
 		require.NoError(t, c.Get(t.Context(), key, control))
