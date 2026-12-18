@@ -152,6 +152,19 @@ func TestNvDriverUpdater_SetConditionsErrorPreservesState(t *testing.T) {
 	assert.Equal(t, nvidiav1alpha1.Ready, got.Status.State)
 }
 
+func TestNvDriverUpdater_SetConditionsErrorCarriesAssignedNodeCount(t *testing.T) {
+	drv := newNvDriver("gpu-driver")
+	c := newNvDriverClient(t, drv)
+	u := NewNvDriverUpdater(c)
+
+	drv.Status.AssignedNodeCount = 4
+	require.NoError(t, u.SetConditionsError(context.Background(), drv, ReconcileFailed, "boom"))
+
+	got := &nvidiav1alpha1.NVIDIADriver{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: drv.Name}, got))
+	assert.Equal(t, int32(4), got.Status.AssignedNodeCount)
+}
+
 func TestNvDriverUpdater_RetryOnConflict(t *testing.T) {
 	drv := newNvDriver("gpu-driver")
 
