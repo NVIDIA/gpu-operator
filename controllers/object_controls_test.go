@@ -1909,6 +1909,18 @@ func TestDCGMExporterAccessOverrides(t *testing.T) {
 		args             []string
 		uid, pods, token bool
 	}{
+		"file can still enable labels": {
+			uid: true, args: []string{"--config-file=/exporter.yaml", "--kubernetes-enable-pod-uid=false"},
+			pods: true, token: true,
+		},
+		"file selected by env with explicit access": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/exporter.yaml"}},
+			args: []string{"--kubernetes-enable-pod-uid=false"}, pods: true, token: true,
+		},
+		"file alone does not authorize Pod reads": {args: []string{"--config-file=/exporter.yaml"}},
+		"both features explicitly disabled": {
+			uid: true, args: []string{"--config-file", "/exporter.yaml", "--kubernetes-enable-pod-uid=false", "--kubernetes-enable-pod-labels=false"},
+		},
 		"last ConfigMap value disables token": {env: disabled},
 		"ConfigMap argument":                  {env: disabled, args: []string{"--configmap-data=ns:metrics"}, token: true},
 		"disabled ConfigMap argument":         {env: disabled[:1], args: []string{"-m=none"}},

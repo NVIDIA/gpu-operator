@@ -43,10 +43,11 @@ func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 	for _, env := range container.Env {
 		values[env.Name] = exporterAccessValue(env.Value, values)
 	}
-	labels := values[DCGMExporterPodLabelsEnvName]
-	uid := values[DCGMExporterPodUIDEnvName]
+	labels, labelsSet := values[DCGMExporterPodLabelsEnvName]
+	uid, uidSet := values[DCGMExporterPodUIDEnvName]
 	metrics := values[DCGMExporterConfigMapDataEnvName]
 
+	file := values["DCGM_EXPORTER_CONFIG_FILE"]
 	for i := 0; i < len(spec.Args); i++ {
 		arg := spec.Args[i]
 		if arg == "--" {
@@ -58,10 +59,10 @@ func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 		}
 		switch key {
 		case "--kubernetes-enable-pod-labels", "-kubernetes-enable-pod-labels":
-			labels = exporterAccessValue(value, values)
+			labels, labelsSet = exporterAccessValue(value, values), true
 		case "--kubernetes-enable-pod-uid", "-kubernetes-enable-pod-uid":
-			uid = exporterAccessValue(value, values)
-		case "--configmap-data", "-configmap-data", "-m", "--m":
+			uid, uidSet = exporterAccessValue(value, values), true
+		case "--config-file", "-config-file", "--configmap-data", "-configmap-data", "-m", "--m":
 			if !assigned {
 				if i+1 == len(spec.Args) {
 					continue
@@ -69,13 +70,21 @@ func dcgmExporterAccess(spec *gpuv1.DCGMExporterSpec) (pods, configMap bool) {
 				i++
 				value = spec.Args[i]
 			}
-			metrics = exporterAccessValue(value, values)
+			if key == "--config-file" || key == "-config-file" {
+				file = exporterAccessValue(value, values)
+			} else {
+				metrics = exporterAccessValue(value, values)
+			}
 		}
 	}
 
 	readLabels, _ := strconv.ParseBool(labels)
 	readUID, _ := strconv.ParseBool(uid)
-	return readLabels || readUID, metrics != "" && metrics != DCGMExporterUndefinedConfigMapData
+	// An external file can enable the other feature. Preserve an explicit
+	// ClusterPolicy grant until both features are overridden. Selecting a
+	// file alone never authorizes Pod reads.
+	keepGrant := file != "" && (!labelsSet || !uidSet) && spec.IsKubernetesPodMetadataEnabled()
+	return readLabels || readUID || keepGrant, metrics != "" && metrics != DCGMExporterUndefinedConfigMapData
 }
 
 // Resolve a direct kubelet reference only when its value is known. Unknown
