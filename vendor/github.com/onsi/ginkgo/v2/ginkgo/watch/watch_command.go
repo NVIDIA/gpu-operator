@@ -33,6 +33,7 @@ func BuildWatchCommand() command.Command {
 		Documentation: "Any arguments after -- will be passed to the test.",
 		DocLink:       "watching-for-changes",
 		Command: func(args []string, additionalArgs []string) {
+			formatter.ApplyNoColor(reporterConfig.NoColor)
 			var errors []error
 			cliConfig, goFlagsConfig, errors = types.VetAndInitializeCLIAndGoConfig(cliConfig, goFlagsConfig)
 			command.AbortIfErrors("Ginkgo detected configuration issues:", errors)
@@ -67,7 +68,10 @@ type SpecWatcher struct {
 }
 
 func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
+	defer internal.CleanupReportScratchDir()
+	internal.VerifyPackagePathsExist(args)
 	suites := internal.FindSuites(args, w.cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
+	internal.AssignReportPrefixes(suites)
 
 	internal.VerifyCLIAndFrameworkVersion(suites)
 
@@ -90,7 +94,8 @@ func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 
 	if len(suites) == 1 {
 		w.updateSeed()
-		w.compileAndRun(suites[0], additionalArgs)
+		suites[0] = w.compileAndRun(suites[0], additionalArgs)
+		w.finalize(suites)
 	}
 
 	ticker := time.NewTicker(time.Second)
@@ -99,6 +104,7 @@ func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 		select {
 		case <-ticker.C:
 			suites := internal.FindSuites(args, w.cliConfig, false).WithoutState(internal.TestSuiteStateSkippedByFilter)
+			internal.AssignReportPrefixes(suites)
 			delta, _ := deltaTracker.Delta(suites)
 			coloredStream := formatter.ColorableStdOut
 
@@ -145,14 +151,18 @@ func (w *SpecWatcher) WatchSpecs(args []string, additionalArgs []string) {
 			}
 			fmt.Fprintln(coloredStream, formatter.F(color+"\nDone.  Resuming watch...{{/}}"))
 
-			messages, err := internal.FinalizeProfilesAndReportsForSuites(suites, w.cliConfig, w.suiteConfig, w.reporterConfig, w.goFlagsConfig)
-			command.AbortIfError("could not finalize profiles:", err)
-			for _, message := range messages {
-				fmt.Println(message)
-			}
+			w.finalize(suites)
 		case <-w.interruptHandler.Status().Channel:
 			return
 		}
+	}
+}
+
+func (w *SpecWatcher) finalize(suites internal.TestSuites) {
+	messages, err := internal.FinalizeProfilesAndReportsForSuites(suites, w.cliConfig, w.suiteConfig, w.reporterConfig, w.goFlagsConfig)
+	command.AbortIfError("could not finalize profiles:", err)
+	for _, message := range messages {
+		fmt.Println(message)
 	}
 }
 
