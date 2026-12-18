@@ -70,14 +70,25 @@ spec:
   certConfig:
     name: {{ .Values.driver.certConfig.name }}
   {{- end }}
+  {{- $nlsEnabled := true }}
+  {{- if kindIs "bool" .Values.driver.licensingConfig.nlsEnabled }}
+  {{- $nlsEnabled = .Values.driver.licensingConfig.nlsEnabled }}
+  {{- else if kindIs "string" .Values.driver.licensingConfig.nlsEnabled }}
+  {{- $nlsVal := lower (trim .Values.driver.licensingConfig.nlsEnabled) }}
+  {{- if eq $nlsVal "false" }}
+  {{- $nlsEnabled = false }}
+  {{- else if eq $nlsVal "true" }}
+  {{- $nlsEnabled = true }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.driver.licensingConfig.secretName }}
   licensingConfig:
     secretName: {{ .Values.driver.licensingConfig.secretName }}
-    nlsEnabled: {{ .Values.driver.licensingConfig.nlsEnabled | default true }}
+    nlsEnabled: {{ $nlsEnabled }}
   {{- else if .Values.driver.licensingConfig.configMapName }}
   licensingConfig:
     name: {{ .Values.driver.licensingConfig.configMapName }}
-    nlsEnabled: {{ .Values.driver.licensingConfig.nlsEnabled | default true }}
+    nlsEnabled: {{ $nlsEnabled }}
   {{- end }}
   {{- if .Values.driver.virtualTopology.config }}
   virtualTopologyConfig:
