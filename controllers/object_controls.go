@@ -391,8 +391,8 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
-		return config.DCGMExporter.IsKubernetesPodMetadataEnabled() ||
-			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env)
+		pods, _ := dcgmExporterAccess(&config.DCGMExporter)
+		return pods
 	},
 }
 
@@ -1757,15 +1757,15 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	if config.DCGMExporter.IsPodUIDEnabled() {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodUIDEnvName, "true")
 	}
-	if len(config.DCGMExporter.PodLabelAllowlistRegex) > 0 {
+	if allowlist := config.DCGMExporter.EffectivePodLabelAllowlist(); len(allowlist) > 0 {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]),
 			DCGMExporterPodLabelAllowlistEnvName,
-			strings.Join(config.DCGMExporter.PodLabelAllowlistRegex, ","))
+			strings.Join(allowlist, ","))
 	}
 
 	// Override the base asset's automountServiceAccountToken=false when the
 	// configuration reads from the Kubernetes API.
-	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
+	if pods, configMap := dcgmExporterAccess(&config.DCGMExporter); pods || configMap {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
@@ -1810,36 +1810,6 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	return nil
-}
-
-// dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
-// dcgm-exporter read from the Kubernetes API.
-func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
-	if dcgmExporterEnvEnablesPodMetadata(envs) {
-		return true
-	}
-	for _, env := range envs {
-		if env.Name == DCGMExporterConfigMapDataEnvName {
-			// the exporter treats "none" and "" as no ConfigMap read
-			if env.Value != "" && env.Value != DCGMExporterUndefinedConfigMapData {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// dcgmExporterEnvEnablesPodMetadata returns true if a user-provided env var turns
-// on pod metadata enrichment.
-func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
-	for _, env := range envs {
-		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
-			if strings.EqualFold(env.Value, "true") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func addExtraAnnotations(obj *appsv1.DaemonSet, annotations map[string]string) {

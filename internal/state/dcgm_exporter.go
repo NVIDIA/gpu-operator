@@ -133,7 +133,7 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		RemoteHostEngine:             remoteHostEngine,
 		Collectors:                   collectors,
 		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
+		PodLabelAllowlistRegex:       strings.Join(spec.EffectivePodLabelAllowlist(), ","),
 		EnablePodLabels:              spec.IsPodLabelsEnabled(),
 		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
