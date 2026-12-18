@@ -6,6 +6,45 @@
 
 ### Maintenance
 
+## 1.46.0
+
+### Features
+- format: maps print their keys in sorted order, so the same map always formats the same way: numbers by value, strings lexically, structs and arrays field by field, and keys of different types in a `map[any]` by type name.  A map keyed by pointers is ordered by address, which is stable within a run but can differ between runs.  A value under a `NaN` key prints rather than showing `nil` [68e0287, e7cc63a]
+- format: a pointer that is merely shared prints in full once and then as `0x… (shown above)`; only a true cycle is labelled `(cyclic reference)` [e7cc63a]
+
+### Fixes
+- `Or`'s failure message lists each matcher's own failure message instead of `%!s(...)` noise, and a negated `And` (`NotTo(And(...))`) does the same; with no matchers at all they print `[]`.  Thanks @nunnatsa (#951) [8555b26, 4d0893d, 824b266]
+- `BeTrue()` and `BeFalse()` return their usual "Expected a boolean" error for a nil actual instead of panicking [9b77518]
+
+## 1.45.1
+
+### Maintenance
+- The minimum supported Go is now 1.26.7, as ginkgo/v2 v2.37.0 requires it [779a21f]
+- Update dependencies, notably ginkgo/v2 v2.37.0 and golang.org/x/net v0.65.0 [779a21f]
+
+## 1.45.0
+
+### Features
+- `ContainMap(expected)` succeeds if ACTUAL contains every key/value pair in EXPECTED (each entry checked as `HaveKeyWithValue` would, with all missing keys and mismatched values reported together). Thanks @AdamMagued (#762, #935) [25763b8]
+- ghttp: `VerifyForm` and `VerifyFormKV` understand `multipart/form-data`, and new `VerifyFormFile` verifies uploaded files. Thanks @stareezy-1 (#363, #936) [e79118f]
+- ghttp: `OrderedHandlers(handlers...)` responds to successive calls on a route with each handler in turn, and fails once they are all used.  Thanks @AdamMagued (#594, #742, #938) [6fd6de9]
+- `HaveLen` and `HaveCap` accept a matcher as well as a count, e.g. `HaveLen(BeNumerically(">", 5))`.  Note: their parameter is now `any` rather than `int`, so code that stores `HaveLen` in a `func(int) types.GomegaMatcher` or does arithmetic on `HaveLenMatcher.Count` needs a small change.  Thanks @AdamMagued (#767, #939) [6375ae5]
+
+### Fixes
+- format: truncated string diffs are sliced by character rather than by byte, so multi-byte (accented, CJK, emoji) strings are no longer garbled, and `CharactersAroundMismatchToInclude = 0` no longer panics.  Thanks @b84330808 (#940, #941) [e4e2e59]
+- format: formatting a map no longer panics with an index out of range if the map changes while it is being formatted.  Concurrent map access is still a data race in the caller (#855).  Thanks @AdamMagued (#937) [57758f4]
+- gexec: the early-exit specs assert that the wait short-circuited instead of timing child processes, fixing flakes.  Thanks @businessdeveloper69 (#942, #943) [782b8a1]
+- gmeasure: the sampling-duration spec asserts a deterministic bound on the number of samples instead of a timing-sensitive approximation (#942) [ed4bea1]
+- ghttp: `GHTTPWithGomega.RespondWithJSONEncoded` reports failures through its own Gomega instance rather than the global one [820ad4d]
+
+### Maintenance
+- The minimum supported Go is now 1.26, the oldest supported Go release [187ddf0]
+- Update dependencies, notably ginkgo/v2 v2.35.0, golang.org/x/net v0.63.0, google.golang.org/protobuf v1.36.12, and go.yaml.in/yaml/v3 v3.0.6 [1f9f365]
+- Update GitHub Actions to actions/checkout@v7 and actions/setup-go@v7 [287f38b]
+- Remove Dependabot and CodeQL configuration [e992929]
+- Add `make deps-check`, `make deps-update` and `make deps` (scripts/deps.sh) for the dependency refresh [a1185e6]
+- gomega plugin: the ghttp skill corrects `VerifyRequest`'s path argument (a string or matcher, not a regexp) and `WrapHandler`'s ordering, and documents `VerifyHost`, `VerifyMimeType`, `VerifyProtoRepresenting`, `RespondWithProto` and `NewGHTTPWithGomega` [ffdf93e]
+
 ## 1.44.0
 
 ### Fixes
