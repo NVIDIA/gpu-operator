@@ -852,3 +852,33 @@ func TestAdoptionBlocksStaleLabelsOutsideSelectedPool(t *testing.T) {
 		})
 	}
 }
+
+func TestNonRootConflictPausesDRAPlacement(t *testing.T) {
+	gc := testSourceGC()
+	gc.Spec.Daemonsets.PodSecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: new(true)}
+	nlc := &nodeLabelingController{client: lifecycleClient(t), clusterPolicy: testSourceCP(), gpuCluster: gc}
+	for _, current := range []string{allocator.DP, allocator.DRA, ""} {
+		node := selectedNode(current)
+		node.Labels[allocator.ModeLabel] = allocator.DRA
+		switch current {
+		case allocator.DP:
+			node.Labels[devicePluginDeployLabelKey] = "true"
+		case allocator.DRA:
+			node.Labels[draDriverDeployLabelKey] = "true"
+		}
+		before := node.DeepCopy()
+		changed, err := nlc.reconcileNodeAllocator(t.Context(), node)
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, before, node)
+	}
+	gc.Spec.Daemonsets.PodSecurityContext = nil
+	node := selectedNode(allocator.DP)
+	node.Labels[devicePluginDeployLabelKey] = "true"
+	node.Labels[allocator.ModeLabel] = allocator.DRA
+	_, err := nlc.reconcileNodeAllocator(t.Context(), node)
+	require.NoError(t, err)
+	require.Equal(t, allocator.DRA, node.Annotations[allocator.SelectionAnnotation])
+	require.Equal(t, "true", node.Labels[draDriverDeployLabelKey])
+	require.NotContains(t, node.Labels, devicePluginDeployLabelKey)
+}

@@ -19,6 +19,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/image"
+	"github.com/NVIDIA/gpu-operator/internal/render"
 )
 
 const (
@@ -136,6 +138,21 @@ func NewStateDRADriver(
 		return nil, err
 	}
 	return &stateDRADriver{stateSkel: skel}, nil
+}
+
+// SyncDRAAdmission repairs the ResourceSlice policy and binding when the controller
+// cannot reconcile workloads. The policy depends only on the plugin namespace.
+func SyncDRAAdmission(ctx context.Context, c client.Client, namespace, manifestDir string, cr *nvidiav1alpha1.GPUCluster) error {
+	s := stateSkel{
+		name: "state-dra-driver", client: c, scheme: c.Scheme(), namespace: namespace,
+		renderer: render.NewRenderer([]string{filepath.Join(manifestDir, "0700_resourceslices-policy.yaml")}),
+	}
+	controls, err := s.renderObjects(ctx, &draDriverRenderData{Namespace: namespace})
+	if err != nil {
+		return err
+	}
+	_, err = s.syncObjects(ctx, cr, controls)
+	return err
 }
 
 func (s *stateDRADriver) Sync(ctx context.Context, customResource any, infoCatalog InfoCatalog) (SyncState, error) {

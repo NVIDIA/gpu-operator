@@ -1133,3 +1133,33 @@ func TestDRADriverGPUConfigGate(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncDRAAdmissionRepairsPolicyDrift(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	ctx := t.Context()
+	key := client.ObjectKey{Name: "resourceslices-policy-nvidia-dra-driver"}
+	require.Error(t, SyncDRAAdmission(ctx, c, "test-operator", t.TempDir(), cluster))
+	require.NoError(t, SyncDRAAdmission(ctx, c, "test-operator", draManifestDir, cluster))
+
+	policy := &admissionv1.ValidatingAdmissionPolicy{}
+	require.NoError(t, c.Get(ctx, key, policy))
+	require.Len(t, policy.Spec.MatchConditions, 1)
+	require.Contains(t, policy.Spec.MatchConditions[0].Expression, "system:serviceaccount:test-operator:nvidia-dra-driver-kubeletplugin")
+	expected := policy.DeepCopy()
+	policy.Spec.MatchConditions[0].Expression = "false"
+	require.NoError(t, c.Update(ctx, policy))
+
+	require.NoError(t, SyncDRAAdmission(ctx, c, "test-operator", draManifestDir, cluster))
+	require.NoError(t, c.Get(ctx, key, policy))
+	require.Equal(t, expected.Spec, policy.Spec)
+	binding := &admissionv1.ValidatingAdmissionPolicyBinding{}
+	require.NoError(t, c.Get(ctx, key, binding))
+	require.Equal(t, policy.Name, binding.Spec.PolicyName)
+	var workloads appsv1.DaemonSetList
+	require.NoError(t, c.List(ctx, &workloads))
+	require.Empty(t, workloads.Items)
+}

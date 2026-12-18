@@ -30,6 +30,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -70,6 +71,7 @@ func newGPUClusterReconciler(t *testing.T, objs ...client.Object) (*GPUClusterRe
 		Client:           c,
 		Scheme:           scheme,
 		Namespace:        "test-namespace",
+		draManifestDir:   "../manifests/state-dra-driver",
 		stateManager:     &fakeStateManager{results: state.Results{Status: state.SyncStateReady}},
 		conditionUpdater: &FakeConditionUpdater{},
 		recorder:         events.NewFakeRecorder(100),
@@ -124,6 +126,68 @@ func TestGPUClusterReconcileReady(t *testing.T) {
 	require.NoError(t, c.Get(t.Context(), types.NamespacedName{Name: cfg.Name}, instance))
 	require.Equal(t, nvidiav1alpha1.Ready, instance.Status.State)
 	require.Equal(t, "test-namespace", instance.Status.Namespace)
+}
+
+// Before GPUCluster applied Pod security settings, the plugin could be running
+// even though the shared non-root policy conflicts with its UID 0 init containers.
+func TestGPUClusterReconcilePreservesPluginOnNonRootConflict(t *testing.T) {
+	cfg := &nvidiav1alpha1.GPUCluster{ObjectMeta: metav1.ObjectMeta{Name: "config", UID: "gpucluster-uid"}}
+	cfg.Status.State = nvidiav1alpha1.Ready
+	cfg.Spec.Daemonsets.PodSecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: new(true)}
+
+	plugin := gccOwnedDaemonSet("nvidia-dra-driver-kubelet-plugin", cfg, false)
+	plugin.Spec.Template.Spec.InitContainers = []corev1.Container{{
+		Name:            "driver-validation",
+		SecurityContext: &corev1.SecurityContext{RunAsUser: new(int64(0))},
+	}}
+
+	r, c := newGPUClusterReconciler(t, cfg, plugin)
+	r.conditionUpdater = conditions.NewGPUClusterUpdater(c)
+	manager := r.stateManager.(*fakeStateManager)
+
+	gccReconcile(t, r, cfg.Name)
+
+	require.Nil(t, manager.lastCatalog, "no operand should sync while the policy conflicts")
+	current := &nvidiav1alpha1.GPUCluster{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cfg), current))
+	require.Equal(t, nvidiav1alpha1.NotReady, current.Status.State)
+
+	problem := meta.FindStatusCondition(current.Status.Conditions, conditions.Error)
+	require.NotNil(t, problem)
+	require.Equal(t, metav1.ConditionTrue, problem.Status)
+	require.Equal(t, conditions.PrerequisiteNotMet, problem.Reason)
+	require.Contains(t, problem.Message, "spec.daemonsets.podSecurityContext.runAsNonRoot")
+	require.Contains(t, problem.Message, "root")
+
+	// A repair failure must be retried without resuming the rollout.
+	dir := r.draManifestDir
+	r.draManifestDir = t.TempDir()
+	_, err := r.Reconcile(t.Context(), gccRequest(cfg.Name))
+	require.ErrorContains(t, err, "repair DRA ResourceSlice admission")
+	r.draManifestDir = dir
+
+	key := client.ObjectKey{Name: "resourceslices-policy-nvidia-dra-driver"}
+	for _, control := range []client.Object{&admissionv1.ValidatingAdmissionPolicy{}, &admissionv1.ValidatingAdmissionPolicyBinding{}} {
+		require.NoError(t, c.Get(t.Context(), key, control))
+		require.NoError(t, c.Delete(t.Context(), control))
+		gccReconcile(t, r, cfg.Name)
+		require.NoError(t, c.Get(t.Context(), key, control))
+		require.True(t, metav1.IsControlledBy(control, cfg))
+	}
+	require.Nil(t, manager.lastCatalog)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cfg), current))
+
+	stored := &appsv1.DaemonSet{}
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(plugin), stored))
+	require.Equal(t, plugin.Spec.Template, stored.Spec.Template)
+
+	current.Spec.Daemonsets.PodSecurityContext.RunAsNonRoot = new(false)
+	require.NoError(t, c.Update(t.Context(), current))
+	gccReconcile(t, r, cfg.Name)
+	require.NotNil(t, manager.lastCatalog)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cfg), current))
+	require.Equal(t, nvidiav1alpha1.Ready, current.Status.State)
+	require.True(t, meta.IsStatusConditionFalse(current.Status.Conditions, conditions.Error))
 }
 
 // Operand states that are not ready without an error are named in the OperandNotReady condition.

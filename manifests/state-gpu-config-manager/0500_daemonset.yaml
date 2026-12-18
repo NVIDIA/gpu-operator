@@ -42,6 +42,9 @@ spec:
         {{- end }}
       {{- end }}
     spec:
+      {{- with .Daemonsets.PodSecurityContext }}
+      securityContext: {{ . | toJson }}
+      {{- end }}
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:

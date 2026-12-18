@@ -41,6 +41,9 @@ spec:
       {{- end }}
     spec:
       priorityClassName: {{ .Daemonsets.PriorityClassName | default "system-node-critical" | quote }}
+      {{- with .Daemonsets.PodSecurityContext }}
+      securityContext: {{ . | toJson }}
+      {{- end }}
       serviceAccountName: nvidia-dcgm-dra
       # Gate scheduling on the per-component deploy label so the k8s-driver-manager
       # can pause it to drain DCGM off a node during a driver reload.

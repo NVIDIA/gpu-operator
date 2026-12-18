@@ -55,7 +55,8 @@ spec:
               daemonsets:
                 description: |-
                   Daemonsets defines the common configuration applied to all DaemonSets deployed
-                  by the GPUCluster controller.
+                  by the GPUCluster controller. Leave podSecurityContext.runAsNonRoot unset or false.
+                  The DRA kubelet plugin requires root for its init containers.
                 properties:
                   annotations:
                     additionalProperties:
@@ -74,8 +75,8 @@ spec:
                       and services.
                     type: object
                   podSecurityContext:
-                    description: 'Optional: Set pod-level security context for all
-                      DaemonSet pods (applies as defaults to all containers)'
+                    description: PodSecurityContext sets the Pod-level security context
+                      of every operand DaemonSet. NVIDIADriver CRs use their own spec.podSecurityContext.
                     properties:
                       appArmorProfile:
                         description: |-

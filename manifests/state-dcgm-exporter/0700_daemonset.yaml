@@ -44,6 +44,9 @@ spec:
       {{- end }}
     spec:
       priorityClassName: {{ .Daemonsets.PriorityClassName | default "system-node-critical" | quote }}
+      {{- with .Daemonsets.PodSecurityContext }}
+      securityContext: {{ . | toJson }}
+      {{- end }}
       serviceAccountName: nvidia-dcgm-exporter-dra
       automountServiceAccountToken: true
       # Gate scheduling on the per-component deploy label so the k8s-driver-manager

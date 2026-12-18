@@ -147,6 +147,12 @@ func (nlc *nodeLabelingController) removeDisabledGPUClusterOperands(ctx context.
 
 func (nlc *nodeLabelingController) reconcileAllocatorPlacement(ctx context.Context, node *corev1.Node, stack string) {
 	labels := node.Labels
+	// Freeze the current placement while the plugin cannot roll out. Withdrawing
+	// it would strand existing DRA claims or remove a working device plugin.
+	if stack == allocator.DRA && nlc.gpuCluster != nil && draNonRootConflict(nlc.gpuCluster) {
+		return
+	}
+
 	dpEligible, draEligible := allocationEligibility(nlc.clusterPolicy, nlc.gpuCluster)
 	eligible := (stack == allocator.DP && dpEligible) || (stack == allocator.DRA && draEligible)
 	if !eligible {
