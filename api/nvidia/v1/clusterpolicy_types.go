@@ -1108,7 +1108,9 @@ type DCGMExporterSpec struct {
 	EnablePodUID *bool `json:"enablePodUID,omitempty"`
 
 	// Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
-	// Empty means all pod labels are included.
+	// When pod labels are enabled, an empty list includes all labels unless an
+	// exporter allowlist or config file is supplied through env or args.
+	// With a custom config file, set the allowlist there or provide it explicitly.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Pod label allowlist regex"
@@ -2357,20 +2359,26 @@ func (e *DCGMExporterSpec) IsPodUIDEnabled() bool {
 	return *e.EnablePodUID
 }
 
-// EffectivePodLabelAllowlist returns the pod label allowlist the Operator passes to DCGM
-// Exporter, or nil if the Operator should not set one. With pod labels on and no allowlist
-// in the spec or env, it returns ".*": exporter 4.9 refuses to start without an allowlist,
-// and an empty allowlist has always meant every label. A
-// DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS or DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX
-// entry in Env overrides the spec, as it does in the exporter.
+// EffectivePodLabelAllowlist preserves the Operator's all-labels default for
+// exporters that require an explicit pattern when pod labels are enabled.
 func (e *DCGMExporterSpec) EffectivePodLabelAllowlist() []string {
 	if len(e.PodLabelAllowlistRegex) > 0 {
 		return e.PodLabelAllowlistRegex
 	}
+
+	// Exporter environment variables override YAML. A default wildcard would
+	// expose labels excluded by a user-selected config file.
+	for _, arg := range e.Args {
+		flag, _, _ := strings.Cut(arg, "=")
+		if flag == "--config-file" || flag == "-config-file" {
+			return nil
+		}
+	}
+
 	podLabelsEnabled := e.IsPodLabelsEnabled()
 	for _, env := range e.Env {
 		switch env.Name {
-		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX":
+		case "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX", "DCGM_EXPORTER_CONFIG_FILE":
 			return nil
 		case "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS":
 			// The exporter parses its bool flags with strconv.ParseBool.

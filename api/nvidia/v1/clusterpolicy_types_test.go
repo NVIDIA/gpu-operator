@@ -134,6 +134,31 @@ func TestDCGMExporterPodLabelAllowlist(t *testing.T) {
 			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{allowlistEnv}},
 			want: nil,
 		},
+		"config file selected by environment": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Env: []EnvVar{
+				{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/config.yaml"},
+			}},
+		},
+		"config file selected by argument": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Args: []string{"--config-file", "/config.yaml"}},
+		},
+		"config file with labels enabled by environment": {
+			spec: DCGMExporterSpec{Env: []EnvVar{podLabelsEnv("true")}, Args: []string{"--config-file=/config.yaml"}},
+		},
+		"single dash config file": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Args: []string{"-config-file=/config.yaml"}},
+		},
+		"explicit allowlist overrides the file": {
+			spec: DCGMExporterSpec{
+				EnablePodLabels: &enabled, Args: []string{"--config-file=/config.yaml"},
+				PodLabelAllowlistRegex: []string{"^team$"},
+			},
+			want: []string{"^team$"},
+		},
+		"web config is unrelated to pod labels": {
+			spec: DCGMExporterSpec{EnablePodLabels: &enabled, Args: []string{"--web-config-file=/web.yaml"}},
+			want: []string{".*"},
+		},
 		"pod UID only": {
 			spec: DCGMExporterSpec{EnablePodUID: &enabled},
 			want: nil,

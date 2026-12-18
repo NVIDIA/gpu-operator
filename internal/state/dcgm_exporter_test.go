@@ -173,6 +173,11 @@ func TestDCGMExporterPodLabelAllowlistDefault(t *testing.T) {
 			}},
 			want: []string{".*"},
 		},
+		"leave the file allowlist in effect": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true), Env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/config.yaml"},
+			}},
+		},
 		"allowlist set in env": {
 			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true), Env: []nvidiav1.EnvVar{
 				{Name: allowlistEnvName, Value: "^app$"},

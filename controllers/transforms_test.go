@@ -2084,6 +2084,27 @@ func TestTransformDCGMExporter(t *testing.T) {
 	}
 }
 
+func TestTransformDCGMExporterPreservesFileAllowlist(t *testing.T) {
+	ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+	spec := &gpuv1.ClusterPolicySpec{
+		DCGMExporter: gpuv1.DCGMExporterSpec{
+			Repository:      "nvcr.io/nvidia/k8s",
+			Image:           "dcgm-exporter",
+			Version:         "4.9.0",
+			EnablePodLabels: new(true),
+			Args:            []string{"--config-file=/config.yaml"},
+		},
+	}
+
+	err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+	require.NoError(t, err)
+	container := ds.Spec.Template.Spec.Containers[0]
+	require.Equal(t, spec.DCGMExporter.Args, container.Args)
+	for _, env := range container.Env {
+		require.NotEqual(t, DCGMExporterPodLabelAllowlistEnvName, env.Name)
+	}
+}
+
 func TestTransformDCGM(t *testing.T) {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("100m"),
