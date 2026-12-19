@@ -87,6 +87,10 @@ spec:
         env:
         - name: COMPONENT
           value: driver
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
         - name: WITH_WAIT
           value: "true"
         # Validate with 'nvidia-smi --version': GPUs may be bound to vfio-pci.
