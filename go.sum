@@ -22,8 +22,8 @@ github.com/NVIDIA/k8s-kata-manager v0.2.3 h1:d5+gRFqU5el/fKMXhHUaPY7haj+dbHL4nDs
 github.com/NVIDIA/k8s-kata-manager v0.2.3/go.mod h1:xx5OUiMsHyKbyX0JjKHqAftvqS8vx00LFn/5EaMdtB4=
 github.com/NVIDIA/k8s-operator-libs v0.0.0-20261208110133-46abec60aee7 h1:sRSxZopOVA9xd/lLAUU2FFzEqvkIbiUiwcfFxggbGy0=
 github.com/NVIDIA/k8s-operator-libs v0.0.0-20261208110133-46abec60aee7/go.mod h1:TfactzFEcVt03/Qi40SkwOawkVVTXfNZJvhkS7hzTaM=
-github.com/NVIDIA/nvidia-container-toolkit v1.20.3 h1:Rq74EGvnIyh0qyNvT36dVYal+ez4jShJGo8YTF/d3Cc=
-github.com/NVIDIA/nvidia-container-toolkit v1.20.3/go.mod h1:uEZ5CxUR6iSSKd18BQmsdiruDaZ0Zm63Kv4pOmlP8eQ=
+github.com/NVIDIA/nvidia-container-toolkit v1.20.1-0.20261216232550-ff29e97a55e6 h1:teF7FD56x2VlGPw+R4Zc4xLwpp7viuFE8E8w9a8IwzU=
+github.com/NVIDIA/nvidia-container-toolkit v1.20.1-0.20261216232550-ff29e97a55e6/go.mod h1:u+jR0iFlXF1D0EhjMl/lmdLsTIyUyiwIs+z6o8QyECQ=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5/go.mod h1:wHh0iHkYZB8zMSxRWpUBQtwG5a7fFgvEO+odwuTv2gs=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
