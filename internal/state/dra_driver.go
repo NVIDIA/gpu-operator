@@ -18,11 +18,13 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -146,6 +148,20 @@ func (s *stateDRADriver) Sync(ctx context.Context, customResource any, infoCatal
 
 	objs, err := s.getManifestObjects(ctx, cr, infoCatalog)
 	if err != nil {
+		// A rollout error leaves the previous plugin running. Repair its admission
+		// controls without applying any workload changes from the rejected spec.
+		var controls []*unstructured.Unstructured
+		for _, obj := range objs {
+			switch obj.GroupVersionKind() {
+			case admissionv1.SchemeGroupVersion.WithKind("ValidatingAdmissionPolicy"),
+				admissionv1.SchemeGroupVersion.WithKind("ValidatingAdmissionPolicyBinding"):
+				controls = append(controls, obj)
+			}
+		}
+		if len(controls) > 0 {
+			_, syncErr := s.syncObjects(ctx, cr, controls)
+			err = errors.Join(err, syncErr)
+		}
 		return SyncStateNotReady, fmt.Errorf("failed to create k8s objects from manifests: %w", err)
 	}
 
@@ -268,7 +284,11 @@ func (s *stateDRADriver) getManifestObjects(ctx context.Context, cr *nvidiav1alp
 	renderData.MPSSupport = draFeatureGateEnabled(gpuGates, draGateMPSSupport, draGateAllAlpha, false)
 	renderData.PassthroughSupport = draFeatureGateEnabled(gpuGates, draGatePassthroughSupport, draGateAllAlpha, false)
 
-	return s.renderObjects(ctx, renderData)
+	objects, err := s.renderObjects(ctx, renderData)
+	if err != nil {
+		return nil, err
+	}
+	return objects, applyDaemonSetRollout(objects, &cr.Spec.Daemonsets)
 }
 
 // getDRADriverSpec builds the render-time DRA driver spec, resolving the DRA driver
