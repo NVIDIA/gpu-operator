@@ -4,6 +4,7 @@ package cli
 
 import (
 	"io"
+	"maps"
 	"strings"
 	"text/tabwriter"
 	"text/template"
@@ -77,7 +78,7 @@ CATEGORY:
 DESCRIPTION:
    {{template "descriptionTemplate" .}}{{end}}{{if .VisibleCommands}}
 
-COMMANDS:{{template "visibleCommandTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
+COMMANDS:{{template "visibleCommandCategoryTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
 
 OPTIONS:{{template "visibleFlagCategoryTemplate" .}}{{else if .VisibleFlags}}
 
@@ -128,9 +129,7 @@ func DefaultPrintHelpCustom(out io.Writer, templ string, data any, customFuncs m
 		}
 	}
 
-	for key, value := range customFuncs {
-		funcMap[key] = value
-	}
+	maps.Copy(funcMap, customFuncs)
 
 	w := tabwriter.NewWriter(out, 1, 8, 2, ' ', 0)
 	t := template.Must(template.New("help").Funcs(funcMap).Parse(templ))
