@@ -37,17 +37,17 @@ func unquoteUsage(usage string) (string, string) {
 
 func prefixedNames(names []string, placeholder string) string {
 	var prefixed strings.Builder
-	for i, name := range names {
+	for _, name := range names {
 		if name == "" {
 			continue
+		}
+		if prefixed.Len() > 0 {
+			prefixed.WriteString(", ")
 		}
 
 		prefixed.WriteString(prefixFor(name) + name)
 		if placeholder != "" {
 			prefixed.WriteString(" " + placeholder)
-		}
-		if i < len(names)-1 {
-			prefixed.WriteString(", ")
 		}
 	}
 	return prefixed.String()
@@ -70,6 +70,11 @@ func withEnvHint(envVars []string, str string) string {
 		envText = defaultEnvFormat(envVars)
 	} else {
 		envText = envFormat(envVars, "%", "%, %", "%")
+	}
+	// A flag with no usage text: the hint starts the usage column, so it
+	// must not add a space in front of it.
+	if strings.HasSuffix(str, "\t") {
+		envText = strings.TrimPrefix(envText, " ")
 	}
 	return str + envText
 }
@@ -119,11 +124,11 @@ func stringifyFlag(f Flag) string {
 
 	usageWithDefault := strings.TrimSpace(usage + defaultValueString)
 
-	pn := prefixedNames(f.Names(), placeholder)
+	pn := FlagNamePrefixer(f.Names(), placeholder)
 	sliceFlag, ok := f.(DocGenerationMultiValueFlag)
 	if ok && sliceFlag.IsMultiValueFlag() {
 		pn = pn + " [ " + pn + " ]"
 	}
 
-	return withEnvHint(df.GetEnvVars(), fmt.Sprintf("%s\t%s", pn, usageWithDefault))
+	return FlagEnvHinter(df.GetEnvVars(), fmt.Sprintf("%s\t%s", pn, usageWithDefault))
 }

@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -107,7 +110,7 @@ type envVarValueSource struct {
 }
 
 func (e *envVarValueSource) Lookup() (string, bool) {
-	return os.LookupEnv(strings.TrimSpace(string(e.key)))
+	return os.LookupEnv(strings.TrimSpace(e.key))
 }
 
 func (e *envVarValueSource) IsFromEnv() bool {
@@ -194,39 +197,26 @@ func (ms *mapSource) GoString() string {
 // If that is the case, it will recursively traverse the map based on the '.' delimited sections to find
 // a nested value for the key.
 func (ms *mapSource) Lookup(name string) (any, bool) {
-	sections := strings.Split(name, ".")
-	if name == "" || len(sections) == 0 {
+	if name == "" {
 		return nil, false
 	}
 
-	node := ms.m
-
-	// traverse into the map based on the dot-separated sections
-	if len(sections) >= 2 { // the last section is the value we want, we will return it directly at the end
-		for _, section := range sections[:len(sections)-1] {
-			child, ok := node[section]
-			if !ok {
-				return nil, false
-			}
-
-			switch child := child.(type) {
-			case map[string]any:
-				node = make(map[any]any, len(child))
-				for k, v := range child {
-					node[k] = v
-				}
-			case map[any]any:
-				node = child
-			default:
-				return nil, false
-			}
+	var node any = ms.m
+	for section := range strings.SplitSeq(name, ".") {
+		var ok bool
+		switch m := node.(type) {
+		case map[any]any:
+			node, ok = m[section]
+		case map[string]any:
+			node, ok = m[section]
+		default:
+			return nil, false
+		}
+		if !ok {
+			return nil, false
 		}
 	}
-
-	if val, ok := node[sections[len(sections)-1]]; ok {
-		return val, true
-	}
-	return nil, false
+	return node, true
 }
 
 type mapValueSource struct {
@@ -250,9 +240,35 @@ func (mvs *mapValueSource) GoString() string {
 }
 
 func (mvs *mapValueSource) Lookup() (string, bool) {
-	if v, ok := mvs.ms.Lookup(mvs.key); !ok {
+	v, ok := mvs.ms.Lookup(mvs.key)
+	// A key without a value, such as "port:" in YAML, has nothing to parse.
+	if !ok || v == nil {
 		return "", false
-	} else {
-		return fmt.Sprintf("%+v", v), true
 	}
+
+	// A slice flag parses a serialized list without splitting it, so the value
+	// keeps its own separators (a comma inside an element, or a custom
+	// SliceFlagSeparator) instead of arriving as Go's "[a b]" formatting.
+	// Only a list of scalars has a form a flag can decode: a []byte marshals to
+	// a string and a slice of structs to objects, and both would carry the
+	// internal prefix into a flag that cannot strip it.
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		if b, err := json.Marshal(v); err == nil {
+			if _, err := serializedListElements(string(b)); err == nil {
+				return slPfx() + string(b), true
+			}
+		}
+	}
+
+	// encoding/json decodes numbers as float64; %+v would print 1000000 as
+	// "1e+06", which integer flags cannot parse.
+	switch f := v.(type) {
+	case float64:
+		return strconv.FormatFloat(f, 'f', -1, 64), true
+	case float32:
+		return strconv.FormatFloat(float64(f), 'f', -1, 32), true
+	}
+
+	return fmt.Sprintf("%+v", v), true
 }
