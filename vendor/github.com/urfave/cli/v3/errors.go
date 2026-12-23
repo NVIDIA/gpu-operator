@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -43,6 +44,12 @@ func (m *multiError) Errors() []error {
 	errs := make([]error, len(*m))
 	copy(errs, *m)
 	return errs
+}
+
+// Unwrap returns a copy of the wrapped errors so [errors.Is] and [errors.As]
+// can match any error combined into this [MultiError].
+func (m *multiError) Unwrap() []error {
+	return m.Errors()
 }
 
 type requiredFlagsErr interface {
@@ -130,10 +137,11 @@ func Exit(message any, exitCode int) ExitCoder {
 	var err error
 
 	switch e := message.(type) {
-	case ErrorFormatter:
-		err = fmt.Errorf("%+v", message)
 	case error:
 		err = e
+		if _, ok := e.(ErrorFormatter); ok {
+			err = fmt.Errorf("%+w", e)
+		}
 	default:
 		err = fmt.Errorf("%+v", message)
 	}
@@ -152,8 +160,8 @@ func (ee *exitError) ExitCode() int {
 	return ee.exitCode
 }
 
-// Unwrap returns the error given to [Exit], so that [errors.Is] and
-// [errors.As] can inspect it through the ExitCoder wrapper.
+// Unwrap exposes the error passed to [Exit] to [errors.Is] and [errors.As],
+// including when the error is wrapped to preserve its formatted message.
 func (ee *exitError) Unwrap() error {
 	return ee.err
 }
@@ -165,13 +173,25 @@ func (ee *exitError) Unwrap() error {
 // for the ExitCoder interface, and OsExiter will be called with the last exit
 // code found, or exit code 1 if no ExitCoder is found.
 //
+// An ExitCoder that is wrapped with fmt.Errorf("%w") is handled the same way,
+// so adding context to an error does not lose its exit code.
+//
 // This function is the default error-handling behavior for a Command.
 func HandleExitCoder(err error) {
 	if err == nil {
 		return
 	}
 
-	if exitErr, ok := err.(ExitCoder); ok {
+	_, isExitCoder := err.(ExitCoder)
+	// A MultiError is handled as a whole: unwrapping it would find its first
+	// ExitCoder and lose the documented "last exit code wins".
+	if multiErr, ok := err.(MultiError); ok && !isExitCoder {
+		code := handleMultiError(multiErr, 1)
+		OsExiter(code)
+		return
+	}
+
+	if exitErr, ok := errors.AsType[ExitCoder](err); ok {
 		if msg := err.Error(); msg != "" {
 			if _, ok := exitErr.(ErrorFormatter); ok {
 				_, _ = fmt.Fprintf(ErrWriter, "%+v\n", err)
@@ -182,22 +202,15 @@ func HandleExitCoder(err error) {
 		OsExiter(exitErr.ExitCode())
 		return
 	}
-
-	if multiErr, ok := err.(MultiError); ok {
-		code := handleMultiError(multiErr)
-		OsExiter(code)
-		return
-	}
 }
 
-func handleMultiError(multiErr MultiError) int {
-	code := 1
+func handleMultiError(multiErr MultiError, code int) int {
 	for _, merr := range multiErr.Errors() {
 		if multiErr2, ok := merr.(MultiError); ok {
-			code = handleMultiError(multiErr2)
+			code = handleMultiError(multiErr2, code)
 		} else if merr != nil {
 			fmt.Fprintln(ErrWriter, merr)
-			if exitErr, ok := merr.(ExitCoder); ok {
+			if exitErr, ok := errors.AsType[ExitCoder](merr); ok {
 				code = exitErr.ExitCode()
 			}
 		}

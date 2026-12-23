@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"unicode"
 )
 
-type helpShownKey struct{}
+type (
+	helpShownKey struct{}
+	helpFlagKey  struct{}
+	runArgsKey   struct{}
+)
 
 func (cmd *Command) parseArgsFromStdin() ([]string, error) {
 	type state int
@@ -20,7 +25,7 @@ func (cmd *Command) parseArgsFromStdin() ([]string, error) {
 
 	st := stateSearchForToken
 	linenum := 1
-	token := ""
+	var token strings.Builder
 	args := []string{}
 
 	breader := bufio.NewReader(cmd.Reader)
@@ -31,15 +36,13 @@ outer:
 		if err == io.EOF {
 			switch st {
 			case stateSearchForToken:
-				if token != "--" {
-					args = append(args, token)
+				if value := token.String(); value != "" && value != "--" {
+					args = append(args, value)
 				}
 			case stateSearchForString:
 				// make sure string is not empty
-				for _, t := range token {
-					if !unicode.IsSpace(t) {
-						args = append(args, token)
-					}
+				if value := token.String(); strings.TrimSpace(value) != "" {
+					args = append(args, value)
 				}
 			}
 			break outer
@@ -53,27 +56,27 @@ outer:
 				if ch == '\n' {
 					linenum++
 				}
-				if token != "" {
+				if token.Len() > 0 {
 					// end the processing here
-					if token == "--" {
+					if token.String() == "--" {
 						break outer
 					}
-					args = append(args, token)
-					token = ""
+					args = append(args, token.String())
+					token.Reset()
 				}
 				if ch == '"' {
 					st = stateSearchForString
 				}
 				continue
 			}
-			token += string(ch)
+			token.WriteRune(ch)
 		case stateSearchForString:
 			if ch != '"' {
-				token += string(ch)
+				token.WriteRune(ch)
 			} else {
-				if token != "" {
-					args = append(args, token)
-					token = ""
+				if token.Len() > 0 {
+					args = append(args, token.String())
+					token.Reset()
 				}
 				/*else {
 					//TODO. Should we pass in empty strings ?
@@ -130,6 +133,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		// into the next
 		cmd.shellCompletion = false
 		cmd.shellCompletionPastDoubleDash = false
+		ctx = context.WithValue(ctx, runArgsKey{}, osArgs)
 		cmd.shellCompletion, osArgs = checkShellCompleteFlag(cmd, osArgs)
 
 		tracef("setting cmd.shellCompletion=%[1]v from checkShellCompleteFlag (cmd=%[2]q)", cmd.shellCompletion && cmd.EnableShellCompletion, cmd.Name)
@@ -162,11 +166,27 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 	var err error
 
+	// Parsing and dispatch may both need the match for the first positional
+	// argument. A custom matcher should see that argument only once.
+	var matchedCommand *Command
+	var resolved bool
+	resolveFirstCommand := func(name string) *Command {
+		if !resolved {
+			if cmd.SuggestCommandFunc != nil && name != "--" {
+				name = cmd.SuggestCommandFunc(cmd.Commands, name)
+				tracef("suggested command name=%[1]q (cmd=%[2]q)", name, cmd.Name)
+			}
+			matchedCommand = cmd.Command(name)
+			resolved = true
+		}
+		return matchedCommand
+	}
+
 	if cmd.SkipFlagParsing {
 		tracef("skipping flag parsing (cmd=%[1]q)", cmd.Name)
 		cmd.parsedArgs = args
 	} else {
-		cmd.parsedArgs, err = cmd.parseFlags(args)
+		cmd.parsedArgs, err = cmd.parseFlags(args, resolveFirstCommand)
 	}
 
 	tracef("using post-parse arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
@@ -189,13 +209,13 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 			ctx = context.WithValue(ctx, helpShownKey{}, true)
 			if cmd.parent == nil {
 				_ = ShowRootCommandHelp(cmd)
-			} else {
+			} else if helpErr := ShowCommandHelp(ctx, cmd.parent, cmd.Name); helpErr != nil {
 				_ = ShowSubcommandHelp(cmd)
 			}
 			return ctx, nil
 		}
-		if cmd.OnUsageError != nil {
-			err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
+		if onUsageError := findOnUsageError(cmd); onUsageError != nil {
+			err = onUsageError(ctx, cmd, err, cmd.parent != nil)
 			err = cmd.handleExitCoder(ctx, err)
 			return ctx, err
 		}
@@ -211,8 +231,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 				if err := ShowRootCommandHelp(cmd); err != nil {
 					tracef("SILENTLY IGNORING ERROR running ShowRootCommandHelp %[1]v (cmd=%[2]q)", err, cmd.Name)
 				}
-			} else {
-				tracef("running ShowSubcommandHelp for %[1]q", cmd.Name)
+			} else if helpErr := ShowCommandHelp(ctx, cmd.parent, cmd.Name); helpErr != nil {
 				_ = ShowSubcommandHelp(cmd)
 			}
 		}
@@ -222,6 +241,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 	if cmd.checkHelp() {
 		ctx = context.WithValue(ctx, helpShownKey{}, true)
+		ctx = context.WithValue(ctx, helpFlagKey{}, true)
 		return ctx, helpCommandAction(ctx, cmd)
 	} else {
 		tracef("no help is wanted (cmd=%[1]q)", cmd.Name)
@@ -261,28 +281,6 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		}()
 	}
 
-	// Walk the parent chain to check mutually exclusive flag groups
-	// defined on ancestor commands, since persistent flags are inherited.
-	for pCmd := cmd; pCmd != nil; pCmd = pCmd.parent {
-		for _, grp := range pCmd.MutuallyExclusiveFlags {
-			if err := grp.check(cmd); err != nil {
-				if cmd.OnUsageError != nil {
-					err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
-				} else {
-					fmt.Fprintf(cmd.Root().ErrWriter, "Incorrect Usage: %s\n\n", err.Error())
-					if cmd.parent == nil {
-						_ = ShowRootCommandHelp(cmd)
-					} else {
-						if err := ShowCommandHelp(ctx, cmd.parent, cmd.Name); err != nil {
-							_ = ShowSubcommandHelp(cmd)
-						}
-					}
-				}
-				return ctx, err
-			}
-		}
-	}
-
 	var subCmd *Command
 	if cmd.parsedArgs.Present() {
 		tracef("checking positional args %[1]q (cmd=%[2]q)", cmd.parsedArgs, cmd.Name)
@@ -291,11 +289,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 		tracef("using first positional argument as sub-command name=%[1]q (cmd=%[2]q)", name, cmd.Name)
 
-		if cmd.SuggestCommandFunc != nil && name != "--" {
-			name = cmd.SuggestCommandFunc(cmd.Commands, name)
-			tracef("suggested command name=%1[q] (cmd=%[2]q)", name, cmd.Name)
-		}
-		subCmd = cmd.Command(name)
+		subCmd = resolveFirstCommand(name)
 		if subCmd == nil {
 			hasDefault := cmd.DefaultCommand != ""
 
@@ -307,7 +301,9 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 				argsWithDefault := cmd.argsWithDefaultCommand(cmd.parsedArgs)
 				tracef("using default command args=%[1]q (cmd=%[2]q)", argsWithDefault, cmd.Name)
 				subCmd = cmd.Command(argsWithDefault.First())
-				cmd.parsedArgs = argsWithDefault
+				if subCmd != nil {
+					cmd.parsedArgs = argsWithDefault
+				}
 			}
 		}
 	} else if cmd.DefaultCommand != "" {
@@ -327,6 +323,35 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		// from the sub command.
 		ctx, err = subCmd.run(ctx, cmd.Args().Slice())
 		return ctx, err
+	}
+
+	// Walk the parent chain to check mutually exclusive flag groups
+	// defined on ancestor commands, since persistent flags are inherited.
+	// Only the command that is actually executed checks them: a subcommand
+	// parses the inherited flags that follow its name, so an ancestor that
+	// checked its group before dispatching would not see them.
+	// The help and completion commands skip this, as they skip required flags.
+	if !cmd.builtInHelp && !cmd.isCompletionCommand {
+		for pCmd := cmd; pCmd != nil; pCmd = pCmd.parent {
+			for _, grp := range pCmd.MutuallyExclusiveFlags {
+				if err := grp.check(cmd); err != nil {
+					if onUsageError := findOnUsageError(cmd); onUsageError != nil {
+						err = onUsageError(ctx, cmd, err, cmd.parent != nil)
+						err = cmd.handleExitCoder(ctx, err)
+					} else {
+						fmt.Fprintf(cmd.Root().ErrWriter, "Incorrect Usage: %s\n\n", err.Error())
+						if cmd.parent == nil {
+							_ = ShowRootCommandHelp(cmd)
+						} else {
+							if err := ShowCommandHelp(ctx, cmd.parent, cmd.Name); err != nil {
+								_ = ShowSubcommandHelp(cmd)
+							}
+						}
+					}
+					return ctx, err
+				}
+			}
+		}
 	}
 
 	// This code path is the innermost command execution. Here we actually
@@ -383,8 +408,8 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 				if _, ok := err.(*errRequiredArguments); ok {
 					return cmd.handleRequiredError(ctx, err)
 				}
-				if cmd.OnUsageError != nil {
-					err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
+				if onUsageError := findOnUsageError(cmd); onUsageError != nil {
+					err = onUsageError(ctx, cmd, err, cmd.parent != nil)
 				}
 				err = cmd.handleExitCoder(ctx, err)
 				return ctx, err
@@ -398,14 +423,19 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		deferErr = cmd.handleExitCoder(ctx, err)
 	}
 
-	tracef("returning deferErr (cmd=%[1]q) %[2]q", cmd.Name, deferErr)
+	if deferErr == nil {
+		tracef("returning deferErr (cmd=%[1]q) %[2]v", cmd.Name, deferErr)
+	} else {
+		tracef("returning deferErr (cmd=%[1]q) %[2]q", cmd.Name, deferErr)
+	}
 	return ctx, deferErr
 }
 
 func (cmd *Command) handleRequiredError(ctx context.Context, err error) (context.Context, error) {
 	cmd.isInError = true
-	if cmd.OnUsageError != nil {
-		err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
+	if onUsageError := findOnUsageError(cmd); onUsageError != nil {
+		err = onUsageError(ctx, cmd, err, cmd.parent != nil)
+		err = cmd.handleExitCoder(ctx, err)
 	} else {
 		fmt.Fprintf(cmd.Root().ErrWriter, "Incorrect Usage: %s\n\n", err.Error())
 		if cmd.parent == nil {
@@ -450,6 +480,16 @@ func printDeprecationWarnings(cmdChain []*Command) {
 			}
 		}
 	}
+}
+
+// findOnUsageError returns the OnUsageError of cmd, or of its nearest ancestor that sets one.
+func findOnUsageError(cmd *Command) OnUsageErrorFunc {
+	for c := cmd; c != nil; c = c.parent {
+		if c.OnUsageError != nil {
+			return c.OnUsageError
+		}
+	}
+	return nil
 }
 
 func findArgValidator(cmd *Command) ArgValidatorFunc {
