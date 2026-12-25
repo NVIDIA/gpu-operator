@@ -540,3 +540,81 @@ func TestGetDriverAdditionalConfigsLicensingSecretNoNLS(t *testing.T) {
 	_, hasToken := mountsByPath[consts.NLSClientTokenMountPath]
 	assert.False(t, hasToken, "NLS token must not be mounted when NLS is disabled")
 }
+
+func TestCleanupStaleDriverDaemonsetsDeployLabels(t *testing.T) {
+	scheme := driverTestScheme(t)
+
+	testCases := []struct {
+		name           string
+		driverType     nvidiav1alpha1.DriverType
+		nodeLabels     map[string]string
+		dsSelector     map[string]string
+		expectDeletion bool
+	}{
+		{
+			name: "paused-for-driver-upgrade preserves DaemonSet",
+			nodeLabels: map[string]string{
+				"pool":               "gold",
+				driverDeployLabelKey: "paused-for-driver-upgrade",
+			},
+			dsSelector: map[string]string{
+				"pool":               "gold",
+				driverDeployLabelKey: "true",
+			},
+			expectDeletion: false,
+		},
+		{
+			name: "pre-installed does not preserve inactive DaemonSet",
+			nodeLabels: map[string]string{
+				"pool":               "gold",
+				driverDeployLabelKey: "pre-installed",
+			},
+			dsSelector: map[string]string{
+				"pool":               "gold",
+				driverDeployLabelKey: "true",
+			},
+			expectDeletion: true,
+		},
+		{
+			name:       "vgpu-host-manager paused-for-driver-upgrade preserves DaemonSet",
+			driverType: nvidiav1alpha1.VGPUHostManager,
+			nodeLabels: map[string]string{
+				"pool":                    "gold",
+				vgpuManagerDeployLabelKey: "paused-for-driver-upgrade",
+			},
+			dsSelector: map[string]string{
+				"pool":                    "gold",
+				vgpuManagerDeployLabelKey: "true",
+			},
+			expectDeletion: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "node-1",
+					Labels: tc.nodeLabels,
+				},
+			}
+			ds := newDaemonSet("ds-driver", "driver-a", 0, 0, tc.dsSelector)
+			desired := []*unstructured.Unstructured{newDaemonSetUnstructured(ds.Name, ds.Namespace)}
+
+			fakeClient := newDaemonSetOwnerIndexClient(scheme, node, ds)
+			driverState := newTestStateDriver(t, fakeClient, scheme)
+			driverCR := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "driver-a"},
+				Spec:       nvidiav1alpha1.NVIDIADriverSpec{DriverType: tc.driverType},
+			}
+
+			require.NoError(t, driverState.cleanupStaleDriverDaemonsets(context.Background(), driverCR, desired))
+			err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(ds), &appsv1.DaemonSet{})
+			if tc.expectDeletion {
+				require.True(t, apierrors.IsNotFound(err), "expected NotFound, got: %v", err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}

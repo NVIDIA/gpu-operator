@@ -577,3 +577,91 @@ func TestGetNodePoolsPrecompiledImageDigest(t *testing.T) {
 		})
 	}
 }
+
+func TestGetNodePoolsDriverDeployLabels(t *testing.T) {
+	baseLabels := map[string]string{
+		consts.GPUPresentLabel:        "true",
+		consts.NVIDIADriverOwnerLabel: "driver-a",
+		nfdOSReleaseIDLabelKey:        "ubuntu",
+		nfdOSVersionIDLabelKey:        "24.04",
+	}
+
+	makeNode := func(name string, extra map[string]string) *corev1.Node {
+		lbls := maps.Clone(baseLabels)
+		maps.Copy(lbls, extra)
+		return &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   name,
+				Labels: lbls,
+			},
+		}
+	}
+
+	testCases := map[string]struct {
+		driverType    nvidiav1alpha1.DriverType
+		nodes         []client.Object
+		expectedPools int
+	}{
+		"pre-installed node produces no pool": {
+			nodes: []client.Object{
+				makeNode("node-pre", map[string]string{driverDeployLabelKey: "pre-installed"}),
+			},
+			expectedPools: 0,
+		},
+		"false deploy label produces no pool": {
+			nodes: []client.Object{
+				makeNode("node-false", map[string]string{driverDeployLabelKey: "false"}),
+			},
+			expectedPools: 0,
+		},
+		"true deploy label produces pool": {
+			nodes: []client.Object{
+				makeNode("node-true", map[string]string{driverDeployLabelKey: "true"}),
+			},
+			expectedPools: 1,
+		},
+		"paused-for-driver-upgrade preserves pool": {
+			nodes: []client.Object{
+				makeNode("node-paused", map[string]string{driverDeployLabelKey: "paused-for-driver-upgrade"}),
+			},
+			expectedPools: 1,
+		},
+		"mixed pre-installed and true keeps pool": {
+			nodes: []client.Object{
+				makeNode("node-pre", map[string]string{driverDeployLabelKey: "pre-installed"}),
+				makeNode("node-true", map[string]string{driverDeployLabelKey: "true"}),
+			},
+			expectedPools: 1,
+		},
+		"vgpu-host-manager checks vgpu-manager deploy label": {
+			driverType: nvidiav1alpha1.VGPUHostManager,
+			nodes: []client.Object{
+				makeNode("node-vgpu-pre", map[string]string{vgpuManagerDeployLabelKey: "pre-installed"}),
+			},
+			expectedPools: 0,
+		},
+		"vgpu-host-manager paused preserves pool": {
+			driverType: nvidiav1alpha1.VGPUHostManager,
+			nodes: []client.Object{
+				makeNode("node-vgpu-paused", map[string]string{vgpuManagerDeployLabelKey: "paused-for-driver-upgrade"}),
+			},
+			expectedPools: 1,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(tc.nodes...).Build()
+			nvd := &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{Name: "driver-a"},
+				Spec: nvidiav1alpha1.NVIDIADriverSpec{
+					DriverType: tc.driverType,
+				},
+			}
+
+			nodePools, err := getNodePools(context.Background(), k8sClient, nvd, false)
+			require.NoError(t, err)
+			require.Len(t, nodePools, tc.expectedPools)
+		})
+	}
+}
