@@ -41,13 +41,40 @@ const (
 // controller ignores changes to all other Node labels. A Node label that
 // getNodePools or the driver DaemonSet nodeSelector reads must be in this list,
 // or changes to that label do not trigger reconciliation.
+const (
+	driverDeployLabelKey          = "nvidia.com/gpu.deploy.driver"
+	vgpuManagerDeployLabelKey     = "nvidia.com/gpu.deploy.vgpu-manager"
+	driverDeployPreInstalledValue = "pre-installed"
+	driverDeployDisabledValue     = "false"
+)
+
+func driverDeployLabelKeyForCR(cr *nvidiav1alpha1.NVIDIADriver) string {
+	if cr.Spec.DriverType == nvidiav1alpha1.VGPUHostManager {
+		return vgpuManagerDeployLabelKey
+	}
+	return driverDeployLabelKey
+}
+
+// nodeWantsOperatorDriver reports whether node wants an operator-managed driver
+// DaemonSet for cr. Nodes labelled "pre-installed" or "false" do not want an
+// operator-managed driver; nodes labelled "true", "paused-for-driver-upgrade",
+// or other non-disabled values (or without the label) are included so active
+// upgrades and unlabelled nodes are not disrupted.
+func nodeWantsOperatorDriver(node corev1.Node, cr *nvidiav1alpha1.NVIDIADriver) bool {
+	val, ok := node.Labels[driverDeployLabelKeyForCR(cr)]
+	if !ok {
+		return true
+	}
+	return val != driverDeployPreInstalledValue && val != driverDeployDisabledValue
+}
+
 func DriverNodeLabelKeys() []string {
 	return []string{
 		consts.GPUPresentLabel,
 		consts.NVIDIADriverOwnerLabel,
 		// Set in the driver DaemonSet nodeSelector (manifests/state-driver/0500_daemonset.yaml).
-		"nvidia.com/gpu.deploy.driver",
-		"nvidia.com/gpu.deploy.vgpu-manager",
+		driverDeployLabelKey,
+		vgpuManagerDeployLabelKey,
 		nfdOSReleaseIDLabelKey,
 		nfdOSVersionIDLabelKey,
 		nfdOSVersionIDMajorLabelKey,
@@ -98,6 +125,9 @@ func getNodePools(ctx context.Context, k8sClient client.Client, cr *nvidiav1alph
 	}
 
 	for _, node := range nodeList.Items {
+		if !nodeWantsOperatorDriver(node, cr) {
+			continue
+		}
 		nodeLabels := node.GetLabels()
 
 		nodePool := nodePool{}

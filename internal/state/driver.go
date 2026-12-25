@@ -19,6 +19,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -303,6 +304,27 @@ func (s *stateDriver) cleanupStaleDriverDaemonsets(ctx context.Context, cr *nvid
 			}
 			if len(nodeList.Items) > 0 {
 				continue
+			}
+			// Keep the DaemonSet if a matching node currently holds a transient/non-disabled
+			// deploy label value such as "paused-for-driver-upgrade".
+			deployKey := driverDeployLabelKeyForCR(cr)
+			if ds.Spec.Template.Spec.NodeSelector[deployKey] == "true" {
+				relaxedSelector := maps.Clone(ds.Spec.Template.Spec.NodeSelector)
+				delete(relaxedSelector, deployKey)
+				relaxedList := &corev1.NodeList{}
+				if err := s.client.List(ctx, relaxedList, client.MatchingLabels(relaxedSelector)); err != nil {
+					return fmt.Errorf("failed to list nodes: %w", err)
+				}
+				keepDaemonSet := false
+				for _, node := range relaxedList.Items {
+					if val := node.Labels[deployKey]; val != "" && nodeWantsOperatorDriver(node, cr) {
+						keepDaemonSet = true
+						break
+					}
+				}
+				if keepDaemonSet {
+					continue
+				}
 			}
 			logger.V(consts.LogLevelInfo).Info("Deleting inactive driver DaemonSet", "Name", ds.Name)
 			err = s.client.Delete(ctx, &ds)
