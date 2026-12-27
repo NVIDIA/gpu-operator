@@ -315,7 +315,6 @@ func TestDCGMExporterRemovesDisabledServiceMonitor(t *testing.T) {
 
 func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGMExporterSpec)) {
 	const namespace = "test-operator"
-	const name = "nvidia-dcgm-exporter-dra"
 
 	s, k8sClient := newTestDCGMExporterSyncState(t, true)
 
@@ -331,7 +330,7 @@ func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGM
 
 	_, err := s.Sync(ctx, cr, catalog)
 	require.NoError(t, err)
-	key := client.ObjectKey{Namespace: namespace, Name: name}
+	key := client.ObjectKey{Namespace: namespace, Name: dcgmExporterServiceMonitorName}
 	owned := &promv1.ServiceMonitor{}
 	require.NoError(t, k8sClient.Get(ctx, key, owned))
 	require.True(t, metav1.IsControlledBy(owned, cr))
@@ -347,7 +346,7 @@ func testRemovesDisabledServiceMonitor(t *testing.T, turnOff func(*nvidiav1.DCGM
 	// even when it carries the state label: only the controller reference makes it ours.
 	manual := &promv1.ServiceMonitor{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: namespace,
+			Name: dcgmExporterServiceMonitorName, Namespace: namespace,
 			Labels: map[string]string{consts.StateLabel: s.Name()},
 		},
 		Spec: owned.Spec,
@@ -374,7 +373,7 @@ func TestDCGMExporterDisabledRemovesServiceMonitor(t *testing.T) {
 	cr.UID = "exporter-owner"
 	ctx := t.Context()
 	catalog := draSupportedCatalog()
-	key := client.ObjectKey{Namespace: "test-operator", Name: "nvidia-dcgm-exporter-dra"}
+	key := client.ObjectKey{Namespace: "test-operator", Name: dcgmExporterServiceMonitorName}
 
 	_, err := s.Sync(ctx, cr, catalog)
 	require.NoError(t, err)
@@ -395,7 +394,7 @@ func TestDCGMExporterServiceMonitorDeleteError(t *testing.T) {
 		wantErr   string
 	}{
 		"failed delete":    {deleteErr: apierrors.NewInternalError(assert.AnError), wantErr: "failed to remove disabled dcgm-exporter ServiceMonitor"},
-		"replaced monitor": {deleteErr: apierrors.NewConflict(gr, "nvidia-dcgm-exporter-dra", assert.AnError)},
+		"replaced monitor": {deleteErr: apierrors.NewConflict(gr, dcgmExporterServiceMonitorName, assert.AnError)},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {

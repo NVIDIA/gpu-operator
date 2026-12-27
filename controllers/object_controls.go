@@ -150,8 +150,6 @@ const (
 	MOFEDEnabledEnvName = "MOFED_ENABLED"
 	// GDRCopyEnabledEnvName is the envvar that enables injection of the GDRCopy device node with the device-plugin
 	GDRCopyEnabledEnvName = "GDRCOPY_ENABLED"
-	// ServiceMonitorCRDName is the name of the CRD defining the ServiceMonitor kind
-	ServiceMonitorCRDName = consts.ServiceMonitorCRDName
 	// DefaultToolkitInstallDir is the default toolkit installation directory on the host
 	DefaultToolkitInstallDir = "/usr/local/nvidia"
 	// ToolkitInstallDirEnvName is the name of the toolkit container env for configuring where NVIDIA Container Toolkit is installed
@@ -4876,7 +4874,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 	logger := n.logger.WithValues("ServiceMonitor", obj.Name, "Namespace", obj.Namespace)
 
 	// Check if ServiceMonitor is a valid kind
-	serviceMonitorCRDExists, err := crdExists(n, ServiceMonitorCRDName)
+	serviceMonitorCRDExists, err := crdExists(n, consts.ServiceMonitorCRDName)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}

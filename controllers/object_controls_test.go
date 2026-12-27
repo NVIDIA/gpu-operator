@@ -2051,7 +2051,7 @@ func TestServiceMonitor(t *testing.T) {
 	// CRD object for tests that need ServiceMonitor CRD present
 	serviceMonitorCRD := &apiextensionsv1.CustomResourceDefinition{
 		TypeMeta:   metav1.TypeMeta{Kind: "CustomResourceDefinition"},
-		ObjectMeta: metav1.ObjectMeta{Name: ServiceMonitorCRDName},
+		ObjectMeta: metav1.ObjectMeta{Name: consts.ServiceMonitorCRDName},
 	}
 
 	tests := []struct {
