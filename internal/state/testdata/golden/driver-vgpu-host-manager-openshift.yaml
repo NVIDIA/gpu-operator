@@ -344,6 +344,9 @@ spec:
         volumeMounts:
         - mountPath: /mnt/shared-nvidia-driver-toolkit
           name: shared-nvidia-driver-toolkit
+        - mountPath: /run/nvidia
+          mountPropagation: Bidirectional
+          name: run-nvidia
         - mountPath: /var/log
           name: var-log
         - mountPath: /run/mellanox/drivers/usr/src
