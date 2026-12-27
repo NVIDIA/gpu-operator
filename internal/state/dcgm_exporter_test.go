@@ -174,20 +174,43 @@ func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 }
 
 func TestDCGMExporterHPCJobMapping(t *testing.T) {
-	s := newTestDCGMExporterState(t, false)
-	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
-		HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{Enabled: new(true)},
-	})
+	cases := map[string]struct {
+		directory string
+		expected  string
+	}{
+		"default directory": {
+			expected: "/var/lib/dcgm-exporter/job-mapping",
+		},
+		// Unquoted, " #" starts a YAML comment and cuts the path short.
+		"directory with space and hash": {
+			directory: "/var/lib/dcgm-exporter/jobs # team",
+			expected:  "/var/lib/dcgm-exporter/jobs # team",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			cr := exporterCR(&nvidiav1.DCGMExporterSpec{
+				HPCJobMapping: &nvidiav1.DCGMExporterHPCJobMappingConfig{
+					Enabled:   new(true),
+					Directory: tc.directory,
+				},
+			})
 
-	objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
-	require.NoError(t, err)
+			objs, err := s.getManifestObjects(context.Background(), cr, draSupportedCatalog())
+			require.NoError(t, err)
 
-	ds := findDaemonSet(t, objs)
-	env := envMap(ds.Spec.Template.Spec.Containers[0].Env)
-	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", env["DCGM_HPC_JOB_MAPPING_DIR"])
-	vol := findVolume(t, ds, "hpc-job-mapping")
-	require.NotNil(t, vol.HostPath)
-	assert.Equal(t, "/var/lib/dcgm-exporter/job-mapping", vol.HostPath.Path)
+			ds := findDaemonSet(t, objs)
+			container := ds.Spec.Template.Spec.Containers[0]
+			assert.Equal(t, tc.expected, envMap(container.Env)["DCGM_HPC_JOB_MAPPING_DIR"])
+			vol := findVolume(t, ds, "hpc-job-mapping")
+			require.NotNil(t, vol.HostPath)
+			assert.Equal(t, tc.expected, vol.HostPath.Path)
+			assert.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+				Name: "hpc-job-mapping", MountPath: tc.expected, ReadOnly: true,
+			})
+		})
+	}
 }
 
 func TestDCGMExporterServiceMonitorSkippedWithoutCRD(t *testing.T) {
