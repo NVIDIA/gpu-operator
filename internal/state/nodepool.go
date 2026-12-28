@@ -67,6 +67,16 @@ type nodePool struct {
 	nodeSelector map[string]string
 }
 
+// AssignedNodeSelector returns the label selector for GPU nodes assigned to the given NVIDIADriver.
+// The required labels are applied last so cr.Spec.NodeSelector cannot override them.
+func AssignedNodeSelector(cr *nvidiav1alpha1.NVIDIADriver) map[string]string {
+	nodeSelector := map[string]string{}
+	maps.Copy(nodeSelector, cr.Spec.NodeSelector)
+	nodeSelector[consts.GPUPresentLabel] = "true"
+	nodeSelector[consts.NVIDIADriverOwnerLabel] = cr.Name
+	return nodeSelector
+}
+
 // getNodePools partitions nodes into one or more node pools. The list of nodes to partition
 // is defined by the labelSelector provided as input.
 //
@@ -85,10 +95,7 @@ func getNodePools(ctx context.Context, k8sClient client.Client, cr *nvidiav1alph
 
 	logger := log.FromContext(ctx)
 
-	nodeSelector := map[string]string{}
-	maps.Copy(nodeSelector, cr.Spec.NodeSelector)
-	nodeSelector[consts.GPUPresentLabel] = "true"
-	nodeSelector[consts.NVIDIADriverOwnerLabel] = cr.Name
+	nodeSelector := AssignedNodeSelector(cr)
 
 	nodeList := &corev1.NodeList{}
 	err := k8sClient.List(ctx, nodeList, client.MatchingLabels(nodeSelector))
