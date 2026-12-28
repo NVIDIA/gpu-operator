@@ -1434,6 +1434,40 @@ func TestTransformMPSControlDaemon(t *testing.T) {
 	}
 }
 
+func TestTransformDCGMExporterOldCollectorsPath(t *testing.T) {
+	cases := map[string]struct {
+		metricsConfig *gpuv1.DCGMExporterMetricsConfig
+		expected      string
+	}{
+		"custom metrics config rewrites the old path": {
+			metricsConfig: &gpuv1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+			expected:      "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv",
+		},
+		"no custom metrics config keeps the value": {
+			expected: "/etc/dcgm-exporter/dcgm-metrics.csv",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:    "nvcr.io/nvidia/k8s",
+					Image:         "dcgm-exporter",
+					Version:       "4.9.0",
+					MetricsConfig: tc.metricsConfig,
+					Env:           []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/dcgm-metrics.csv"}},
+				},
+			}
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+
+			err := TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")})
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], "DCGM_EXPORTER_COLLECTORS"))
+		})
+	}
+}
+
 func TestTransformDCGMExporterServiceAnnotations(t *testing.T) {
 	cases := map[string]struct {
 		existing    map[string]string
@@ -1956,6 +1990,47 @@ func TestTransformDCGMExporter(t *testing.T) {
 				},
 			}).WithRuntimeClassName("nvidia").
 				WithAutomountServiceAccountToken(true),
+		},
+		{
+			description: "transform dcgm exporter with custom metrics config",
+			ds:          NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"}),
+			cpSpec: &gpuv1.ClusterPolicySpec{
+				DCGMExporter: gpuv1.DCGMExporterSpec{
+					Repository:      "nvcr.io/nvidia/cloud-native",
+					Image:           "dcgm-exporter",
+					Version:         "v1.0.0",
+					ImagePullPolicy: "IfNotPresent",
+					MetricsConfig:   &gpuv1.DCGMExporterMetricsConfig{Name: "custom-dcgm-exporter-metrics"},
+				},
+				DCGM: gpuv1.DCGMSpec{Enabled: newBoolPtr(true)},
+			},
+			expectedDs: NewDaemonset().WithContainer(corev1.Container{
+				Name:            "dcgm-exporter",
+				Image:           "nvcr.io/nvidia/cloud-native/dcgm-exporter:v1.0.0",
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Env: []corev1.EnvVar{
+					{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: "nvidia-dcgm:5555"},
+					{Name: "DCGM_EXPORTER_COLLECTORS", Value: "/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv"},
+				},
+				VolumeMounts: []corev1.VolumeMount{{
+					Name:      "metrics-config",
+					ReadOnly:  true,
+					MountPath: "/etc/dcgm-exporter/operator/metrics",
+				}, {
+					Name:      "metrics-config",
+					ReadOnly:  true,
+					MountPath: "/etc/dcgm-exporter/dcgm-metrics.csv",
+					SubPath:   "dcgm-metrics.csv",
+				}},
+			}).WithRuntimeClassName("nvidia").WithVolume(corev1.Volume{
+				Name: "metrics-config",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "custom-dcgm-exporter-metrics"},
+						Items:                []corev1.KeyToPath{{Key: "dcgm-metrics.csv", Path: "dcgm-metrics.csv"}},
+					},
+				},
+			}),
 		},
 		{
 			description: "transform dcgm exporter with configmap data env set to none",
