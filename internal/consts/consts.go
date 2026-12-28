@@ -79,3 +79,11 @@ const (
 	// MinimumGDSVersionForOpenRM indicates the minimum GDS version that is supported only with OpenRM driver
 	MinimumGDSVersionForOpenRM = "v2.17.5"
 )
+
+// Fallback volume names when a ConfigMap name cannot be used as a volume name.
+const (
+	RepoConfigVolumeName         = "repo-config"
+	CertConfigVolumeName         = "cert-config"
+	KernelModuleConfigVolumeName = "kernel-module-config"
+	OperandConfigVolumeName      = "operand-configs"
+)

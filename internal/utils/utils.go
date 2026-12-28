@@ -29,10 +29,61 @@ import (
 	"strings"
 
 	"github.com/davecgh/go-spew/spew"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
+
+// PreserveConfigMapVolumeNames keeps existing Pod templates stable on upgrade.
+// Resolve names together so a ConfigMap cannot take another volume's fallback.
+func PreserveConfigMapVolumeNames(volumes []corev1.Volume, mounts ...[]corev1.VolumeMount) {
+	renames := make(map[string]string)
+	claims := make(map[string]int)
+	for _, v := range volumes {
+		name := v.Name
+		switch v.Name {
+		case consts.RepoConfigVolumeName, consts.CertConfigVolumeName, consts.KernelModuleConfigVolumeName, consts.OperandConfigVolumeName:
+			if v.ConfigMap != nil && v.ConfigMap.Name != v.Name && len(validation.IsDNS1123Label(v.ConfigMap.Name)) == 0 {
+				name = v.ConfigMap.Name
+				renames[v.Name] = name
+			}
+		}
+		claims[name]++
+	}
+
+	// A fallback can itself be another role's requested name. Drop conflicting
+	// renames together until every remaining name is unique.
+	for changed := true; changed; {
+		changed = false
+		for fallback, name := range renames {
+			if claims[name] > 1 {
+				delete(renames, fallback)
+				claims[fallback]++
+				changed = true
+			}
+		}
+	}
+	if len(renames) == 0 {
+		return
+	}
+
+	for i, v := range volumes {
+		if name, ok := renames[v.Name]; ok {
+			volumes[i].Name = name
+		}
+	}
+	for _, group := range mounts {
+		for i, mount := range group {
+			if name, ok := renames[mount.Name]; ok {
+				group[i].Name = name
+			}
+		}
+	}
+}
 
 // GetFilesWithSuffix returns all files under a given base directory that have a specific suffix
 // The operation is performed recursively on subdirectories as well

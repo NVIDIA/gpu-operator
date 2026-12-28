@@ -17,6 +17,7 @@
 package controllers
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path"
@@ -2663,7 +2664,7 @@ func TestTransformConfigManagerInitContainerWithResources(t *testing.T) {
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "config", MountPath: "/config"},
-				{Name: "plugin-config", MountPath: "/available-configs"},
+				{Name: "operand-configs", MountPath: "/available-configs"},
 			},
 		}).
 		WithInitContainer(corev1.Container{Name: "dummy"})
@@ -4577,17 +4578,6 @@ func TestTransformVGPUManager(t *testing.T) {
 		},
 	}
 
-	kernelModuleConfigMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "vgpu-kernel-module-config",
-			Namespace: "test-ns",
-		},
-		Data: map[string]string{
-			"nvidia.conf": "options nvidia NVreg_EnableGpuFirmwareLogs=1\n",
-		},
-	}
-
-	mockClient := fake.NewFakeClient(node, kernelModuleConfigMap)
 	resources := corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("500m"),
@@ -4599,19 +4589,23 @@ func TestTransformVGPUManager(t *testing.T) {
 		},
 	}
 
-	testCases := []struct {
-		description   string
-		daemonset     Daemonset
-		cpSpec        *gpuv1.ClusterPolicySpec
-		client        client.Client
-		errorExpected bool
+	for _, tc := range []struct {
+		configMap, volume string
 	}{
-		{
-			description: "transform vgpu manager with kernel module config",
-			daemonset: NewDaemonset().
+		{"vgpu-kernel-module-config", "vgpu-kernel-module-config"},
+		{"vgpu.kernel.config", "kernel-module-config"},
+	} {
+		t.Run(tc.configMap, func(t *testing.T) {
+			kernelModuleConfigMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.configMap, Namespace: "test-ns"},
+				Data: map[string]string{
+					"nvidia.conf": "options nvidia NVreg_EnableGpuFirmwareLogs=1\n",
+				},
+			}
+			ds := NewDaemonset().
 				WithInitContainer(corev1.Container{Name: "k8s-driver-manager"}).
-				WithContainer(corev1.Container{Name: "nvidia-vgpu-manager-ctr"}),
-			cpSpec: &gpuv1.ClusterPolicySpec{
+				WithContainer(corev1.Container{Name: "nvidia-vgpu-manager-ctr"})
+			cpSpec := &gpuv1.ClusterPolicySpec{
 				VGPUManager: gpuv1.VGPUManagerSpec{
 					Repository:      "nvcr.io/nvidia",
 					Image:           "vgpu-manager",
@@ -4628,47 +4622,35 @@ func TestTransformVGPUManager(t *testing.T) {
 						Version:         "v0.8.0",
 					},
 					KernelModuleConfig: &gpuv1.KernelModuleConfigSpec{
-						Name: "vgpu-kernel-module-config",
+						Name: tc.configMap,
 					},
 				},
-			},
-			client:        mockClient,
-			errorExpected: false,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.description, func(t *testing.T) {
+			}
 			ctrl := ClusterPolicyController{
 				logger:            ctrl.Log.WithName("test"),
-				client:            tc.client,
+				client:            fake.NewFakeClient(node, kernelModuleConfigMap),
 				operatorNamespace: "test-ns",
 			}
-			err := TransformVGPUManager(tc.daemonset.DaemonSet, tc.cpSpec, ctrl)
-			if tc.errorExpected {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
+			require.NoError(t, TransformVGPUManager(ds.DaemonSet, cpSpec, ctrl))
 			// Verify only the vgpu-manager container has the kernel module config
-			container := findContainerByName(tc.daemonset.Spec.Template.Spec.Containers, "nvidia-vgpu-manager-ctr")
+			container := findContainerByName(ds.Spec.Template.Spec.Containers, "nvidia-vgpu-manager-ctr")
 			require.NotNil(t, container)
 			require.Len(t, container.VolumeMounts, 1)
 			require.EqualValues(t, resources, container.Resources)
 			require.Equal(t, corev1.VolumeMount{
-				Name:      "vgpu-kernel-module-config",
+				Name:      tc.volume,
 				ReadOnly:  true,
 				MountPath: "/drivers/nvidia.conf",
 				SubPath:   "nvidia.conf",
 			}, container.VolumeMounts[0])
 			// Verify the ConfigMap volume is added
-			require.Len(t, tc.daemonset.Spec.Template.Spec.Volumes, 1)
+			require.Len(t, ds.Spec.Template.Spec.Volumes, 1)
 			require.Equal(t, corev1.Volume{
-				Name: "vgpu-kernel-module-config",
+				Name: tc.volume,
 				VolumeSource: corev1.VolumeSource{
 					ConfigMap: &corev1.ConfigMapVolumeSource{
 						LocalObjectReference: corev1.LocalObjectReference{
-							Name: "vgpu-kernel-module-config",
+							Name: tc.configMap,
 						},
 						Items: []corev1.KeyToPath{
 							{
@@ -4678,11 +4660,120 @@ func TestTransformVGPUManager(t *testing.T) {
 						},
 					},
 				},
-			}, tc.daemonset.Spec.Template.Spec.Volumes[0])
+			}, ds.Spec.Template.Spec.Volumes[0])
 
-			driverManager := findContainerByName(tc.daemonset.Spec.Template.Spec.InitContainers, "k8s-driver-manager")
+			driverManager := findContainerByName(ds.Spec.Template.Spec.InitContainers, "k8s-driver-manager")
 			require.NotNil(t, driverManager)
 			require.EqualValues(t, resources, driverManager.Resources)
+		})
+	}
+}
+
+func TestTransformDriverConfigMapVolumeNames(t *testing.T) {
+	configMaps := map[string]struct {
+		name      string
+		filename  string
+		mountPath string
+	}{
+		"repo-config":          {"driver.repo", "custom.list", "/etc/apt/sources.list.d/custom.list"},
+		"driver-repo":          {"driver-repo", "custom.crt", "/usr/local/share/ca-certificates/custom.crt"},
+		"kernel-module-config": {strings.Repeat("k", 253), "custom.conf", "/drivers/custom.conf"},
+	}
+	builder := fake.NewClientBuilder()
+	for _, configMap := range configMaps {
+		builder.WithObjects(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: configMap.name, Namespace: "test-ns"},
+			Data:       map[string]string{configMap.filename: "configuration"},
+		})
+	}
+	ds := NewDaemonset().WithContainer(corev1.Container{Name: "nvidia-driver-ctr"}).
+		WithContainer(corev1.Container{Name: "nvidia-fs-ctr"}).
+		WithContainer(corev1.Container{Name: "nvidia-gdrcopy-ctr"}).
+		WithContainer(corev1.Container{Name: "nvidia-peermem-ctr"}).
+		WithInitContainer(corev1.Container{Name: "k8s-driver-manager"})
+	config := &gpuv1.ClusterPolicySpec{
+		Driver: gpuv1.DriverSpec{
+			Image:              "nvcr.io/nvidia/driver:580.126.16",
+			Manager:            gpuv1.DriverManagerSpec{Image: "nvcr.io/nvidia/cloud-native/k8s-driver-manager:v0.8.0"},
+			RepoConfig:         &gpuv1.DriverRepoConfigSpec{ConfigMapName: configMaps["repo-config"].name},
+			CertConfig:         &gpuv1.DriverCertConfigSpec{Name: configMaps["driver-repo"].name},
+			KernelModuleConfig: &gpuv1.KernelModuleConfigSpec{Name: configMaps["kernel-module-config"].name},
+			GPUDirectRDMA:      &gpuv1.GPUDirectRDMASpec{Enabled: new(true)},
+		},
+		GPUDirectStorage: &gpuv1.GPUDirectStorageSpec{
+			Enabled: new(true), Image: "nvcr.io/nvidia/cloud-native/nvidia-fs:2.20.5",
+		},
+		GDRCopy: &gpuv1.GDRCopySpec{
+			Enabled: new(true), Image: "nvcr.io/nvidia/cloud-native/gdrdrv:v2.5",
+		},
+	}
+	err := TransformDriver(ds.DaemonSet, config, ClusterPolicyController{
+		ctx: context.Background(), client: builder.Build(), runtime: gpuv1.Containerd,
+		operatorNamespace: "test-ns", logger: ctrl.Log.WithName("test"),
+		gpuNodeOSRelease: "ubuntu", gpuNodeOSTag: "ubuntu24.04",
+	})
+	require.NoError(t, err)
+	require.Len(t, ds.Spec.Template.Spec.Volumes, 3)
+	seen := make(map[string]bool)
+	for _, volume := range ds.Spec.Template.Spec.Volumes {
+		require.NotNil(t, volume.ConfigMap)
+		require.Contains(t, configMaps, volume.Name)
+		require.False(t, seen[volume.Name], "duplicate volume name")
+		seen[volume.Name] = true
+		configMap := configMaps[volume.Name]
+		require.Equal(t, configMap.name, volume.ConfigMap.Name)
+		require.Equal(t, []corev1.KeyToPath{{Key: configMap.filename, Path: configMap.filename}}, volume.ConfigMap.Items)
+	}
+	for containerName, volumeNames := range map[string][]string{
+		"nvidia-driver-ctr":  {"repo-config", "driver-repo", "kernel-module-config"},
+		"nvidia-fs-ctr":      {"repo-config", "driver-repo"},
+		"nvidia-gdrcopy-ctr": {"repo-config", "driver-repo"},
+		"nvidia-peermem-ctr": {"kernel-module-config"},
+	} {
+		container := findContainerByName(ds.Spec.Template.Spec.Containers, containerName)
+		require.NotNil(t, container)
+		require.Len(t, container.VolumeMounts, len(volumeNames))
+		for _, volumeName := range volumeNames {
+			configMap := configMaps[volumeName]
+			require.Contains(t, container.VolumeMounts, corev1.VolumeMount{
+				Name: volumeName, ReadOnly: true, MountPath: configMap.mountPath, SubPath: configMap.filename,
+			})
+		}
+	}
+}
+
+func TestDevicePluginConfigMapVolumeNames(t *testing.T) {
+	for _, tc := range []struct {
+		container, configMap, volume string
+	}{
+		{"nvidia-device-plugin", "plugin.config", "operand-configs"},
+		{"gpu-feature-discovery", strings.Repeat("p", 253), "operand-configs"},
+		{"mps-control-daemon-ctr", "config", "operand-configs"},
+		{"mps-control-daemon-ctr", "mps-config", "mps-config"},
+	} {
+		t.Run(tc.container+"/"+tc.volume, func(t *testing.T) {
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: tc.container}).
+				WithContainer(corev1.Container{Name: "config-manager"}).
+				WithInitContainer(corev1.Container{Name: "config-manager-init"})
+			config := &gpuv1.ClusterPolicySpec{DevicePlugin: gpuv1.DevicePluginSpec{
+				Image:  "nvcr.io/nvidia/k8s-device-plugin:v0.17.3",
+				Config: &gpuv1.DevicePluginConfig{Name: tc.configMap},
+			}}
+			require.NoError(t, handleDevicePluginConfig(ds.DaemonSet, config))
+			require.ElementsMatch(t, []corev1.Volume{
+				{
+					Name: tc.volume,
+					VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: tc.configMap},
+					}},
+				},
+				{Name: "config", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			}, ds.Spec.Template.Spec.Volumes)
+			for _, containers := range [][]corev1.Container{ds.Spec.Template.Spec.Containers, ds.Spec.Template.Spec.InitContainers} {
+				for _, container := range containers {
+					require.Contains(t, container.VolumeMounts, corev1.VolumeMount{Name: tc.volume, MountPath: "/available-configs"})
+				}
+			}
 		})
 	}
 }
@@ -4712,6 +4803,7 @@ func TestTransformDriverWithAdditionalConfig(t *testing.T) {
 			Name:      "test-repo-config",
 			Namespace: "test-ns",
 		},
+		Data: map[string]string{"custom.list": "configuration"},
 	}
 
 	mockClient := fake.NewFakeClient(node, testCertConfigMap, testRepoConfigMap)
@@ -4834,9 +4926,15 @@ func TestTransformDriverWithAdditionalConfig(t *testing.T) {
 				Env: []corev1.EnvVar{
 					{
 						Name:  "DRIVER_CONFIG_DIGEST",
-						Value: "2050622367",
+						Value: "1024060790",
 					},
 				},
+				VolumeMounts: []corev1.VolumeMount{{
+					Name:      "test-repo-config",
+					ReadOnly:  true,
+					MountPath: "/etc/apt/sources.list.d/custom.list",
+					SubPath:   "custom.list",
+				}},
 			}).WithInitContainer(corev1.Container{
 				Name:            "k8s-driver-manager",
 				Image:           "nvcr.io/nvidia/cloud-native/k8s-driver-manager:v0.8.0",
@@ -4844,7 +4942,7 @@ func TestTransformDriverWithAdditionalConfig(t *testing.T) {
 				Env: []corev1.EnvVar{
 					{
 						Name:  "DRIVER_CONFIG_DIGEST",
-						Value: "2050622367",
+						Value: "1024060790",
 					},
 				},
 			}).WithVolume(corev1.Volume{
@@ -4854,6 +4952,7 @@ func TestTransformDriverWithAdditionalConfig(t *testing.T) {
 						LocalObjectReference: corev1.LocalObjectReference{
 							Name: "test-repo-config",
 						},
+						Items: []corev1.KeyToPath{{Key: "custom.list", Path: "custom.list"}},
 					},
 				},
 			}),
