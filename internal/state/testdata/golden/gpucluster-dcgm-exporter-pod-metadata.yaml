@@ -169,6 +169,8 @@ spec:
           value: "true"
         - name: DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS
           value: "true"
+        - name: DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX
+          value: .*
         image: nvcr.io/nvidia/k8s/dcgm-exporter:test
         livenessProbe:
           httpGet:
