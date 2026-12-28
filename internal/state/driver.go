@@ -317,7 +317,7 @@ func (s *stateDriver) cleanupStaleDriverDaemonsets(ctx context.Context, cr *nvid
 				}
 				keepDaemonSet := false
 				for _, node := range relaxedList.Items {
-					if val := node.Labels[deployKey]; val != "" && nodeWantsOperatorDriver(node, cr) {
+					if nodeWantsOperatorDriver(node, cr) {
 						keepDaemonSet = true
 						break
 					}

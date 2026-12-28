@@ -618,3 +618,33 @@ func TestCleanupStaleDriverDaemonsetsDeployLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncPreInstalledNodeDoesNotReconcileLoop(t *testing.T) {
+	scheme := driverTestScheme(t)
+	preInstalledNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "node-preinstalled",
+			Labels: map[string]string{
+				consts.GPUPresentLabel:        "true",
+				consts.NVIDIADriverOwnerLabel: "driver-a",
+				driverDeployLabelKey:          "pre-installed",
+				nfdOSReleaseIDLabelKey:        "ubuntu",
+				nfdOSVersionIDLabelKey:        "24.04",
+			},
+		},
+	}
+
+	fakeClient := newDaemonSetOwnerIndexClient(scheme, preInstalledNode)
+	driverState := newTestStateDriver(t, fakeClient, scheme)
+	driverCR := newDriverCR("driver-a")
+	catalog := driverInfoCatalog(fakeClusterInfo{containerRuntime: "containerd"})
+
+	for range 2 {
+		_, err := driverState.Sync(t.Context(), driverCR, catalog)
+		require.NoError(t, err)
+
+		dsList := &appsv1.DaemonSetList{}
+		require.NoError(t, fakeClient.List(t.Context(), dsList))
+		require.Empty(t, dsList.Items, "pre-installed node must not trigger DaemonSet creation across Sync calls")
+	}
+}
