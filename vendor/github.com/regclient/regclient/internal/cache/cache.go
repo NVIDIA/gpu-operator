@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build go1.18
-
 // Package cache is used to store values with limits.
 // Items are automatically pruned when too many entries are stored, or values become stale.
 package cache

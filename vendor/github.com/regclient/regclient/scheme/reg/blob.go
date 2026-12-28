@@ -138,6 +138,11 @@ func (reg *Reg) BlobHead(ctx context.Context, r ref.Ref, d descriptor.Descriptor
 			if err != nil {
 				return nil, fmt.Errorf("failed to parse external url \"%s\": %w", curURL, err)
 			}
+			// refuse requests to local URLs unless registry is also local
+			// Note: the AllowRedirect check is not used because blobs could be hosted on an http CDN and data is content addressable
+			if regnet.IsLocal(u.Host) && !regnet.IsLocal(req.Host) {
+				return nil, fmt.Errorf("refusing to redirect blob request to a local URL: %s%.0w", curURL, errs.ErrHTTPRedirectRefused)
+			}
 			req = &reghttp.Req{
 				MetaKind:   reqmeta.Head,
 				Host:       r.Registry,
@@ -311,6 +316,9 @@ func (reg *Reg) blobGetUploadURL(ctx context.Context, r ref.Ref, d descriptor.De
 			slog.String("err", err.Error()))
 		return nil, fmt.Errorf("blob upload url invalid, ref %s: %w", r.CommonName(), err)
 	}
+	if err := regnet.AllowRedirect(*resp.HTTPResponse().Request.URL, *putURL); err != nil {
+		return nil, fmt.Errorf("refusing to redirect blob upload: %w", err)
+	}
 	return putURL, nil
 }
 
@@ -378,6 +386,9 @@ func (reg *Reg) blobMount(ctx context.Context, rTgt ref.Ref, d descriptor.Descri
 				slog.String("location", location),
 				slog.String("err", err.Error()))
 		} else {
+			if err := regnet.AllowRedirect(*resp.HTTPResponse().Request.URL, *putURL); err != nil {
+				return nil, "", fmt.Errorf("refusing to redirect blob mount: %w", err)
+			}
 			return putURL, uuid, errs.ErrMountReturnedLocation
 		}
 	}
@@ -582,6 +593,9 @@ func (reg *Reg) blobPutUploadChunked(ctx context.Context, r ref.Ref, d descripto
 				parseURL, err := prevURL.Parse(location)
 				if err != nil {
 					return d, fmt.Errorf("failed to send blob (parse next chunk location), ref %s: %w", r.CommonName(), err)
+				}
+				if err := regnet.AllowRedirect(*httpResp.Request.URL, *parseURL); err != nil {
+					return d, fmt.Errorf("refusing to redirect blob upload: %w", err)
 				}
 				chunkURL = *parseURL
 			}

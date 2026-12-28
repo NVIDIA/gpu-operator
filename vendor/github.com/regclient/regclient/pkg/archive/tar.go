@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"time"
 )
@@ -117,19 +118,19 @@ func Tar(ctx context.Context, path string, w io.Writer, opts ...TarOpts) error {
 }
 
 // Extract Tar
-func Extract(ctx context.Context, path string, r io.Reader, opts ...TarOpts) error {
+func Extract(ctx context.Context, dir string, r io.Reader, opts ...TarOpts) error {
 	to := tarOpts{}
 	for _, opt := range opts {
 		opt(&to)
 	}
 
 	// verify path exists
-	fi, err := os.Stat(path)
+	fi, err := os.Stat(dir)
 	if err != nil {
 		return err
 	}
 	if !fi.IsDir() {
-		return fmt.Errorf("extract path must be a directory: \"%s\"", path)
+		return fmt.Errorf("extract path must be a directory: \"%s\"", dir)
 	}
 
 	// decompress
@@ -148,7 +149,7 @@ func Extract(ctx context.Context, path string, r io.Reader, opts ...TarOpts) err
 			return err
 		}
 		// join a cleaned version of the filename with the path
-		fn := filepath.Join(path, filepath.Clean("/"+hdr.Name))
+		fn := filepath.Join(dir, filepath.FromSlash(path.Clean("/"+filepath.ToSlash(hdr.Name))))
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if hdr.Mode < 0 || hdr.Mode > math.MaxUint32 {

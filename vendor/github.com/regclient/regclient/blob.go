@@ -195,10 +195,19 @@ func (rc *RegClient) BlobCopy(ctx context.Context, refSrc ref.Ref, refTgt ref.Re
 			return err
 		}
 	}
-	defer blobIO.Close()
 	if _, err := rc.BlobPut(ctx, refTgt, blobIO.GetDescriptor(), blobIO); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			rc.slog.Warn("Failed to push blob",
+				slog.String("src", refSrc.Reference),
+				slog.String("tgt", refTgt.Reference),
+				slog.String("err", err.Error()))
+		}
+		_ = blobIO.Close()
+		return err
+	}
+	if err := blobIO.Close(); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			rc.slog.Warn("Failed to close blob reader",
 				slog.String("src", refSrc.Reference),
 				slog.String("tgt", refTgt.Reference),
 				slog.String("err", err.Error()))

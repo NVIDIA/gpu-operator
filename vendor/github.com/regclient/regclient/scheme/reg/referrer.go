@@ -23,6 +23,7 @@ import (
 
 	"github.com/regclient/regclient/internal/httplink"
 	"github.com/regclient/regclient/internal/reghttp"
+	"github.com/regclient/regclient/internal/regnet"
 	"github.com/regclient/regclient/internal/reqmeta"
 	"github.com/regclient/regclient/scheme"
 	"github.com/regclient/regclient/types/errs"
@@ -193,6 +194,9 @@ func (reg *Reg) referrerListByAPIPage(ctx context.Context, r ref.Ref, config sch
 		link, err = link.Parse(next.URI)
 		if err != nil {
 			return rl, nil, fmt.Errorf("referrers list failed to parse Link: %w", err)
+		}
+		if err := regnet.AllowRedirect(*resp.HTTPResponse().Request.URL, *link); err != nil {
+			return rl, nil, fmt.Errorf("refusing referrer pagination URL: %w", err)
 		}
 	}
 
