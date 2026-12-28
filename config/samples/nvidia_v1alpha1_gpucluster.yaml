@@ -82,5 +82,6 @@ spec:
       operator: Exists
       effect: NoSchedule
     updateStrategy: "RollingUpdate"
+    # Empty keeps each DaemonSet's default: 100% for the DRA kubelet plugin and validator, 1 for the others.
     rollingUpdate:
-      maxUnavailable: "1"
+      maxUnavailable: ""

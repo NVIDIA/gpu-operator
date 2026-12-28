@@ -147,5 +147,12 @@ spec:
     {{- if .Values.hostPaths.kubeletRootDir }}
     kubeletRootDir: {{ .Values.hostPaths.kubeletRootDir }}
     {{- end }}
-  daemonsets: {{ toYaml .Values.daemonsets | nindent 4 }}
+  {{- /* The CRD field is a string; convert a number such as maxUnavailable: 2. */}}
+  {{- $daemonsets := deepCopy (.Values.daemonsets | default dict) }}
+  {{- with $daemonsets.rollingUpdate }}
+  {{- if hasKey . "maxUnavailable" }}
+  {{- $_ := set . "maxUnavailable" (toString .maxUnavailable) }}
+  {{- end }}
+  {{- end }}
+  daemonsets: {{ toYaml $daemonsets | nindent 4 }}
 {{- end }}

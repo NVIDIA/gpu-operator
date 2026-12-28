@@ -1313,6 +1313,34 @@ func getVGPUManagerTestOutput(testCase string) map[string]any {
 	return output
 }
 
+func TestClusterPolicyRecoversAfterInvalidRollout(t *testing.T) {
+	n := clusterPolicyController
+	c, err := newCluster(cfg.nodes, n.scheme)
+	require.NoError(t, err)
+	n.client = c
+	n.singleton = getDevicePluginTestInput("default")
+	n.controls, n.resources, n.stateNames, n.idx = nil, nil, nil, 0
+	addState(&n, filepath.Join(cfg.root, devicePluginAssetsPath))
+
+	key := client.ObjectKey{Namespace: n.operatorNamespace, Name: "nvidia-device-plugin-daemonset"}
+	for _, limit := range []string{"10%", "101%", "25%"} {
+		n.singleton.Spec.Daemonsets.RollingUpdate = &gpuv1.RollingUpdateSpec{MaxUnavailable: limit}
+		status, err := DaemonSet(n)
+		want := limit
+		if limit == "101%" {
+			require.ErrorContains(t, err, "daemonsets.rollingUpdate.maxUnavailable")
+			require.Equal(t, gpuv1.NotReady, status)
+			want = "10%"
+		} else {
+			require.NoError(t, err)
+		}
+
+		ds := &appsv1.DaemonSet{}
+		require.NoError(t, c.Get(t.Context(), key, ds))
+		require.Equal(t, want, ds.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable.String())
+	}
+}
+
 // TestClusterPolicySecondStepSendsNoWrites checks that reconciling a ClusterPolicy state whose objects
 // already match the cluster sends no create, update, patch, or delete.
 func TestClusterPolicySecondStepSendsNoWrites(t *testing.T) {

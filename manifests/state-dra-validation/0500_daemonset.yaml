@@ -35,10 +35,7 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: nvidia-dra-validator
-  updateStrategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: "100%"
+  updateStrategy: {{ daemonSetUpdateStrategy .Daemonsets "100%" | toJson }}
   template:
     metadata:
       labels:

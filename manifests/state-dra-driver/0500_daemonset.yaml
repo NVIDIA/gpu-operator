@@ -20,10 +20,7 @@ spec:
   selector:
     matchLabels:
       app: nvidia-dra-driver-kubelet-plugin
-  updateStrategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: "100%"
+  updateStrategy: {{ daemonSetUpdateStrategy .Daemonsets "100%" | toJson }}
   template:
     metadata:
       labels:
