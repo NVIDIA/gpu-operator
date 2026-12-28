@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
-	"github.com/NVIDIA/gpu-operator/controllers"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
@@ -100,7 +99,7 @@ func Options(operatorNamespace string) ctrlcache.Options {
 			&apiextensionsv1.CustomResourceDefinition{}: {
 				Field: fields.OneTermEqualSelector(
 					"metadata.name",
-					controllers.ServiceMonitorCRDName,
+					consts.ServiceMonitorCRDName,
 				),
 			},
 			&apiimagev1.ImageStream{}: {

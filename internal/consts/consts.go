@@ -76,6 +76,10 @@ const (
 	// NVIDIADriverOwnerLabel is an operator-managed node label used to route each GPU node to one NVIDIADriver.
 	NVIDIADriverOwnerLabel = "nvidia.com/gpu-operator.driver.owner"
 
+	// ServiceMonitorCRDName is the name of the CRD defining the ServiceMonitor kind. The
+	// Operator cache watches only this CRD, so every lookup must use this name.
+	ServiceMonitorCRDName = "servicemonitors.monitoring.coreos.com"
+
 	// MinimumGDSVersionForOpenRM indicates the minimum GDS version that is supported only with OpenRM driver
 	MinimumGDSVersionForOpenRM = "v2.17.5"
 )
