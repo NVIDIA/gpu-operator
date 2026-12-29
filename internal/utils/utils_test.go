@@ -19,6 +19,7 @@ package utils
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,38 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+func TestPreserveConfigMapVolumeNames(t *testing.T) {
+	maxName := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		name          string
+		sources, want []string
+	}{
+		{"length limit", []string{maxName, maxName + "a"}, []string{maxName, "cert-config"}},
+		{"shared ConfigMap", []string{"shared", "shared"}, []string{"repo-config", "cert-config"}},
+		{"fallback collision", []string{"driver.repo", "repo-config", "custom-kernel"}, []string{"repo-config", "cert-config", "custom-kernel"}},
+		{"chained collision", []string{"cert-config", "kernel-module-config", "driver.conf"}, []string{"repo-config", "cert-config", "kernel-module-config"}},
+		{"swapped names", []string{"cert-config", "repo-config"}, []string{"cert-config", "repo-config"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var volumes []corev1.Volume
+			var mounts []corev1.VolumeMount
+			for i, source := range tc.sources {
+				name := []string{"repo-config", "cert-config", "kernel-module-config"}[i]
+				v := corev1.Volume{Name: name}
+				v.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: source}}
+				volumes = append(volumes, v)
+				mounts = append(mounts, corev1.VolumeMount{Name: name})
+			}
+			PreserveConfigMapVolumeNames(volumes, mounts)
+			for i, name := range tc.want {
+				assert.Equal(t, name, volumes[i].Name)
+				assert.Equal(t, name, mounts[i].Name)
+				assert.Equal(t, tc.sources[i], volumes[i].ConfigMap.Name)
+			}
+		})
+	}
+}
 
 func TestGetObjectHash(t *testing.T) {
 	type simple struct {
