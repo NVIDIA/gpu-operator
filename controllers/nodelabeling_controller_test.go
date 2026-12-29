@@ -112,6 +112,103 @@ func TestNodeLabelingReconcileDefersDependentOperationsAfterGPULabelChanges(t *t
 	assert.Equal(t, consts.DefaultNVIDIADriverName, updatedNode.Labels[consts.NVIDIADriverOwnerLabel])
 }
 
+func TestNodeLabelingReconcileRemovesDriverOwnerWhenGPUsAreRemoved(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+
+	clusterPolicy := &gpuv1.ClusterPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-policy"},
+		Spec: gpuv1.ClusterPolicySpec{
+			Driver: gpuv1.DriverSpec{
+				UseNvidiaDriverCRD: new(true),
+			},
+		},
+	}
+	driver := &nvidiav1alpha1.NVIDIADriver{
+		ObjectMeta: metav1.ObjectMeta{Name: consts.DefaultNVIDIADriverName},
+		Spec: nvidiav1alpha1.NVIDIADriverSpec{
+			Default: true,
+		},
+	}
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "gpu-node",
+			Labels: map[string]string{
+				commonGPULabelKey:             commonGPULabelValue,
+				consts.NVIDIADriverOwnerLabel: consts.DefaultNVIDIADriverName,
+			},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(clusterPolicy, driver, node).
+		WithIndex(&corev1.Pod{}, podNodeNameIndexKey, podNodeNameIndexer).
+		Build()
+
+	reconciler := &NodeLabelingReconciler{
+		Client:    fakeClient,
+		Namespace: "test-ns",
+		Log:       logr.Discard(),
+	}
+
+	// First reconcile flips nvidia.com/gpu.present to "false" and defers AssignOwners.
+	result, err := reconciler.Reconcile(ctx, reconcile.Request{})
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter)
+
+	updatedNode := &corev1.Node{}
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "gpu-node"}, updatedNode))
+	assert.Equal(t, "false", updatedNode.Labels[commonGPULabelKey])
+	assert.Equal(t, consts.DefaultNVIDIADriverName, updatedNode.Labels[consts.NVIDIADriverOwnerLabel])
+
+	// Second reconcile runs AssignOwners and clears the orphaned driver owner label.
+	result, err = reconciler.Reconcile(ctx, reconcile.Request{})
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter)
+
+	require.NoError(t, fakeClient.Get(ctx, types.NamespacedName{Name: "gpu-node"}, updatedNode))
+	assert.Equal(t, "false", updatedNode.Labels[commonGPULabelKey])
+	assert.NotContains(t, updatedNode.Labels, consts.NVIDIADriverOwnerLabel)
+}
+
+func TestNodeCreateRequiresReconcile(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{
+			name:   "GPU node",
+			labels: map[string]string{"feature.node.kubernetes.io/pci-10de.present": "true"},
+			want:   true,
+		},
+		{
+			name:   "non-GPU node with driver owner label",
+			labels: map[string]string{consts.NVIDIADriverOwnerLabel: consts.DefaultNVIDIADriverName},
+			want:   true,
+		},
+		{
+			name:   "non-GPU node with empty driver owner label",
+			labels: map[string]string{consts.NVIDIADriverOwnerLabel: ""},
+			want:   true,
+		},
+		{
+			name:   "non-GPU node without driver owner label",
+			labels: map[string]string{"kubernetes.io/hostname": "cpu-node"},
+			want:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, nodeCreateRequiresReconcile(tc.labels))
+		})
+	}
+}
+
 func TestNodeLabelingReconcileDoesNotDeferDependentOperationsForStateLabelChanges(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
@@ -202,6 +299,16 @@ func TestNodeLabelUpdateReasonsDetectsLabelChanges(t *testing.T) {
 			},
 			assert: func(t *testing.T, reasons nodeLabelUpdateReasons) {
 				assert.True(t, reasons.gpuWorkloadConfigChanged)
+			},
+		},
+		{
+			name: "empty driver owner label added to non-GPU node",
+			old:  map[string]string{},
+			new: map[string]string{
+				consts.NVIDIADriverOwnerLabel: "",
+			},
+			assert: func(t *testing.T, reasons nodeLabelUpdateReasons) {
+				assert.True(t, reasons.nvidiaDriverOwnerLabelChange)
 			},
 		},
 	}

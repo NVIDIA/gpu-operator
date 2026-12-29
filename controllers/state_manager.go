@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 const (
@@ -330,6 +331,12 @@ func hasGPULabels(labels map[string]string) bool {
 		}
 	}
 	return false
+}
+
+// hasDriverOwnerLabel returns true if node labels contain the NVIDIADriver owner label
+func hasDriverOwnerLabel(labels map[string]string) bool {
+	_, ok := labels[consts.NVIDIADriverOwnerLabel]
+	return ok
 }
 
 // hasNFDLabels return true if node labels contain NFD labels
