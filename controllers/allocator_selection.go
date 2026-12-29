@@ -146,8 +146,17 @@ func (nlc *nodeLabelingController) removeDisabledGPUClusterOperands(ctx context.
 }
 
 func (nlc *nodeLabelingController) reconcileAllocatorPlacement(ctx context.Context, node *corev1.Node, stack string) {
-	labels := node.Labels
 	dpEligible, draEligible := allocationEligibility(nlc.clusterPolicy, nlc.gpuCluster)
+	labels := node.Labels
+
+	// Pause DRA handoffs without blocking the independently managed driver.
+	if stack == allocator.DRA && nlc.gpuCluster != nil && draNonRootConflict(nlc.gpuCluster) {
+		if draEligible && labels[driverDeployLabelKey] == "" {
+			labels[driverDeployLabelKey] = gpuClusterStateLabels[driverDeployLabelKey]
+		}
+		return
+	}
+
 	eligible := (stack == allocator.DP && dpEligible) || (stack == allocator.DRA && draEligible)
 	if !eligible {
 		nlc.withdrawPlacement(ctx, node, stack)

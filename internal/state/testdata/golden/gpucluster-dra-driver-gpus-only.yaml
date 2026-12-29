@@ -296,6 +296,7 @@ spec:
         name: gpus
         securityContext:
           privileged: true
+          runAsUser: 0
         startupProbe:
           failureThreshold: 600
           grpc:

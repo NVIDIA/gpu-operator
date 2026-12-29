@@ -55,7 +55,9 @@ spec:
               daemonsets:
                 description: |-
                   Daemonsets defines the common configuration applied to all DaemonSets deployed
-                  by the GPUCluster controller.
+                  by the GPUCluster controller. Leave podSecurityContext.runAsNonRoot unset or false.
+                  The DRA kubelet plugin and its init containers require root.
+                  Existing configurations with runAsNonRoot set to true stay NotReady until corrected.
                 properties:
                   annotations:
                     additionalProperties:
@@ -74,8 +76,8 @@ spec:
                       and services.
                     type: object
                   podSecurityContext:
-                    description: 'Optional: Set pod-level security context for all
-                      DaemonSet pods (applies as defaults to all containers)'
+                    description: PodSecurityContext sets the Pod-level security context
+                      of every operand DaemonSet. NVIDIADriver CRs use their own spec.podSecurityContext.
                     properties:
                       appArmorProfile:
                         description: |-
@@ -359,6 +361,13 @@ spec:
                     - OnDelete
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: podSecurityContext.runAsNonRoot must be false or unset
+                    because the DRA kubelet plugin and its init containers require
+                    root
+                  optionalOldSelf: true
+                  rule: '!self.?podSecurityContext.?runAsNonRoot.orValue(false) ||
+                    oldSelf.?podSecurityContext.?runAsNonRoot.orValue(false)'
               dcgm:
                 description: |-
                   DCGM defines the spec for the standalone NVIDIA DCGM hostengine. Disabled by default;

@@ -336,7 +336,7 @@ type DaemonsetsSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Rolling update configuration for all DaemonSet pods"
 	RollingUpdate *RollingUpdateSpec `json:"rollingUpdate,omitempty"`
 
-	// Optional: Set pod-level security context for all DaemonSet pods (applies as defaults to all containers)
+	// PodSecurityContext sets the Pod-level security context of every operand DaemonSet. NVIDIADriver CRs use their own spec.podSecurityContext.
 	PodSecurityContext *corev1.PodSecurityContext `json:"podSecurityContext,omitempty"`
 }
 

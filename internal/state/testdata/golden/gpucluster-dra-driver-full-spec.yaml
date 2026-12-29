@@ -577,6 +577,7 @@ spec:
             memory: 128Mi
         securityContext:
           privileged: true
+          runAsUser: 0
         startupProbe:
           failureThreshold: 600
           grpc:
@@ -677,6 +678,7 @@ spec:
             memory: 64Mi
         securityContext:
           privileged: true
+          runAsUser: 0
         startupProbe:
           failureThreshold: 600
           grpc:
