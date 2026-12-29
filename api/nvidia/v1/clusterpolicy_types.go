@@ -1107,7 +1107,9 @@ type DCGMExporterSpec struct {
 	EnablePodUID *bool `json:"enablePodUID,omitempty"`
 
 	// Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
-	// Empty means all pod labels are included.
+	// When pod labels are enabled, an empty list includes all labels unless an
+	// exporter allowlist or config file is supplied through env or args.
+	// With a custom config file, set the allowlist there or provide it explicitly.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Pod label allowlist regex"

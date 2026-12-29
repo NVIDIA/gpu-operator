@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,8 +35,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 )
 
 const (
@@ -210,12 +214,8 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		Namespace:                    s.namespace,
 		OpenshiftVersion:             openshiftVersion,
 		ResourceClaimAPIVersion:      apiVersion,
-		RemoteHostEngine:             remoteHostEngine,
-		Collectors:                   collectors,
+		Env:                          dcgmExporterEnv(spec, collectors, remoteHostEngine, hpcJobMappingDir),
 		HPCJobMappingDir:             hpcJobMappingDir,
-		PodLabelAllowlistRegex:       strings.Join(spec.PodLabelAllowlistRegex, ","),
-		EnablePodLabels:              spec.IsPodLabelsEnabled(),
-		EnablePodUID:                 spec.IsPodUIDEnabled(),
 		HostPID:                      spec.IsHostPIDEnabled(),
 		HostNetwork:                  spec.IsHostNetworkEnabled(),
 		MetricsConfigName:            metricsConfigName,
@@ -226,6 +226,52 @@ func buildDCGMExporterRenderData(ctx context.Context, s *configurableState, cr *
 		ServiceType:                  serviceType,
 		ServiceInternalTrafficPolicy: serviceInternalTrafficPolicy,
 	}, nil
+}
+
+// dcgmExporterEnv builds the same ordered list for override expansion and the Pod.
+func dcgmExporterEnv(spec *nvidiav1.DCGMExporterSpec, collectors, remoteHostEngine, hpcJobMappingDir string) []corev1.EnvVar {
+	env := []corev1.EnvVar{
+		{Name: "DCGM_EXPORTER_LISTEN", Value: ":9400"},
+		{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+		{Name: "DCGM_EXPORTER_COLLECTORS", Value: collectors},
+		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+		}},
+	}
+	if remoteHostEngine != "" {
+		env = append(env, corev1.EnvVar{Name: "DCGM_REMOTE_HOSTENGINE_INFO", Value: remoteHostEngine})
+	}
+	if hpcJobMappingDir != "" {
+		env = append(env, corev1.EnvVar{Name: "DCGM_HPC_JOB_MAPPING_DIR", Value: hpcJobMappingDir})
+	}
+
+	// DRA reports pool and device names. The exporter uses ResourceSlices to
+	// resolve them to GPU UUIDs for Pod labels.
+	env = append(env,
+		corev1.EnvVar{Name: "KUBERNETES_ENABLE_DRA", Value: "true"},
+		corev1.EnvVar{Name: "DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH", Value: "true"},
+	)
+	if spec.IsPodLabelsEnabled() {
+		env = append(env, corev1.EnvVar{Name: dcgmexporter.PodLabelsEnvName, Value: "true"})
+	}
+	if spec.IsPodUIDEnabled() {
+		env = append(env, corev1.EnvVar{Name: dcgmexporter.PodUIDEnvName, Value: "true"})
+	}
+
+	userStart := len(env)
+	for _, v := range spec.Env {
+		env = append(env, corev1.EnvVar{Name: v.Name, Value: v.Value})
+	}
+
+	// Keep the allowlist before user variables so they can reference or override it.
+	overrides := dcgmexporter.ParseOverrides(env, spec.Args)
+	if allowlist := strings.Join(overrides.PodLabelAllowlist(spec), ","); allowlist != "" {
+		env = slices.Insert(env, userStart, corev1.EnvVar{
+			Name:  dcgmexporter.PodLabelAllowlistEnvName,
+			Value: allowlist,
+		})
+	}
+	return env
 }
 
 // serviceMonitorCRDServed reports whether the cluster serves the monitoring.coreos.com

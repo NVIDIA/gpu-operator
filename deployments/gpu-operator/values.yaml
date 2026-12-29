@@ -375,7 +375,11 @@ dcgmExporter:
   # Enrich GPU metrics with pod metadata (UID, labels).
   # Both flags are opt-in. When either is true, the operator creates a
   # cluster-scoped ClusterRole/ClusterRoleBinding granting pods get/list/watch.
-  # Use podLabelAllowlistRegex to bound Prometheus cardinality.
+  # When pod labels are enabled, all labels are exported by default.
+  # Set podLabelAllowlistRegex to export only matching labels.
+  # On 4.9, --config-file or DCGM_EXPORTER_CONFIG_FILE can select YAML
+  # bundled in a custom image. dcgmExporter.config mounts a metrics CSV.
+  # podLabelAllowlistRegex overrides the filter in that YAML file.
   enablePodLabels: false
   enablePodUID: false
   # podLabelAllowlistRegex:

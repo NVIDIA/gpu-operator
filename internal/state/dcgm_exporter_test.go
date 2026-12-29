@@ -164,6 +164,92 @@ func TestDCGMExporterPodMetadataEnrichment(t *testing.T) {
 	assert.Equal(t, "^app$,^team$", env["DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"])
 }
 
+// Exporter 4.9 refuses to start with pod labels on and no allowlist, and an empty
+// allowlist has always meant every label.
+func TestDCGMExporterPodLabelAllowlistDefault(t *testing.T) {
+	const allowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
+	testCases := map[string]struct {
+		spec *nvidiav1.DCGMExporterSpec
+		want []string
+	}{
+		"expanded config selector preserves the file filter": {
+			spec: &nvidiav1.DCGMExporterSpec{
+				Env:  []nvidiav1.EnvVar{{Name: "CONFIG_ARG", Value: "--config-file=/site.yaml"}},
+				Args: []string{"--kubernetes-enable-pod-labels", "$(CONFIG_ARG)"},
+			},
+		},
+		"escaped selector remains literal": {
+			spec: &nvidiav1.DCGMExporterSpec{
+				Env:  []nvidiav1.EnvVar{{Name: "CONFIG_ARG", Value: "--config-file=/site.yaml"}},
+				Args: []string{"--kubernetes-enable-pod-labels", "$$(CONFIG_ARG)"},
+			},
+			want: []string{".*"},
+		},
+		"CLI enables labels through an environment reference": {
+			spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--kubernetes-enable-pod-labels=$(DCGM_EXPORTER_KUBERNETES)"}},
+			want: []string{".*"},
+		},
+		"CLI enables labels through the DRA switch": {
+			spec: &nvidiav1.DCGMExporterSpec{Args: []string{"--kubernetes-enable-pod-labels=$(KUBERNETES_ENABLE_DRA)"}},
+			want: []string{".*"},
+		},
+		"user environment references the operator's bind watch switch": {
+			spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "$(DCGM_EXPORTER_ENABLE_GPU_BIND_UNBIND_WATCH)"},
+			}},
+			want: []string{".*"},
+		},
+		"CLI sees the user's final DRA override": {
+			spec: &nvidiav1.DCGMExporterSpec{
+				EnablePodLabels: new(true),
+				Env:             []nvidiav1.EnvVar{{Name: "KUBERNETES_ENABLE_DRA", Value: "false"}},
+				Args:            []string{"--kubernetes-enable-pod-labels=$(KUBERNETES_ENABLE_DRA)"},
+			},
+		},
+		"pod labels on without an allowlist": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true)},
+			want: []string{".*"},
+		},
+		"pod labels on in env without an allowlist": {
+			spec: &nvidiav1.DCGMExporterSpec{Env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
+			}},
+			want: []string{".*"},
+		},
+		"leave the file allowlist in effect": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true), Env: []nvidiav1.EnvVar{
+				{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/config.yaml"},
+			}},
+		},
+		"allowlist set in env": {
+			spec: &nvidiav1.DCGMExporterSpec{EnablePodLabels: new(true), Env: []nvidiav1.EnvVar{
+				{Name: allowlistEnvName, Value: "^app$"},
+			}},
+			want: []string{"^app$"},
+		},
+		"pod labels off": {
+			spec: &nvidiav1.DCGMExporterSpec{},
+			want: nil,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			s := newTestDCGMExporterState(t, false)
+			objs, err := s.getManifestObjects(context.Background(), exporterCR(tc.spec), draSupportedCatalog())
+			require.NoError(t, err)
+
+			var got []string
+			for _, env := range findDaemonSet(t, objs).Spec.Template.Spec.Containers[0].Env {
+				if env.Name == allowlistEnvName {
+					got = append(got, env.Value)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestDCGMExporterCustomMetricsConfig(t *testing.T) {
 	s := newTestDCGMExporterState(t, false)
 	cr := exporterCR(&nvidiav1.DCGMExporterSpec{
