@@ -568,8 +568,9 @@ spec:
                       DCGM Exporter'
                     properties:
                       name:
-                        description: ConfigMap name with file dcgm-metrics.csv for
-                          metrics to be collected by NVIDIA DCGM Exporter
+                        description: |-
+                          ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter.
+                          Changes to the ConfigMap are projected into running exporter Pods.
                         type: string
                     type: object
                   enablePodLabels:

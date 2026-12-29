@@ -141,10 +141,15 @@ spec:
           readOnly: true
           mountPath: /var/lib/kubelet/pod-resources
         {{- if .MetricsConfigName }}
+        # The kubelet updates the CSV in the directory mount so the exporter can reload it.
+        # Keep the subPath mount for arguments that use the old path.
         - name: metrics-config
           readOnly: true
-          mountPath: /etc/dcgm-exporter/dcgm-metrics.csv
-          subPath: dcgm-metrics.csv
+          mountPath: {{ .MetricsConfigDir }}
+        - name: metrics-config
+          readOnly: true
+          mountPath: {{ .MetricsConfigOldPath }}
+          subPath: {{ .MetricsConfigKey }}
         {{- end }}
         {{- if .HPCJobMappingDir }}
         - name: hpc-job-mapping
@@ -160,8 +165,8 @@ spec:
         configMap:
           name: {{ .MetricsConfigName }}
           items:
-          - key: dcgm-metrics.csv
-            path: dcgm-metrics.csv
+          - key: {{ .MetricsConfigKey }}
+            path: {{ .MetricsConfigKey }}
       {{- end }}
       {{- if .HPCJobMappingDir }}
       - name: hpc-job-mapping
