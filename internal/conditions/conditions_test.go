@@ -17,100 +17,87 @@
 package conditions
 
 import (
-	"context"
+	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
-	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 )
 
-func TestConditionsUpdater_SetConditionsReady(t *testing.T) {
-	driver := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "gpu-driver"}}
-	s := scheme.Scheme
-	_ = nvidiav1alpha1.AddToScheme(s)
-	c := fake.
-		NewClientBuilder().
-		WithScheme(s).
-		WithObjects(driver).
-		WithStatusSubresource(driver).
-		Build()
-	u := NewNvDriverUpdater(c)
+func TestSetReady(t *testing.T) {
+	var conds []metav1.Condition
 
-	expectedReady := metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "Reconciled",
-		Message: "All resources are successfully reconciled",
+	SetReady(&conds, Reconciled, "All resources are successfully reconciled")
+
+	want := []metav1.Condition{
+		{
+			Type:    Ready,
+			Status:  metav1.ConditionTrue,
+			Reason:  Reconciled,
+			Message: "All resources are successfully reconciled",
+		},
+		{
+			Type:   Error,
+			Status: metav1.ConditionFalse,
+			Reason: Ready,
+		},
 	}
-	expectedError := metav1.Condition{
-		Type:   "Error",
-		Status: metav1.ConditionFalse,
-		Reason: "Ready",
-	}
+	diff := cmp.Diff(want, conds, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
+	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
 
-	err := u.SetConditionsReady(context.Background(), driver, Reconciled, "All resources are successfully reconciled")
-	assert.NoError(t, err)
-
-	instance := &nvidiav1alpha1.NVIDIADriver{}
-	err = c.Get(context.Background(), types.NamespacedName{Name: driver.Name}, instance)
-	assert.NoError(t, err)
-
-	assert.Len(t, instance.Status.Conditions, 2)
-
-	assert.Equal(t, expectedReady.Type, instance.Status.Conditions[0].Type)
-	assert.Equal(t, expectedReady.Status, instance.Status.Conditions[0].Status)
-	assert.Equal(t, expectedReady.Reason, instance.Status.Conditions[0].Reason)
-	assert.Equal(t, expectedReady.Message, instance.Status.Conditions[0].Message)
-
-	assert.Equal(t, expectedError.Type, instance.Status.Conditions[1].Type)
-	assert.Equal(t, expectedError.Status, instance.Status.Conditions[1].Status)
-	assert.Equal(t, expectedError.Reason, instance.Status.Conditions[1].Reason)
+	before := slices.Clone(conds)
+	SetReady(&conds, Reconciled, "All resources are successfully reconciled")
+	assert.True(t, equality.Semantic.DeepEqual(before, conds))
 }
 
-func TestConditionsUpdater_SetConditionsErrored(t *testing.T) {
-	driver := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "gpu-driver"}}
-	s := scheme.Scheme
-	_ = nvidiav1alpha1.AddToScheme(s)
-	c := fake.
-		NewClientBuilder().
-		WithScheme(s).
-		WithObjects(driver).
-		WithStatusSubresource(driver).
-		Build()
-	u := NewNvDriverUpdater(c)
+func TestSetError(t *testing.T) {
+	var conds []metav1.Condition
 
-	expectedReady := metav1.Condition{
-		Type:   "Ready",
-		Status: metav1.ConditionFalse,
-		Reason: "Error",
+	SetError(&conds, ConflictingNodeSelector, "Conflicting nodes found with given node selector label")
+
+	want := []metav1.Condition{
+		{
+			Type:   Ready,
+			Status: metav1.ConditionFalse,
+			Reason: Error,
+		},
+		{
+			Type:    Error,
+			Status:  metav1.ConditionTrue,
+			Reason:  ConflictingNodeSelector,
+			Message: "Conflicting nodes found with given node selector label",
+		},
 	}
-	expectedError := metav1.Condition{
-		Type:    "Error",
-		Status:  metav1.ConditionTrue,
-		Reason:  ConflictingNodeSelector,
-		Message: "Conflicting nodes found with given node selector label",
+	diff := cmp.Diff(want, conds, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
+	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
+
+	before := slices.Clone(conds)
+	SetError(&conds, ConflictingNodeSelector, "Conflicting nodes found with given node selector label")
+	assert.True(t, equality.Semantic.DeepEqual(before, conds))
+}
+
+func TestSetReadyAndSetErrorTransitions(t *testing.T) {
+	var conds []metav1.Condition
+
+	SetError(&conds, ReconcileFailed, "boom")
+	SetReady(&conds, Reconciled, "recovered")
+
+	wantReady := []metav1.Condition{
+		{Type: Ready, Status: metav1.ConditionTrue, Reason: Reconciled, Message: "recovered"},
+		{Type: Error, Status: metav1.ConditionFalse, Reason: Ready},
 	}
+	diff := cmp.Diff(wantReady, conds, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
+	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
 
-	err := u.SetConditionsError(context.Background(), driver, ConflictingNodeSelector, "Conflicting nodes found with given node selector label")
-	assert.NoError(t, err)
+	SetError(&conds, DriverNotReady, "pod not ready")
 
-	instance := &nvidiav1alpha1.NVIDIADriver{}
-	err = c.Get(context.Background(), types.NamespacedName{Name: driver.Name}, instance)
-	assert.NoError(t, err)
-
-	assert.Len(t, instance.Status.Conditions, 2)
-
-	assert.Equal(t, expectedReady.Type, instance.Status.Conditions[0].Type)
-	assert.Equal(t, expectedReady.Status, instance.Status.Conditions[0].Status)
-	assert.Equal(t, expectedReady.Reason, instance.Status.Conditions[0].Reason)
-
-	assert.Equal(t, expectedError.Type, instance.Status.Conditions[1].Type)
-	assert.Equal(t, expectedError.Status, instance.Status.Conditions[1].Status)
-	assert.Equal(t, expectedError.Reason, instance.Status.Conditions[1].Reason)
-	assert.Equal(t, expectedError.Message, instance.Status.Conditions[1].Message)
+	wantError := []metav1.Condition{
+		{Type: Ready, Status: metav1.ConditionFalse, Reason: Error},
+		{Type: Error, Status: metav1.ConditionTrue, Reason: DriverNotReady, Message: "pod not ready"},
+	}
+	diff = cmp.Diff(wantError, conds, cmpopts.IgnoreFields(metav1.Condition{}, "LastTransitionTime", "ObservedGeneration"))
+	assert.Empty(t, diff, "unexpected conditions (-want +got):\n%s", diff)
 }
