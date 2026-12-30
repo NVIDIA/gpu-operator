@@ -56,7 +56,10 @@ type GPUClusterSpec struct {
 	HostPaths HostPathsSpec `json:"hostPaths,omitempty"`
 
 	// Daemonsets defines the common configuration applied to all DaemonSets deployed
-	// by the GPUCluster controller.
+	// by the GPUCluster controller. Leave podSecurityContext.runAsNonRoot unset or false.
+	// The DRA kubelet plugin and its init containers require root.
+	// Existing configurations with runAsNonRoot set to true stay NotReady until corrected.
+	// +kubebuilder:validation:XValidation:rule="!self.?podSecurityContext.?runAsNonRoot.orValue(false) || oldSelf.?podSecurityContext.?runAsNonRoot.orValue(false)",optionalOldSelf=true,message="podSecurityContext.runAsNonRoot must be false or unset because the DRA kubelet plugin and its init containers require root"
 	Daemonsets nvidiav1.DaemonsetsSpec `json:"daemonsets,omitempty"`
 }
 

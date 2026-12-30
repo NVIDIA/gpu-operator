@@ -21,6 +21,9 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/NVIDIA/gpu-operator/tests/e2e/framework"
 	e2eoperands "github.com/NVIDIA/gpu-operator/tests/e2e/framework/operands"
@@ -81,6 +84,18 @@ var _ = e2eoperator.Describe("gpucluster", "gpucluster", ginkgo.Label("single-gp
 			gomega.Expect(pods).To(gomega.BeEmpty(),
 				"%s pods exist, but a GPUCluster install should not run them", app)
 		}
+	})
+
+	ginkgo.It("rejects a non-root requirement but allows a Pod UID override", func(ctx context.Context) {
+		opts := metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}}
+		patch := []byte(`{"spec":{"daemonsets":{"podSecurityContext":{"runAsUser":1000,"runAsNonRoot":false}}}}`)
+		_, err := install.GPUClusters.Patch(ctx, e2eoperator.GPUClusterName, types.MergePatchType, patch, opts)
+		framework.ExpectNoError(err, "the DRA plugin and its init containers set their own UID")
+
+		patch = []byte(`{"spec":{"daemonsets":{"podSecurityContext":{"runAsNonRoot":true}}}}`)
+		_, err = install.GPUClusters.Patch(ctx, e2eoperator.GPUClusterName, types.MergePatchType, patch, opts)
+		gomega.Expect(apierrors.IsInvalid(err)).To(gomega.BeTrue(), "expected a validation error, got %v", err)
+		gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("podSecurityContext.runAsNonRoot")))
 	})
 
 	ginkgo.It("creates the DRA DeviceClasses", func(ctx context.Context) {

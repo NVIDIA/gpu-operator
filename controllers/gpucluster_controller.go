@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -119,7 +120,7 @@ func (r *GPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := validateDRAPrerequisites(cp, instance); err != nil {
+	if err := validateGPUClusterPrerequisites(cp, instance); err != nil {
 		msg := err.Error()
 		logger.V(consts.LogLevelWarning).Info("GPUCluster prerequisite not met", "reason", msg)
 		if err := r.updateCRStatus(ctx, instance, nvidiav1alpha1.NotReady); err != nil {
@@ -177,6 +178,21 @@ func (r *GPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// newly-created ClusterPolicy) are detected and reconciled even while ready;
 	// only DaemonSets are watched, and the ready path is otherwise event-driven.
 	return ctrl.Result{RequeueAfter: time.Minute}, nil
+}
+
+func draNonRootConflict(gc *nvidiav1alpha1.GPUCluster) bool {
+	security := gc.Spec.Daemonsets.PodSecurityContext
+	return security != nil && security.RunAsNonRoot != nil && *security.RunAsNonRoot
+}
+
+// Keep workload checks out of validateDRAPrerequisites. Node placement also
+// uses it and would withdraw working DRA plugins on a configuration error.
+func validateGPUClusterPrerequisites(cp *gpuv1.ClusterPolicy, gc *nvidiav1alpha1.GPUCluster) error {
+	if draNonRootConflict(gc) {
+		return errors.New("the DRA kubelet plugin and its init containers require root. " +
+			"Remove spec.daemonsets.podSecurityContext.runAsNonRoot or set it to false")
+	}
+	return validateDRAPrerequisites(cp, gc)
 }
 
 // recordGPUNodeCount sets the gpu_nodes_total gauge from the cached Node list, so the

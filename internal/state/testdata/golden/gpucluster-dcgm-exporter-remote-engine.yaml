@@ -188,6 +188,7 @@ spec:
           - name: admin-gpus
         securityContext:
           privileged: true
+          runAsUser: 0
         startupProbe:
           failureThreshold: 60
           httpGet:
