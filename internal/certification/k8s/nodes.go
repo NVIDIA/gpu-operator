@@ -56,15 +56,6 @@ func (c *Clients) GetGPUNodes(ctx context.Context) ([]string, error) {
 	return gpuNodes, nil
 }
 
-func (c *Clients) GetNodeLabels(ctx context.Context, nodeName string) (map[string]string, error) {
-	node, err := c.k8s.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-
-	return node.Labels, nil
-}
-
 // WaitForGFDLabels waits until every GPU node has the core GFD labels present,
 // confirming that GPU Feature Discovery has finished re-labeling after a
 // configuration change. See https://github.com/NVIDIA/k8s-device-plugin

@@ -37,16 +37,15 @@ const (
 	rdmaClientPodName = "rdma-bw-client"
 	rdmaContainerName = "rdma-test"
 
-	// CUDA base image for RDMA test pods. Host MOFED libs are mounted via init container
-	// since mellanox/cuda-perftest ships libs incompatible with MOFED 25.x+.
-	// Requires glibc >= host MOFED. Override via Config.RDMABaseImage.
-	defaultRDMABaseImage = "nvcr.io/nvidia/cuda:13.1.1-base-ubuntu24.04"
-
-	// Init container image for copying host MOFED libs/binaries into a shared volume.
-	rdmaInitImage = "busybox"
+	// DOCA runtime image whose perftest ships ib_write_bw built with CUDA DMA-BUF support. It has no CUDA
+	// libraries: ib_write_bw loads the host driver's libcuda, which the container toolkit injects.
+	defaultRDMABaseImage = "nvcr.io/nvidia/doca/doca:full-rt-3.6.0-host"
 
 	maxLogTailBytes = 4096
 )
+
+const ibWriteBWCheckScript = `command -v ib_write_bw >/dev/null || { echo "ERROR: ib_write_bw not found; set RDMA_BASE_IMAGE to an image that provides ib_write_bw built with CUDA DMA-BUF support"; exit 1; }
+`
 
 // rdmaDeviceDetectScript auto-detects an active RDMA device, sets RDMA_DEV and RDMA_GID.
 // For RoCE (Ethernet) devices, selects a RoCE v2 GID when available.
@@ -90,8 +89,7 @@ echo "Using RDMA device: $RDMA_DEV (GID index: ${RDMA_GID:-none})"
 func rdmaScript(serverIP string) string {
 	var b strings.Builder
 	b.WriteString("set -e\n")
-	b.WriteString("export LD_LIBRARY_PATH=/mofed/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\n")
-	b.WriteString("export IBV_DRIVERS_DIR=/mofed/lib\n")
+	b.WriteString(ibWriteBWCheckScript)
 	b.WriteString("nvidia-smi\n")
 	b.WriteString(rdmaDeviceDetectScript)
 
@@ -99,7 +97,7 @@ func rdmaScript(serverIP string) string {
 		fmt.Fprintf(&b, "sleep 5\necho 'Running RDMA write bandwidth test to %s...'\n", serverIP)
 	}
 
-	b.WriteString("/mofed/bin/ib_write_bw --use_cuda=0 --use_cuda_dmabuf")
+	b.WriteString("ib_write_bw --use_cuda=0 --use_cuda_dmabuf")
 	b.WriteString(` -d "$RDMA_DEV" ${RDMA_GID:+-x "$RDMA_GID"} -a -F --report_gbits -q 1`)
 	if serverIP != "" {
 		b.WriteString(" " + serverIP)
@@ -107,21 +105,6 @@ func rdmaScript(serverIP string) string {
 	b.WriteString("\n")
 
 	return b.String()
-}
-
-// getHostLibPathForOS returns the userspace library path based on OS family
-// and CPU architecture. Debian/Ubuntu use multiarch paths; everything else
-// (RHEL, SLES, Oracle Linux, Flatcar, CoreOS, …) uses /usr/lib64.
-func getHostLibPathForOS(osID, arch string) string {
-	switch osID {
-	case "ubuntu", "debian":
-		if arch == "arm64" {
-			return "/usr/lib/aarch64-linux-gnu"
-		}
-		return "/usr/lib/x86_64-linux-gnu"
-	default:
-		return "/usr/lib64"
-	}
 }
 
 // RDMA runs a GPUDirect RDMA bandwidth test over DMA-BUF between two GPU nodes.
@@ -161,29 +144,9 @@ func (t *RDMA) Run(ctx context.Context, clients *k8s.Clients, cfg certification.
 		baseImage = defaultRDMABaseImage
 	}
 
-	// Auto-detect host library path per node — OS families differ (e.g. Ubuntu
-	// uses /usr/lib/x86_64-linux-gnu while RHEL uses /usr/lib64).
-	serverLabels, err := clients.GetNodeLabels(ctx, gpuNodes[0])
-	if err != nil {
-		result.Fail("failed to get labels for node %s: %v", gpuNodes[0], err)
-		return result
-	}
-	serverOS, serverArch := serverLabels["feature.node.kubernetes.io/system-os_release.ID"], serverLabels["kubernetes.io/arch"]
-	serverLibPath := getHostLibPathForOS(serverOS, serverArch)
-	result.AddDetail("node %s: OS %q arch %q, lib path %s", gpuNodes[0], serverOS, serverArch, serverLibPath)
-
-	clientLabels, err := clients.GetNodeLabels(ctx, gpuNodes[1])
-	if err != nil {
-		result.Fail("failed to get labels for node %s: %v", gpuNodes[1], err)
-		return result
-	}
-	clientOS, clientArch := clientLabels["feature.node.kubernetes.io/system-os_release.ID"], clientLabels["kubernetes.io/arch"]
-	clientLibPath := getHostLibPathForOS(clientOS, clientArch)
-	result.AddDetail("node %s: OS %q arch %q, lib path %s", gpuNodes[1], clientOS, clientArch, clientLibPath)
-
 	t.cleanupRDMAPods(ctx, clients, cfg.Namespace)
 
-	serverPod := t.buildRDMAPod(cfg.Namespace, rdmaServerPodName, gpuNodes[0], rdmaScript(""), baseImage, serverLibPath)
+	serverPod := t.buildRDMAPod(cfg.Namespace, rdmaServerPodName, gpuNodes[0], rdmaScript(""), baseImage)
 	if err := clients.CreatePod(ctx, cfg.Namespace, serverPod); err != nil {
 		result.Fail("failed to create RDMA server pod: %v", err)
 		return result
@@ -214,7 +177,7 @@ func (t *RDMA) Run(ctx context.Context, clients *k8s.Clients, cfg certification.
 	result.AddDetail("RDMA server running on %s at %s", gpuNodes[0], serverIP)
 
 	// Step 3: Deploy client on a different node
-	clientPod := t.buildRDMAPod(cfg.Namespace, rdmaClientPodName, gpuNodes[1], rdmaScript(serverIP), baseImage, clientLibPath)
+	clientPod := t.buildRDMAPod(cfg.Namespace, rdmaClientPodName, gpuNodes[1], rdmaScript(serverIP), baseImage)
 	if err := clients.CreatePod(ctx, cfg.Namespace, clientPod); err != nil {
 		result.Fail("failed to create RDMA client pod: %v", err)
 		return result
@@ -257,32 +220,7 @@ func (t *RDMA) cleanupRDMAPods(ctx context.Context, clients *k8s.Clients, namesp
 	}
 }
 
-// mofedInitContainer copies host MOFED userspace libs and perftest binaries
-// into a shared emptyDir (needed because mellanox/cuda-perftest is ABI-incompatible
-// with MOFED 25.x+).
-func mofedInitContainer() corev1.Container {
-	copyScript := `mkdir -p /mofed/lib /mofed/bin
-for lib in libibverbs libmlx5 librdmacm libibumad libnl-3 libnl-route-3 libefa libpci; do
-  cp /host-lib/${lib}.so* /mofed/lib/ 2>/dev/null || true
-done
-cp /host-lib/libibverbs/libmlx5-rdmav*.so /mofed/lib/ 2>/dev/null || true
-for bin in ib_write_bw ib_read_bw; do
-  cp /host-bin/$bin /mofed/bin/ 2>/dev/null || true
-done`
-
-	return corev1.Container{
-		Name:    "copy-mofed",
-		Image:   rdmaInitImage,
-		Command: []string{"/bin/sh", "-c", copyScript},
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: "host-lib", MountPath: "/host-lib", ReadOnly: true},
-			{Name: "host-bin", MountPath: "/host-bin", ReadOnly: true},
-			{Name: "mofed", MountPath: "/mofed"},
-		},
-	}
-}
-
-func (t *RDMA) buildRDMAPod(namespace, name, nodeName, script, baseImage, libPath string) *corev1.Pod {
+func (t *RDMA) buildRDMAPod(namespace, name, nodeName, script, baseImage string) *corev1.Pod {
 	privileged := true
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -290,10 +228,9 @@ func (t *RDMA) buildRDMAPod(namespace, name, nodeName, script, baseImage, libPat
 			Namespace: namespace,
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy:  corev1.RestartPolicyNever,
-			HostNetwork:    true,
-			NodeSelector:   map[string]string{"kubernetes.io/hostname": nodeName},
-			InitContainers: []corev1.Container{mofedInitContainer()},
+			RestartPolicy: corev1.RestartPolicyNever,
+			HostNetwork:   true,
+			NodeSelector:  map[string]string{"kubernetes.io/hostname": nodeName},
 			Containers: []corev1.Container{{
 				Name:    rdmaContainerName,
 				Image:   baseImage,
@@ -309,7 +246,6 @@ func (t *RDMA) buildRDMAPod(namespace, name, nodeName, script, baseImage, libPat
 				},
 				VolumeMounts: []corev1.VolumeMount{
 					{Name: "infiniband", MountPath: "/dev/infiniband"},
-					{Name: "mofed", MountPath: "/mofed", ReadOnly: true},
 				},
 			}},
 			Volumes: []corev1.Volume{
@@ -318,22 +254,6 @@ func (t *RDMA) buildRDMAPod(namespace, name, nodeName, script, baseImage, libPat
 					VolumeSource: corev1.VolumeSource{
 						HostPath: &corev1.HostPathVolumeSource{Path: "/dev/infiniband"},
 					},
-				},
-				{
-					Name: "host-lib",
-					VolumeSource: corev1.VolumeSource{
-						HostPath: &corev1.HostPathVolumeSource{Path: libPath},
-					},
-				},
-				{
-					Name: "host-bin",
-					VolumeSource: corev1.VolumeSource{
-						HostPath: &corev1.HostPathVolumeSource{Path: "/usr/bin"},
-					},
-				},
-				{
-					Name:         "mofed",
-					VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 				},
 			},
 		},

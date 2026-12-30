@@ -47,5 +47,6 @@ configMapGenerator:
       - TARGET_DRIVER_VERSION=
 
       # -- TS1006 (RDMA) --
-      # Base CUDA image for RDMA test pods (must have glibc >= host MOFED libs).
-      - RDMA_BASE_IMAGE=nvcr.io/nvidia/cuda:13.1.1-base-ubuntu24.04
+      # Image for RDMA test pods. It must provide ib_write_bw built with CUDA DMA-BUF support on PATH
+      # and the RDMA userspace libraries, which are not taken from the host.
+      - RDMA_BASE_IMAGE=nvcr.io/nvidia/doca/doca:full-rt-3.6.0-host
