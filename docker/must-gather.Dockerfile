@@ -40,7 +40,7 @@ RUN make cmd-must-gather
 # and copies the collected artifacts out with tar, so the plugin needs a base
 # image with a shell and coreutils rather than the distroless base of the
 # gpu-operator image.
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest@sha256:597d58634e145d840c1508f8c4997e4b3e3a946447f50ab45324ebfcc4769e69
+FROM registry.access.redhat.com/ubi9/ubi-minimal:latest@sha256:66d1fdeeb28ccb47a769750494fddba2b23ddbca7dc3958f67ede3ff1d501b3d
 
 ARG VERSION="unknown"
 ARG GIT_COMMIT="unknown"
