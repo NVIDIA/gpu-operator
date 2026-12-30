@@ -26,26 +26,7 @@ import (
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 )
 
-const (
-	PodLabelsEnvName         = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
-	PodUIDEnvName            = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
-	PodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
-	ConfigMapDataEnvName     = "DCGM_EXPORTER_CONFIGMAP_DATA"
-	ConfigFileEnvName        = "DCGM_EXPORTER_CONFIG_FILE"
-)
-
-// MetadataEnv follows the order of the ClusterPolicy metadata switches
-// before the user environment is applied.
-func MetadataEnv(spec *gpuv1.DCGMExporterSpec) []corev1.EnvVar {
-	env := []corev1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"}}
-	if spec.IsPodLabelsEnabled() {
-		env = append(env, corev1.EnvVar{Name: PodLabelsEnvName, Value: "true"})
-	}
-	if spec.IsPodUIDEnabled() {
-		env = append(env, corev1.EnvVar{Name: PodUIDEnvName, Value: "true"})
-	}
-	return env
-}
+const ConfigMapDataEnvName = "DCGM_EXPORTER_CONFIGMAP_DATA"
 
 // Overrides holds effective exporter options keyed by environment variable.
 type Overrides map[string]string
@@ -75,7 +56,7 @@ func ParseOverrides(env []corev1.EnvVar, args []string) Overrides {
 		case "kubernetes-enable-pod-uid":
 			values[PodUIDEnvName] = value
 		case "kubernetes", "k":
-			values["DCGM_EXPORTER_KUBERNETES"] = value
+			values[KubernetesEnvName] = value
 		case "config-file":
 			values[ConfigFileEnvName] = value
 		case "configmap-data", "m":

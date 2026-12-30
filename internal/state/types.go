@@ -100,7 +100,9 @@ type dcgmExporterRenderData struct {
 	// on vanilla Kubernetes.
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
-	ResourceClaimAPIVersion      string
+	ResourceClaimAPIVersion string
+	// Env is the exporter container's env: the operator's variables with the user's
+	// spec.dcgmExporter.env merged in.
 	Env                          []corev1.EnvVar
 	HPCJobMappingDir             string
 	HostPID                      bool

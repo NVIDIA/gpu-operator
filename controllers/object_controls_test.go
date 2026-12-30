@@ -1860,6 +1860,8 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	switch testCase {
 	case "default":
 		output["env"] = map[string]string{}
+		// The asset sets no env, so these are exactly the Operator's variables.
+		output["envNames"] = []string{"DCGM_EXPORTER_LISTEN", "DCGM_EXPORTER_KUBERNETES", "DCGM_EXPORTER_COLLECTORS", "NODE_NAME", "DCGM_REMOTE_HOSTENGINE_INFO"}
 	case "standalone-dcgm":
 		output["env"] = map[string]string{
 			"DCGM_REMOTE_HOSTENGINE_INFO": "nvidia-dcgm:5555",
@@ -1909,6 +1911,50 @@ func TestDCGMExporterAccessOverrides(t *testing.T) {
 		args             []string
 		uid, pods, token bool
 	}{
+		"UID override depends on a variable set after the original UID": {
+			env: []gpuv1.EnvVar{
+				{Name: "ENABLE", Value: "false"},
+				{Name: uid, Value: "false"},
+				{Name: "ENABLE", Value: "true"},
+				{Name: "SNAPSHOT", Value: "$(" + uid + ")"},
+				{Name: uid, Value: "$(ENABLE)"},
+			},
+			pods: true, token: true,
+		},
+		"UID keeps the earlier value when ENABLE changes later": {
+			env: []gpuv1.EnvVar{
+				{Name: "ENABLE", Value: "false"},
+				{Name: uid, Value: "$(ENABLE)"},
+				{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+				{Name: "ENABLE", Value: "$(DCGM_EXPORTER_KUBERNETES)"},
+			},
+		},
+		"UID sees the new value when ENABLE changes first": {
+			env: []gpuv1.EnvVar{
+				{Name: "ENABLE", Value: "false"},
+				{Name: "DCGM_EXPORTER_KUBERNETES", Value: "true"},
+				{Name: "ENABLE", Value: "$(DCGM_EXPORTER_KUBERNETES)"},
+				{Name: uid, Value: "$(ENABLE)"},
+			},
+			pods: true, token: true,
+		},
+		"UID reads the operator default before a later override": {
+			env: []gpuv1.EnvVar{
+				{Name: uid, Value: "$(DCGM_EXPORTER_KUBERNETES)"},
+				{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"},
+			},
+			args: []string{"--kubernetes=true"}, pods: true, token: true,
+		},
+		"disabled Kubernetes keeps only ConfigMap access": {
+			uid: true, args: []string{"-k=false", "-m=ns:metrics"}, token: true,
+		},
+		"disabled Kubernetes environment": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"}},
+		},
+		"Kubernetes flag restores access": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"}},
+			args: []string{"--kubernetes"}, pods: true, token: true,
+		},
 		"file can still enable labels": {
 			uid: true, args: []string{"--config-file=/exporter.yaml", "--kubernetes-enable-pod-uid=false"},
 			pods: true, token: true,
@@ -2041,6 +2087,13 @@ func TestDCGMExporter(t *testing.T) {
 			}
 			for key, value := range tc.output["env"].(map[string]string) {
 				require.Equal(t, value, getContainerEnv(&ds.Spec.Template.Spec.Containers[0], key), "unexpected value for env var %s on daemonset nvidia-dcgm-exporter", key)
+			}
+			if wantNames, ok := tc.output["envNames"].([]string); ok {
+				var names []string
+				for _, env := range ds.Spec.Template.Spec.Containers[0].Env {
+					names = append(names, env.Name)
+				}
+				require.Equal(t, wantNames, names)
 			}
 
 			// A slow start gets up to 5 minutes before the liveness probe applies.
