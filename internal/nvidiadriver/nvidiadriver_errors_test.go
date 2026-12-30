@@ -90,7 +90,7 @@ func TestAssignOwnersReturnsErrorWhenNodeListFails(t *testing.T) {
 	changed, err := AssignOwners(context.Background(), c)
 	require.Error(t, err)
 	require.False(t, changed)
-	require.Contains(t, err.Error(), "failed to list GPU nodes")
+	require.Contains(t, err.Error(), "failed to list nodes")
 	require.Contains(t, err.Error(), "node list boom")
 }
 

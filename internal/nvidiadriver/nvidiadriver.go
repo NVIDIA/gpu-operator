@@ -33,7 +33,8 @@ func nodeMatchesSelector(nodeLabels map[string]string, selector map[string]strin
 	return labels.SelectorFromSet(selector).Matches(labels.Set(nodeLabels))
 }
 
-// AssignOwners labels GPU nodes with the NVIDIADriver that should manage their driver pods.
+// AssignOwners labels GPU nodes with the NVIDIADriver that should manage their driver pods,
+// and removes stale owner labels from nodes that do not have nvidia.com/gpu.present=true.
 // Non-default NVIDIADrivers take precedence over the default fallback, and conflicts fail closed before
 // node owner labels are changed. On success, it returns true when any node owner label was changed.
 func AssignOwners(ctx context.Context, c client.Client) (bool, error) {
@@ -55,13 +56,19 @@ func AssignOwners(ctx context.Context, c client.Client) (bool, error) {
 	}
 
 	nodes := &corev1.NodeList{}
-	if err := c.List(ctx, nodes, client.MatchingLabels{consts.GPUPresentLabel: "true"}); err != nil {
-		return false, fmt.Errorf("failed to list GPU nodes: %w", err)
+	// The listed Nodes are the informer cache's own objects (UnsafeDisableDeepCopy);
+	// only read them until we DeepCopy a node that actually needs a patch.
+	if err := c.List(ctx, nodes, client.UnsafeDisableDeepCopy); err != nil {
+		return false, fmt.Errorf("failed to list nodes: %w", err)
 	}
 
 	desiredOwnersByNode := map[string]string{}
-	for _, node := range nodes.Items {
-		desiredOwner, err := desiredOwnerForNode(&node, nonDefaultDrivers, defaultOwner)
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if node.Labels[consts.GPUPresentLabel] != "true" {
+			continue
+		}
+		desiredOwner, err := desiredOwnerForNode(node, nonDefaultDrivers, defaultOwner)
 		if err != nil {
 			return false, err
 		}
@@ -69,14 +76,14 @@ func AssignOwners(ctx context.Context, c client.Client) (bool, error) {
 	}
 
 	changed := false
-	for _, nodeItem := range nodes.Items {
-		node := nodeItem.DeepCopy()
-		desiredOwner := desiredOwnersByNode[node.Name]
-
-		if !ownerLabelNeedsUpdate(node.Labels, desiredOwner) {
+	for i := range nodes.Items {
+		nodeItem := &nodes.Items[i]
+		desiredOwner := desiredOwnersByNode[nodeItem.Name]
+		if !ownerLabelNeedsUpdate(nodeItem.Labels, desiredOwner) {
 			continue
 		}
 
+		node := nodeItem.DeepCopy()
 		originalNode := node.DeepCopy()
 		if desiredOwner == "" {
 			delete(node.Labels, consts.NVIDIADriverOwnerLabel)

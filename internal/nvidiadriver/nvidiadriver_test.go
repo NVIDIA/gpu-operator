@@ -483,3 +483,85 @@ func TestAssignNVIDIADriverOwnersDoesNotChangeOwnersWhenAnyUserDriverConflicts(t
 	require.Equal(t, "demo-gold", goldNode.Labels[consts.NVIDIADriverOwnerLabel])
 	require.Equal(t, consts.DefaultNVIDIADriverName, defaultNode.Labels[consts.NVIDIADriverOwnerLabel])
 }
+
+func TestAssignNVIDIADriverOwnersRemovesOwnerFromNonGPUNodes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	defaultDriver := &nvidiav1alpha1.NVIDIADriver{
+		ObjectMeta: metav1.ObjectMeta{Name: consts.DefaultNVIDIADriverName},
+		Spec:       nvidiav1alpha1.NVIDIADriverSpec{Default: true},
+	}
+	lostGPUNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name: "lost-gpu-node",
+		Labels: map[string]string{
+			consts.GPUPresentLabel:        "false",
+			consts.NVIDIADriverOwnerLabel: consts.DefaultNVIDIADriverName,
+		},
+	}}
+	manualNonGPUNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name: "manual-non-gpu-node",
+		Labels: map[string]string{
+			consts.NVIDIADriverOwnerLabel: "stale-driver",
+		},
+	}}
+	gpuNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name: "gpu-node",
+		Labels: map[string]string{
+			consts.GPUPresentLabel: "true",
+		},
+	}}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(defaultDriver, lostGPUNode, manualNonGPUNode, gpuNode).Build()
+
+	changed, err := AssignOwners(context.Background(), k8sClient)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKey{Name: "lost-gpu-node"}, lostGPUNode))
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKey{Name: "manual-non-gpu-node"}, manualNonGPUNode))
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKey{Name: "gpu-node"}, gpuNode))
+	require.NotContains(t, lostGPUNode.Labels, consts.NVIDIADriverOwnerLabel)
+	require.NotContains(t, manualNonGPUNode.Labels, consts.NVIDIADriverOwnerLabel)
+	require.Equal(t, consts.DefaultNVIDIADriverName, gpuNode.Labels[consts.NVIDIADriverOwnerLabel])
+
+	changed, err = AssignOwners(context.Background(), k8sClient)
+	require.NoError(t, err)
+	require.False(t, changed)
+}
+
+func TestAssignNVIDIADriverOwnersDoesNotClearNonGPUNodeOnConflict(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+
+	driverA := &nvidiav1alpha1.NVIDIADriver{
+		ObjectMeta: metav1.ObjectMeta{Name: "driver-a"},
+		Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{"pool": "shared"}},
+	}
+	driverB := &nvidiav1alpha1.NVIDIADriver{
+		ObjectMeta: metav1.ObjectMeta{Name: "driver-b"},
+		Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{"pool": "shared"}},
+	}
+	conflictedNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name:   "conflicted-node",
+		Labels: map[string]string{consts.GPUPresentLabel: "true", "pool": "shared"},
+	}}
+	nonGPUNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+		Name: "non-gpu-node",
+		Labels: map[string]string{
+			consts.GPUPresentLabel:        "false",
+			consts.NVIDIADriverOwnerLabel: "driver-a",
+		},
+	}}
+
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(driverA, driverB, conflictedNode, nonGPUNode).Build()
+
+	changed, err := AssignOwners(context.Background(), k8sClient)
+	require.Error(t, err)
+	require.False(t, changed)
+
+	require.NoError(t, k8sClient.Get(context.Background(), client.ObjectKey{Name: "non-gpu-node"}, nonGPUNode))
+	require.Equal(t, "driver-a", nonGPUNode.Labels[consts.NVIDIADriverOwnerLabel])
+}

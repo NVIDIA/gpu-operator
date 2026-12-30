@@ -133,7 +133,7 @@ func (r *NodeLabelingReconciler) getNodeLabelUpdateReasons(ctx context.Context, 
 		gpuWorkloadConfigChanged:     oldLabels[gpuWorkloadConfigLabelKey] != newLabels[gpuWorkloadConfigLabelKey],
 		migCapableLabelChanged:       hasMIGCapableGPU(oldLabels) != hasMIGCapableGPU(newLabels),
 		osTreeLabelChanged:           oldLabels[nfdOSTreeVersionLabelKey] != newLabels[nfdOSTreeVersionLabelKey],
-		nvidiaDriverOwnerLabelChange: oldLabels[consts.NVIDIADriverOwnerLabel] != newLabels[consts.NVIDIADriverOwnerLabel],
+		nvidiaDriverOwnerLabelChange: labelChanged(oldLabels, newLabels, consts.NVIDIADriverOwnerLabel),
 	}
 
 	if reasons.needsUpdate() || maps.Equal(oldLabels, newLabels) {
@@ -162,6 +162,11 @@ func (r *NodeLabelingReconciler) getNodeLabelUpdateReasons(ctx context.Context, 
 	}
 	reasons.nvidiaDriverNodeSelectorLabelChanged = changed
 	return reasons, nil
+}
+
+// nodeCreateRequiresReconcile reports whether a newly created node requires reconciliation.
+func nodeCreateRequiresReconcile(labels map[string]string) bool {
+	return hasGPULabels(labels) || hasDriverOwnerLabel(labels)
 }
 
 // nodeUpdateRequiresReconcile reports whether a node label change requires reconciliation.
@@ -833,8 +838,7 @@ func (r *NodeLabelingReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 
 	nodePredicate := predicate.TypedFuncs[*corev1.Node]{
 		CreateFunc: func(e event.TypedCreateEvent[*corev1.Node]) bool {
-			labels := e.Object.GetLabels()
-			return hasGPULabels(labels)
+			return nodeCreateRequiresReconcile(e.Object.GetLabels())
 		},
 		UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
 			return r.nodeUpdateRequiresReconcile(ctx, e.ObjectOld, e.ObjectNew)
