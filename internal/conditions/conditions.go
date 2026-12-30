@@ -18,6 +18,9 @@ package conditions
 
 import (
 	"context"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const (
@@ -31,4 +34,34 @@ const (
 type Updater interface {
 	SetConditionsReady(ctx context.Context, cr any, reason, message string) error
 	SetConditionsError(ctx context.Context, cr any, reason, message string) error
+}
+
+// SetReady sets the Ready condition to True and the Error condition to False.
+func SetReady(conds *[]metav1.Condition, reason, message string) {
+	meta.SetStatusCondition(conds, metav1.Condition{
+		Type:    Ready,
+		Status:  metav1.ConditionTrue,
+		Reason:  reason,
+		Message: message,
+	})
+	meta.SetStatusCondition(conds, metav1.Condition{
+		Type:   Error,
+		Status: metav1.ConditionFalse,
+		Reason: Ready,
+	})
+}
+
+// SetError sets the Ready condition to False and the Error condition to True.
+func SetError(conds *[]metav1.Condition, reason, message string) {
+	meta.SetStatusCondition(conds, metav1.Condition{
+		Type:   Ready,
+		Status: metav1.ConditionFalse,
+		Reason: Error,
+	})
+	meta.SetStatusCondition(conds, metav1.Condition{
+		Type:    Error,
+		Status:  metav1.ConditionTrue,
+		Reason:  reason,
+		Message: message,
+	})
 }

@@ -34,4 +34,6 @@ const (
 	DriverNotReady = "DriverNotReady"
 	// PrerequisiteNotMet indicates that a configuration prerequisite for reconciliation has not been met
 	PrerequisiteNotMet = "PrerequisiteNotMet"
+	// ConflictingNodeSelector indicates that the nodeSelector conflicts with another instance
+	ConflictingNodeSelector = "ConflictingNodeSelector"
 )

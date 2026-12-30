@@ -64,13 +64,17 @@ type NVIDIADriverReconciler struct {
 
 	stateManager          state.Manager
 	nodeSelectorValidator validator.Validator
-	conditionUpdater      conditions.Updater
 }
 
 //+kubebuilder:rbac:groups=nvidia.com,resources=nvidiadrivers,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=nvidia.com,resources=nvidiadrivers/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=nvidia.com,resources=nvidiadrivers/finalizers,verbs=update
 //+kubebuilder:rbac:groups=nvidia.com,resources=gpuclusters,verbs=get;list;watch
+
+type driverReconcileResult struct {
+	ctrl.Result
+	skipStatusUpdate bool
+}
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -92,24 +96,49 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			// Request object not found, could have been deleted after reconcile request.
 			return reconcile.Result{}, nil
 		}
-		wrappedErr := fmt.Errorf("error getting NVIDIADriver object: %w", err)
 		logger.Error(err, "error getting NVIDIADriver object")
-		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, wrappedErr.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
 		// Error reading the object - requeue the request.
-		return reconcile.Result{}, wrappedErr
+		return reconcile.Result{}, fmt.Errorf("error getting NVIDIADriver object: %w", err)
 	}
 	if instance.HasDeletionTimestamp() {
 		return reconcile.Result{}, nil
 	}
 
+	res, err := r.reconcileDriver(ctx, instance)
+	if res.skipStatusUpdate {
+		return res.Result, err
+	}
+
+	logger.V(consts.LogLevelDebug).Info("Updating CR Status", "Status", instance.Status)
+	statusErr := r.Status().Update(ctx, instance)
+	if statusErr == nil {
+		return res.Result, err
+	}
+
+	if apierrors.IsConflict(statusErr) {
+		logger.V(consts.LogLevelInfo).Info("NVIDIADriver changed during reconcile, requeueing")
+		if err != nil {
+			return res.Result, err
+		}
+		return reconcile.Result{RequeueAfter: time.Second}, nil
+	}
+
+	logger.Error(statusErr, "Failed to update CR status")
+	if err != nil {
+		return res.Result, err
+	}
+	return reconcile.Result{}, statusErr
+}
+
+// reconcileDriver reconciles the NVIDIADriver resource and mutates instance.Status in place.
+func (r *NVIDIADriverReconciler) reconcileDriver(ctx context.Context, instance *nvidiav1alpha1.NVIDIADriver) (driverReconcileResult, error) {
+	logger := log.FromContext(ctx)
+
 	// Compute the count before validation can return early, so the error paths persist it.
 	nodeCount, err := r.assignedNodeCount(ctx, instance)
 	if err != nil {
 		logger.Error(err, "failed to get assigned node count")
-		return reconcile.Result{}, err
+		return driverReconcileResult{skipStatusUpdate: true}, err
 	}
 	instance.Status.AssignedNodeCount = new(nodeCount)
 
@@ -118,10 +147,8 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		logger.Error(err, "error resolving active cluster configuration")
 		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
-		return reconcile.Result{}, err
+		conditions.SetError(&instance.Status.Conditions, conditions.ReconcileFailed, err.Error())
+		return driverReconcileResult{}, err
 	}
 
 	// A ClusterPolicy that does not delegate its driver via useNvidiaDriverCRD
@@ -131,10 +158,8 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		msg := "useNvidiaDriverCRD is not enabled in ClusterPolicy"
 		logger.V(consts.LogLevelWarning).Info("NVIDIADriver reconciliation skipped", "reason", msg)
 		instance.Status.State = nvidiav1alpha1.Disabled
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.Reconciled, msg); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
-		return reconcile.Result{}, nil
+		conditions.SetError(&instance.Status.Conditions, conditions.Reconciled, msg)
+		return driverReconcileResult{}, nil
 	}
 
 	// Create a new InfoCatalog which is a generic interface for passing information to state managers
@@ -156,30 +181,24 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if errors.Is(err, validator.ErrMultipleDefaultNVIDIADrivers) {
 			conditionReason = conditions.ReconcileFailed
 		}
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditionReason, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
-		return reconcile.Result{}, nil
+		conditions.SetError(&instance.Status.Conditions, conditionReason, err.Error())
+		return driverReconcileResult{}, nil
 	}
 
 	if instance.Spec.UsePrecompiledDrivers() && (instance.Spec.IsGDSEnabled() || instance.Spec.IsGDRCopyEnabled()) {
 		err := errors.New("GPUDirect Storage driver (nvidia-fs) and/or GDRCopy driver is not supported along with pre-compiled NVIDIA drivers")
 		logger.Error(err, "unsupported driver combination detected")
 		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
-		return reconcile.Result{}, nil
+		conditions.SetError(&instance.Status.Conditions, conditions.ReconcileFailed, err.Error())
+		return driverReconcileResult{}, nil
 	}
 
 	if instance.Spec.IsOpenKernelModulesRequired() && instance.Spec.KernelModuleType == "proprietary" {
 		err := fmt.Errorf("GPUDirect Storage driver '%s' requires NVIDIA open kernel modules and cannot be used with 'kernelModuleType=proprietary'. Set 'kernelModuleType=open', or use 'kernelModuleType=auto' to let the driver container select the module type based on the GPU and driver branch", instance.Spec.GPUDirectStorage.Version)
 		logger.Error(err, "unsupported driver combination detected")
 		instance.Status.State = nvidiav1alpha1.NotReady
-		if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-			logger.Error(condErr, "failed to set condition")
-		}
-		return reconcile.Result{}, nil
+		conditions.SetError(&instance.Status.Conditions, conditions.ReconcileFailed, err.Error())
+		return driverReconcileResult{}, nil
 	}
 
 	// ensure that the specified K8s secret actually exists in the operator namespace
@@ -188,26 +207,16 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		key := client.ObjectKey{Namespace: r.Namespace, Name: secretName}
 		if err := r.Get(ctx, key, &corev1.Secret{}); err != nil {
 			logger.Error(err, "failed to get secret")
-			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, err.Error()); condErr != nil {
-				logger.Error(condErr, "failed to set condition")
-			}
-			return reconcile.Result{}, nil
+			instance.Status.State = nvidiav1alpha1.NotReady
+			conditions.SetError(&instance.Status.Conditions, conditions.ReconcileFailed, err.Error())
+			return driverReconcileResult{}, nil
 		}
 	}
 
-	// Sync state and update status
+	// Sync state
 	managerStatus := r.stateManager.SyncState(ctx, instance, infoCatalog)
 
 	instance.Status.State = nvidiav1alpha1.State(managerStatus.Status)
-
-	// update CR status
-	if err := r.updateCrStatus(ctx, instance); err != nil {
-		if apierrors.IsConflict(err) {
-			logger.V(consts.LogLevelInfo).Info("NVIDIADriver changed during reconcile, requeueing")
-			return reconcile.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, err
-	}
 
 	if managerStatus.Status != state.SyncStateReady {
 		logger.Info("NVIDIADriver instance is not ready")
@@ -215,42 +224,19 @@ func (r *NVIDIADriverReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		for _, result := range managerStatus.StatesStatus {
 			if result.Status != state.SyncStateReady && result.ErrInfo != nil {
 				errorInfo = result.ErrInfo
-				if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.ReconcileFailed, fmt.Sprintf("Error syncing state %s: %v", result.StateName, errorInfo.Error())); condErr != nil {
-					logger.Error(condErr, "failed to set condition")
-				}
+				conditions.SetError(&instance.Status.Conditions, conditions.ReconcileFailed, fmt.Sprintf("Error syncing state %s: %v", result.StateName, errorInfo.Error()))
 				break
 			}
 		}
 		// if no errors are reported from any state, then we would be waiting on driver daemonset pods
 		if errorInfo == nil {
-			if condErr := r.conditionUpdater.SetConditionsError(ctx, instance, conditions.DriverNotReady, "Waiting for driver pod to be ready"); condErr != nil {
-				logger.Error(condErr, "failed to set condition")
-			}
+			conditions.SetError(&instance.Status.Conditions, conditions.DriverNotReady, "Waiting for driver pod to be ready")
 		}
-		return reconcile.Result{RequeueAfter: time.Second * 5}, nil
+		return driverReconcileResult{Result: reconcile.Result{RequeueAfter: time.Second * 5}}, nil
 	}
 
-	if condErr := r.conditionUpdater.SetConditionsReady(ctx, instance, conditions.Reconciled, "All resources have been successfully reconciled"); condErr != nil {
-		logger.Error(condErr, "failed to set condition")
-		return ctrl.Result{}, condErr
-	}
-	return reconcile.Result{}, nil
-}
-
-// updateCrStatus writes cr.Status. A stale resourceVersion fails with a conflict
-// instead of overwriting newer status.
-func (r *NVIDIADriverReconciler) updateCrStatus(
-	ctx context.Context, cr *nvidiav1alpha1.NVIDIADriver) error {
-	reqLogger := log.FromContext(ctx)
-
-	reqLogger.V(consts.LogLevelDebug).Info("Updating CR Status", "Status", cr.Status)
-	if err := r.Status().Update(ctx, cr); err != nil {
-		if !apierrors.IsConflict(err) {
-			reqLogger.Error(err, "Failed to update CR status")
-		}
-		return err
-	}
-	return nil
+	conditions.SetReady(&instance.Status.Conditions, conditions.Reconciled, "All resources have been successfully reconciled")
+	return driverReconcileResult{}, nil
 }
 
 // assignedNodeCount returns the number of GPU nodes assigned to the given NVIDIADriver.
@@ -410,9 +396,6 @@ func (r *NVIDIADriverReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 
 	// initialize validators
 	r.nodeSelectorValidator = validator.NewNodeSelectorValidator(r.Client)
-
-	// initialize condition updater
-	r.conditionUpdater = conditions.NewNvDriverUpdater(mgr.GetClient())
 
 	// Create a new NVIDIADriver controller
 	c, err := controller.New("nvidia-driver-controller", mgr, controller.Options{

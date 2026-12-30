@@ -30,6 +30,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,16 +52,12 @@ import (
 // It always returns CustomError if set
 type FakeConditionUpdater struct {
 	CustomError      error
-	LastErrorState   nvidiav1alpha1.State
 	LastErrorReason  string
 	LastErrorMessage string
 }
 
 // SetConditionsError always returns CustomError if set
 func (f *FakeConditionUpdater) SetConditionsError(ctx context.Context, obj any, condType, msg string) error {
-	if driver, ok := obj.(*nvidiav1alpha1.NVIDIADriver); ok {
-		f.LastErrorState = driver.Status.State
-	}
 	f.LastErrorReason = condType
 	f.LastErrorMessage = msg
 	return f.CustomError
@@ -207,19 +204,16 @@ func TestReconcile(t *testing.T) {
 			}
 
 			// Initialize fake client with ClusterPolicy (driver optional)
-			clientBuilder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver)
+			clientBuilder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).WithStatusSubresource(driver)
 			if tc.gpuClusterExists {
 				gc := &nvidiav1alpha1.GPUCluster{ObjectMeta: metav1.ObjectMeta{Name: "config"}}
 				clientBuilder = clientBuilder.WithObjects(gc)
 			}
 			client := clientBuilder.Build()
 
-			updater := &FakeConditionUpdater{}
-
 			reconciler := &NVIDIADriverReconciler{
 				Client:                client,
 				Scheme:                scheme,
-				conditionUpdater:      updater,
 				nodeSelectorValidator: tc.validator,
 			}
 
@@ -303,13 +297,11 @@ func TestNVIDIADriverReconcileHostRoot(t *testing.T) {
 				WithStatusSubresource(&nvidiav1alpha1.NVIDIADriver{}).
 				Build()
 
-			updater := &FakeConditionUpdater{}
 			stateManager := &fakeStateManager{results: state.Results{Status: state.SyncStateReady}}
 
 			reconciler := &NVIDIADriverReconciler{
 				Client:                c,
 				Scheme:                scheme,
-				conditionUpdater:      updater,
 				nodeSelectorValidator: &FakeNodeSelectorValidator{},
 				stateManager:          stateManager,
 			}
@@ -409,18 +401,16 @@ func TestReconcileGDSKernelModuleType(t *testing.T) {
 							Driver: gpuv1.DriverSpec{UseNvidiaDriverCRD: new(true)},
 						},
 					}
+					// Existing CRs may retain an error from the obsolete GDS validation.
+					driver.Status.State = nvidiav1alpha1.NotReady
+					conditions.SetError(&driver.Status.Conditions, conditions.ReconcileFailed, "previous GDS validation failure")
 					c := fake.NewClientBuilder().WithScheme(scheme).
 						WithObjects(cp, driver).
 						WithStatusSubresource(&nvidiav1alpha1.NVIDIADriver{}).Build()
-					updater := conditions.NewNvDriverUpdater(c)
-					// Existing CRs may retain an error from the obsolete GDS validation.
-					driver.Status.State = nvidiav1alpha1.NotReady
-					require.NoError(t, updater.SetConditionsError(t.Context(), driver, conditions.ReconcileFailed, "previous GDS validation failure"))
 					manager := &fakeStateManager{results: state.Results{Status: state.SyncStateReady}}
 					reconciler := &NVIDIADriverReconciler{
 						Client:                c,
 						Scheme:                scheme,
-						conditionUpdater:      updater,
 						nodeSelectorValidator: &FakeNodeSelectorValidator{},
 						stateManager:          manager,
 					}
@@ -541,13 +531,11 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 		},
 	}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).Build()
-	updater := &FakeConditionUpdater{}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, driver).WithStatusSubresource(driver).Build()
 
 	reconciler := &NVIDIADriverReconciler{
-		Client:           client,
-		Scheme:           scheme,
-		conditionUpdater: updater,
+		Client: client,
+		Scheme: scheme,
 		nodeSelectorValidator: &FakeNodeSelectorValidator{
 			CustomError: errors.New("conflicting selector"),
 		},
@@ -562,7 +550,14 @@ func TestReconcileConflictSetsNotReadyState(t *testing.T) {
 
 	_, err := reconciler.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	require.Equal(t, nvidiav1alpha1.NotReady, updater.LastErrorState)
+
+	updated := &nvidiav1alpha1.NVIDIADriver{}
+	require.NoError(t, client.Get(context.Background(), req.NamespacedName, updated))
+	require.Equal(t, nvidiav1alpha1.NotReady, updated.Status.State)
+	errorCond := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+	require.NotNil(t, errorCond)
+	require.Equal(t, metav1.ConditionTrue, errorCond.Status)
+	require.Equal(t, conditions.ConflictingNodeSelector, errorCond.Reason)
 }
 
 func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
@@ -586,12 +581,13 @@ func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 		},
 	}
 
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp, defaultDriver, secondDefaultDriver).Build()
-	updater := &FakeConditionUpdater{}
+	client := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cp, defaultDriver, secondDefaultDriver).
+		WithStatusSubresource(defaultDriver, secondDefaultDriver).
+		Build()
 	reconciler := &NVIDIADriverReconciler{
 		Client:                client,
 		Scheme:                scheme,
-		conditionUpdater:      updater,
 		nodeSelectorValidator: validator.NewNodeSelectorValidator(client),
 	}
 
@@ -600,9 +596,14 @@ func TestReconcileMultipleDefaultDriversSetsNotReadyState(t *testing.T) {
 			NamespacedName: types.NamespacedName{Name: name},
 		})
 		require.NoError(t, err)
-		require.Equal(t, nvidiav1alpha1.NotReady, updater.LastErrorState)
-		require.Equal(t, conditions.ReconcileFailed, updater.LastErrorReason)
-		require.Contains(t, updater.LastErrorMessage, "multiple default NVIDIADrivers found")
+		updated := &nvidiav1alpha1.NVIDIADriver{}
+		require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: name}, updated))
+		require.Equal(t, nvidiav1alpha1.NotReady, updated.Status.State)
+		errorCond := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+		require.NotNil(t, errorCond)
+		require.Equal(t, metav1.ConditionTrue, errorCond.Status)
+		require.Equal(t, conditions.ReconcileFailed, errorCond.Reason)
+		require.Contains(t, errorCond.Message, "multiple default NVIDIADrivers found")
 	}
 }
 
@@ -648,8 +649,8 @@ func TestAssignedNodeCount(t *testing.T) {
 	}
 }
 
-// A reconcile that reads a stale CR must stop at the conflict before the condition
-// updater runs, otherwise a Ready condition could sit beside a stale state.
+// A reconcile that reads a stale CR must conflict on the single status write
+// without persisting either the new state or conditions.
 func TestReconcileStaleReadConflictsThenConverges(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -662,15 +663,12 @@ func TestReconcileStaleReadConflictsThenConverges(t *testing.T) {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(driver).WithStatusSubresource(driver).Build()
 	key := types.NamespacedName{Name: driver.Name}
-	// Only the reconcile's own reads can be stale. The condition updater always reads
-	// the real client, so a conflict can only come from the status write.
 	newReconciler := func(reader client.Client) *NVIDIADriverReconciler {
 		return &NVIDIADriverReconciler{
 			Client:                reader,
 			Scheme:                scheme,
 			stateManager:          &fakeStateManager{results: state.Results{Status: state.SyncStateReady}},
 			nodeSelectorValidator: &FakeNodeSelectorValidator{},
-			conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
 		}
 	}
 
@@ -709,8 +707,6 @@ func TestReconcileStaleReadConflictsThenConverges(t *testing.T) {
 	require.True(t, meta.IsStatusConditionTrue(updated.Status.Conditions, conditions.Ready))
 }
 
-// The condition updater copies cr.Status.State into the error condition, so a
-// persisted Ready state that is not replaced on the CR would be written back.
 func TestReconcilePersistsStateAndAssignedNodeCount(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
@@ -718,23 +714,74 @@ func TestReconcilePersistsStateAndAssignedNodeCount(t *testing.T) {
 	require.NoError(t, gpuv1.AddToScheme(scheme))
 
 	for name, tc := range map[string]struct {
-		syncStatus    state.SyncState
+		syncResults   state.Results
+		secretEnv     string
 		initialCount  *int32
 		numNodes      int
 		expectedState nvidiav1alpha1.State
 		expectedCount int32
+		wantReady     bool
+		wantReason    string
 	}{
-		"ready":      {syncStatus: state.SyncStateReady, initialCount: new(int32(1)), numNodes: 2, expectedState: nvidiav1alpha1.Ready, expectedCount: 2},
-		"notReady":   {syncStatus: state.SyncStateNotReady, initialCount: new(int32(1)), numNodes: 2, expectedState: nvidiav1alpha1.NotReady, expectedCount: 2},
-		"zero nodes": {syncStatus: state.SyncStateReady, initialCount: nil, numNodes: 0, expectedState: nvidiav1alpha1.Ready, expectedCount: 0},
+		"ready": {
+			syncResults:   state.Results{Status: state.SyncStateReady},
+			initialCount:  new(int32(1)),
+			numNodes:      2,
+			expectedState: nvidiav1alpha1.Ready,
+			expectedCount: 2,
+			wantReady:     true,
+			wantReason:    conditions.Reconciled,
+		},
+		"notReady waiting on pods": {
+			syncResults:   state.Results{Status: state.SyncStateNotReady},
+			initialCount:  new(int32(1)),
+			numNodes:      2,
+			expectedState: nvidiav1alpha1.NotReady,
+			expectedCount: 2,
+			wantReason:    conditions.DriverNotReady,
+		},
+		"notReady with state error": {
+			syncResults: state.Results{
+				Status: state.SyncStateNotReady,
+				StatesStatus: []state.Result{
+					{StateName: "state-driver", Status: state.SyncStateNotReady, ErrInfo: errors.New("sync boom")},
+				},
+			},
+			initialCount:  new(int32(1)),
+			numNodes:      2,
+			expectedState: nvidiav1alpha1.NotReady,
+			expectedCount: 2,
+			wantReason:    conditions.ReconcileFailed,
+		},
+		"missing secret sets NotReady": {
+			syncResults:   state.Results{Status: state.SyncStateReady},
+			secretEnv:     "missing-secret",
+			initialCount:  new(int32(1)),
+			numNodes:      2,
+			expectedState: nvidiav1alpha1.NotReady,
+			expectedCount: 2,
+			wantReason:    conditions.ReconcileFailed,
+		},
+		"zero nodes": {
+			syncResults:   state.Results{Status: state.SyncStateReady},
+			initialCount:  nil,
+			numNodes:      0,
+			expectedState: nvidiav1alpha1.Ready,
+			expectedCount: 0,
+			wantReady:     true,
+			wantReason:    conditions.Reconciled,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// The persisted state is Ready and the count is stale, so the status
 			// write must change the count even when the state is unchanged.
 			driver := &nvidiav1alpha1.NVIDIADriver{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-driver"},
-				Spec:       nvidiav1alpha1.NVIDIADriverSpec{NodeSelector: map[string]string{"pool": "h100"}},
-				Status:     nvidiav1alpha1.NVIDIADriverStatus{State: nvidiav1alpha1.Ready, AssignedNodeCount: tc.initialCount},
+				Spec: nvidiav1alpha1.NVIDIADriverSpec{
+					NodeSelector: map[string]string{"pool": "h100"},
+					SecretEnv:    tc.secretEnv,
+				},
+				Status: nvidiav1alpha1.NVIDIADriverStatus{State: nvidiav1alpha1.Ready, AssignedNodeCount: tc.initialCount},
 			}
 			ownedLabels := map[string]string{
 				consts.GPUPresentLabel:        "true",
@@ -745,28 +792,49 @@ func TestReconcilePersistsStateAndAssignedNodeCount(t *testing.T) {
 			for i := range tc.numNodes {
 				objs = append(objs, nodeWithLabels(fmt.Sprintf("gpu-node-%d", i+1), ownedLabels))
 			}
+			var statusWrites int
 			k8sClient := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(objs...).
 				WithStatusSubresource(driver).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+						statusWrites++
+						return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+					},
+				}).
 				Build()
 			reconciler := &NVIDIADriverReconciler{
 				Client:                k8sClient,
 				Scheme:                scheme,
-				stateManager:          &fakeStateManager{results: state.Results{Status: tc.syncStatus}},
+				Namespace:             "gpu-operator",
+				stateManager:          &fakeStateManager{results: tc.syncResults},
 				nodeSelectorValidator: &FakeNodeSelectorValidator{},
-				conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
 			}
 
 			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
 				NamespacedName: types.NamespacedName{Name: driver.Name},
 			})
 			require.NoError(t, err)
+			require.Equal(t, 1, statusWrites, "expected exactly one status write per reconcile")
 
 			updated := &nvidiav1alpha1.NVIDIADriver{}
 			require.NoError(t, k8sClient.Get(context.Background(), types.NamespacedName{Name: driver.Name}, updated))
 			require.Equal(t, tc.expectedState, updated.Status.State)
 			require.Equal(t, new(tc.expectedCount), updated.Status.AssignedNodeCount)
+			if tc.wantReady {
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, conditions.Ready)
+				require.NotNil(t, readyCond)
+				require.Equal(t, metav1.ConditionTrue, readyCond.Status)
+				require.Equal(t, tc.wantReason, readyCond.Reason)
+				require.True(t, meta.IsStatusConditionFalse(updated.Status.Conditions, conditions.Error))
+			} else {
+				errorCond := meta.FindStatusCondition(updated.Status.Conditions, conditions.Error)
+				require.NotNil(t, errorCond)
+				require.Equal(t, metav1.ConditionTrue, errorCond.Status)
+				require.Equal(t, tc.wantReason, errorCond.Reason)
+				require.True(t, meta.IsStatusConditionFalse(updated.Status.Conditions, conditions.Ready))
+			}
 		})
 	}
 }
@@ -824,7 +892,6 @@ func TestReconcileEarlyReturnPersistsAssignedNodeCount(t *testing.T) {
 				Scheme:                scheme,
 				stateManager:          &fakeStateManager{results: state.Results{Status: state.SyncStateReady}},
 				nodeSelectorValidator: &FakeNodeSelectorValidator{},
-				conditionUpdater:      conditions.NewNvDriverUpdater(k8sClient),
 			}
 
 			_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
@@ -841,6 +908,125 @@ func TestReconcileEarlyReturnPersistsAssignedNodeCount(t *testing.T) {
 			require.Equal(t, tc.wantState, updated.Status.State)
 			require.Equal(t, tc.wantCount, updated.Status.AssignedNodeCount)
 			require.Equal(t, tc.wantErrorCondition, meta.IsStatusConditionTrue(updated.Status.Conditions, conditions.Error))
+		})
+	}
+}
+
+func TestReconcileStatusUpdateErrorHandling(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	conflictErr := apierrors.NewConflict(nvidiav1alpha1.SchemeGroupVersion.WithResource("nvidiadrivers").GroupResource(), "test-driver", errors.New("conflict"))
+	for name, tc := range map[string]struct {
+		failConfigList bool
+		statusErr      error
+		wantErr        string
+	}{
+		"non-conflict status error is returned when reconcile succeeds": {
+			statusErr: errors.New("status update boom"),
+			wantErr:   "status update boom",
+		},
+		"original reconcile error is preserved when status update also fails": {
+			failConfigList: true,
+			statusErr:      errors.New("status update boom"),
+			wantErr:        "clusterpolicy list failed",
+		},
+		"original reconcile error is preserved when status update conflicts": {
+			failConfigList: true,
+			statusErr:      conflictErr,
+			wantErr:        "clusterpolicy list failed",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			driver := &nvidiav1alpha1.NVIDIADriver{ObjectMeta: metav1.ObjectMeta{Name: "test-driver"}}
+			var statusUpdates int
+			k8sClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(driver).
+				WithStatusSubresource(driver).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if tc.failConfigList {
+							if _, ok := list.(*gpuv1.ClusterPolicyList); ok {
+								return errors.New("clusterpolicy list failed")
+							}
+						}
+						return c.List(ctx, list, opts...)
+					},
+					SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+						statusUpdates++
+						return tc.statusErr
+					},
+				}).
+				Build()
+			reconciler := &NVIDIADriverReconciler{
+				Client:                k8sClient,
+				Scheme:                scheme,
+				stateManager:          &fakeStateManager{results: state.Results{Status: state.SyncStateReady}},
+				nodeSelectorValidator: &FakeNodeSelectorValidator{},
+			}
+
+			res, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: driver.Name}})
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Zero(t, res.RequeueAfter)
+			require.Equal(t, 1, statusUpdates)
+		})
+	}
+}
+
+func TestReconcileSkipsStatusUpdateOnEarlyExit(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+	require.NoError(t, gpuv1.AddToScheme(scheme))
+
+	now := metav1.Now()
+	for name, tc := range map[string]struct {
+		driver  *nvidiav1alpha1.NVIDIADriver
+		getErr  error
+		wantErr string
+	}{
+		"not found": {},
+		"get error": {getErr: errors.New("apiserver unavailable"), wantErr: "apiserver unavailable"},
+		"deleting": {
+			driver: &nvidiav1alpha1.NVIDIADriver{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "test-driver",
+					DeletionTimestamp: &now,
+					Finalizers:        []string{"test-finalizer"},
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			statusUpdates := 0
+			builder := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if tc.getErr != nil {
+						return tc.getErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					statusUpdates++
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+			})
+			if tc.driver != nil {
+				builder = builder.WithObjects(tc.driver).WithStatusSubresource(tc.driver)
+			}
+			reconciler := &NVIDIADriverReconciler{Client: builder.Build(), Scheme: scheme}
+
+			res, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-driver"}})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, ctrl.Result{}, res)
+			}
+			require.Zero(t, statusUpdates)
 		})
 	}
 }
@@ -864,6 +1050,20 @@ func TestEnqueueAllNVIDIADrivers(t *testing.T) {
 	}
 	sort.Strings(got)
 	require.Equal(t, []string{"default/driver-a", "default/driver-b"}, got)
+}
+
+func TestEnqueueAllNVIDIADriversListError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, nvidiav1alpha1.AddToScheme(scheme))
+
+	errClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				return errors.New("list failed")
+			},
+		}).Build()
+	reconciler := &NVIDIADriverReconciler{Client: errClient}
+	require.Empty(t, reconciler.enqueueAllNVIDIADrivers(t.Context()))
 }
 
 func TestEnqueueNVIDIADriverReconcilersIncludesDeletedDriver(t *testing.T) {
