@@ -1133,3 +1133,38 @@ func TestDRADriverGPUConfigGate(t *testing.T) {
 		})
 	}
 }
+
+func TestDRADriverRecoversAfterInvalidRollout(t *testing.T) {
+	scheme := driverTestScheme(t)
+	require.NoError(t, admissionv1.AddToScheme(scheme))
+	require.NoError(t, resourcev1.AddToScheme(scheme))
+	cluster := sampleGPUCluster()
+	cluster.UID = "cluster-uid"
+	c := newDriverClientWithInterceptors(scheme, interceptor.Funcs{}, cluster, newGPUNode("node", ""))
+	driver := newTestDRAState(t)
+	driver.client, driver.scheme = c, scheme
+	cluster.Spec.Daemonsets.RollingUpdate = &nvidiav1.RollingUpdateSpec{MaxUnavailable: "10%"}
+
+	ctx := t.Context()
+	_, err := driver.Sync(ctx, cluster, draSupportedCatalog())
+	require.NoError(t, err)
+
+	key := client.ObjectKey{Namespace: "test-operator", Name: "nvidia-dra-driver-kubelet-plugin"}
+	before := &appsv1.DaemonSet{}
+	require.NoError(t, c.Get(ctx, key, before))
+	require.Equal(t, "10%", before.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable.String())
+
+	cluster.Spec.Daemonsets.RollingUpdate.MaxUnavailable = "101%"
+	status, err := driver.Sync(ctx, cluster, draSupportedCatalog())
+	require.ErrorContains(t, err, "daemonsets.rollingUpdate.maxUnavailable")
+	require.Equal(t, SyncState(SyncStateNotReady), status)
+	current := &appsv1.DaemonSet{}
+	require.NoError(t, c.Get(ctx, key, current))
+	require.Equal(t, before.Spec, current.Spec)
+
+	cluster.Spec.Daemonsets.RollingUpdate.MaxUnavailable = "25%"
+	_, err = driver.Sync(ctx, cluster, draSupportedCatalog())
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, key, current))
+	require.Equal(t, "25%", current.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable.String())
+}

@@ -22,13 +22,16 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/controllers/clusterinfo"
 	"github.com/NVIDIA/gpu-operator/controllers/predicate"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/daemonset"
 )
 
 // Helpers shared by the GPUCluster operand states (DRA driver, DCGM, ...).
@@ -42,6 +45,19 @@ func clusterPolicyPodAntiAffinityTerms() []corev1.PodAffinityTerm {
 			consts.OperandStackLabel: consts.DevicePluginStack,
 		}},
 	}}
+}
+
+// An empty defaultMaxUnavailable leaves the limit to Kubernetes.
+func daemonSetUpdateStrategy(settings *gpuv1.DaemonsetsSpec, defaultMaxUnavailable string) (appsv1.DaemonSetUpdateStrategy, error) {
+	strategy := appsv1.DaemonSetUpdateStrategy{Type: appsv1.RollingUpdateDaemonSetStrategyType}
+	if defaultMaxUnavailable != "" {
+		strategy.RollingUpdate = &appsv1.RollingUpdateDaemonSet{
+			MaxUnavailable: new(intstr.Parse(defaultMaxUnavailable)),
+		}
+	}
+
+	err := daemonset.ApplyUpdateStrategy(&strategy, settings)
+	return strategy, err
 }
 
 // dcgmEnabled reports whether the standalone DCGM hostengine operand is enabled.

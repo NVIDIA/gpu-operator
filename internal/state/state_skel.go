@@ -101,6 +101,7 @@ func (s *stateSkel) renderObjects(ctx context.Context, data any) ([]*unstructure
 		Data: data,
 		Funcs: template.FuncMap{
 			"clusterPolicyPodAntiAffinityTerms": clusterPolicyPodAntiAffinityTerms,
+			"daemonSetUpdateStrategy":           daemonSetUpdateStrategy,
 		},
 	})
 	if err != nil {

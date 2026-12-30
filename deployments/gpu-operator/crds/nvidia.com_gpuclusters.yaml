@@ -308,10 +308,15 @@ spec:
                   priorityClassName:
                     type: string
                   rollingUpdate:
-                    description: 'Optional: Configuration for rolling update of all
-                      DaemonSet pods'
+                    description: |-
+                      RollingUpdate sets rolling update options for operand DaemonSets. When maxUnavailable is
+                      empty, each DaemonSet keeps its own default.
                     properties:
                       maxUnavailable:
+                        description: |-
+                          MaxUnavailable limits how many Pods per DaemonSet can be unavailable during a rolling update.
+                          Use a positive count or a percentage from 1% to 100%. Leave it empty to keep each
+                          DaemonSet's default. Invalid limits prevent rolling updates. OnDelete ignores this field.
                         type: string
                     type: object
                   tolerations:
@@ -356,6 +361,8 @@ spec:
                     type: array
                   updateStrategy:
                     default: RollingUpdate
+                    description: UpdateStrategy controls operand DaemonSet rollouts.
+                      The NVIDIA driver always uses OnDelete.
                     enum:
                     - RollingUpdate
                     - OnDelete

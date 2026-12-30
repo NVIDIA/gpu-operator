@@ -632,6 +632,16 @@ func TestApplyUpdateStrategyConfig(t *testing.T) {
 			errorExpected: true,
 		},
 		{
+			description: "RollingUpdate update strategy, zero maxUnavailable",
+			ds:          NewDaemonset(),
+			dsSpec: gpuv1.DaemonsetsSpec{
+				UpdateStrategy: "RollingUpdate",
+				RollingUpdate: &gpuv1.RollingUpdateSpec{
+					MaxUnavailable: "0",
+				}},
+			errorExpected: true,
+		},
+		{
 			description:   "OnDelete update strategy",
 			ds:            NewDaemonset(),
 			dsSpec:        gpuv1.DaemonsetsSpec{UpdateStrategy: "OnDelete"},
