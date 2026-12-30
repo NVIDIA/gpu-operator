@@ -1,0 +1,3 @@
+# exclude content addressable directories from line conversions.
+testdata/testrepo/** binary
+testdata/external/** binary

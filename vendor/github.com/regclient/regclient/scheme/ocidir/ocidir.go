@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -179,7 +180,7 @@ func (o *OCIDir) initIndex(r ref.Ref, locked bool) error {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 	}
-	layoutFile := path.Join(r.Path, imageLayoutFile)
+	layoutFile := filepath.Join(filepath.FromSlash(r.Path), imageLayoutFile)
 	_, err := os.Stat(layoutFile)
 	if err == nil {
 		return nil
@@ -221,7 +222,7 @@ func (o *OCIDir) readIndex(r ref.Ref, locked bool) (v1.Index, error) {
 	if err != nil {
 		return index, err
 	}
-	indexFile := path.Join(r.Path, "index.json")
+	indexFile := filepath.Join(filepath.FromSlash(r.Path), "index.json")
 	//#nosec G304 users should validate references they attempt to open
 	fh, err := os.Open(indexFile)
 	if err != nil {
@@ -280,7 +281,7 @@ func (o *OCIDir) writeIndex(r ref.Ref, i v1.Index, locked bool) error {
 	if err != nil {
 		return fmt.Errorf("cannot marshal layout: %w", err)
 	}
-	lfh, err := os.Create(path.Join(r.Path, imageLayoutFile))
+	lfh, err := os.Create(filepath.Join(filepath.FromSlash(r.Path), imageLayoutFile))
 	if err != nil {
 		return fmt.Errorf("cannot create %s: %w", imageLayoutFile, err)
 	}
@@ -311,9 +312,9 @@ func (o *OCIDir) writeIndex(r ref.Ref, i v1.Index, locked bool) error {
 	if errC != nil {
 		return fmt.Errorf("cannot close index: %w", errC)
 	}
-	indexFile := path.Join(r.Path, "index.json")
+	indexFile := filepath.Join(filepath.FromSlash(r.Path), "index.json")
 	//#nosec G703 inputs are user controlled
-	err = os.Rename(path.Join(r.Path, tmpName), indexFile)
+	err = os.Rename(filepath.Join(filepath.FromSlash(r.Path), tmpName), indexFile)
 	if err != nil {
 		return fmt.Errorf("cannot rename tmpfile to index: %w", err)
 	}

@@ -49,16 +49,16 @@ ifeq "$(strip $(VER_BUMP))" ''
 		-u "$(shell id -u):$(shell id -g)" \
 		$(VER_BUMP_CONTAINER)
 endif
-MARKDOWN_LINT_VER?=v0.23.3
+MARKDOWN_LINT_VER?=v0.25.0
 GOFUMPT_VER?=v0.12.0
 GOMAJOR_VER?=v0.15.0
-GOSEC_VER?=v2.29.0
-GO_VULNCHECK_VER?=v1.9.0
-OSV_SCANNER_VER?=v2.7.0
+GOSEC_VER?=v2.31.0
+GO_VULNCHECK_VER?=v1.11.0
+OSV_SCANNER_VER?=v2.8.1
 SYFT?=$(shell command -v syft 2>/dev/null)
 SYFT_CMD_VER:=$(shell [ -x "$(SYFT)" ] && echo "v$$($(SYFT) version | awk '/^Version: / {print $$2}')" || echo "0")
-SYFT_VERSION?=v1.55.0
-SYFT_CONTAINER?=anchore/syft:v1.55.0@sha256:4cc92b64ca74ffca4c94d4c8fcc01f217731375300be14d0b6eeb2e82eaa110a
+SYFT_VERSION?=v1.58.0
+SYFT_CONTAINER?=anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
 ifneq "$(SYFT_CMD_VER)" "$(SYFT_VERSION)"
 	SYFT=docker run --rm \
 		-v "$(shell pwd)/:$(shell pwd)/" -w "$(shell pwd)" \
@@ -66,8 +66,8 @@ ifneq "$(SYFT_CMD_VER)" "$(SYFT_VERSION)"
 		$(SYFT_CONTAINER)
 endif
 STATICCHECK_VER?=v0.8.2
-CI_DISTRIBUTION_VER?=3.1.2
-CI_ZOT_VER?=v2.1.22
+CI_DISTRIBUTION_VER?=3.1.5
+CI_ZOT_VER?=v2.1.24
 
 .PHONY: .FORCE
 .FORCE:
@@ -121,8 +121,7 @@ lint-goimports: $(GOPATH)/bin/goimports
 # excluding types/platform, see https://github.com/securego/gosec/issues/1116
 .PHONY: lint-gosec
 lint-gosec: $(GOPATH)/bin/gosec .FORCE ## Run gosec
-	# $(GOPATH)/bin/gosec -terse -exclude-dir types/platform ./...
-	echo "gosec is disabled pending a new release: https://github.com/securego/gosec/issues/1774"
+	$(GOPATH)/bin/gosec -terse -exclude-dir types/platform ./...
 
 .PHONY: lint-md
 lint-md: .FORCE ## Run linting for markdown

@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/regclient/regclient/internal/reqmeta"
 	"github.com/regclient/regclient/types/blob"
@@ -49,7 +50,7 @@ func (o *OCIDir) BlobGet(ctx context.Context, r ref.Ref, d descriptor.Descriptor
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate digest %s: %w", d.Digest.String(), err)
 	}
-	file := path.Join(r.Path, "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
+	file := filepath.Join(filepath.FromSlash(r.Path), "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
 	//#nosec G304 users should validate references they attempt to open
 	fd, err := os.Open(file)
 	if err != nil {
@@ -80,7 +81,7 @@ func (o *OCIDir) BlobHead(ctx context.Context, r ref.Ref, d descriptor.Descripto
 	if err != nil {
 		return nil, fmt.Errorf("failed to validate digest %s: %w", d.Digest.String(), err)
 	}
-	file := path.Join(r.Path, "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
+	file := filepath.Join(filepath.FromSlash(r.Path), "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
 	//#nosec G304 users should validate references they attempt to open
 	fd, err := os.Open(file)
 	if err != nil {
@@ -122,7 +123,7 @@ func (o *OCIDir) BlobPut(ctx context.Context, r ref.Ref, d descriptor.Descriptor
 	digester := d.DigestAlgo().Digester()
 	rdr = io.TeeReader(rdr, digester.Hash())
 	// write the blob to a tmp file
-	dir := path.Join(r.Path, "blobs", d.DigestAlgo().String())
+	dir := filepath.Join(filepath.FromSlash(r.Path), "blobs", d.DigestAlgo().String())
 	tmpPattern := "*.tmp"
 	//#nosec G301 defer to user umask settings
 	err = os.MkdirAll(dir, 0o777)
@@ -157,18 +158,18 @@ func (o *OCIDir) BlobPut(ctx context.Context, r ref.Ref, d descriptor.Descriptor
 	} else if i != d.Size {
 		return d, fmt.Errorf("unexpected blob length, expected %d, received %d", d.Size, i)
 	}
-	file := path.Join(r.Path, "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
+	file := filepath.Join(filepath.FromSlash(r.Path), "blobs", d.Digest.Algorithm().String(), d.Digest.Encoded())
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	//#nosec G703 inputs are user controlled
-	err = os.Rename(path.Join(dir, tmpName), file)
+	err = os.Rename(filepath.Join(dir, tmpName), file)
 	if err != nil {
-		return d, fmt.Errorf("failed to write blob (rename tmp file %s to %s): %w", path.Join(dir, tmpName), file, err)
+		return d, fmt.Errorf("failed to write blob (rename tmp file %s to %s): %w", filepath.Join(dir, tmpName), file, err)
 	}
 	o.slog.Debug("pushed blob",
 		slog.String("ref", r.CommonName()),
 		slog.String("file", file))
 
-	o.mu.Lock()
 	o.refMod(r)
-	o.mu.Unlock()
 	return d, nil
 }

@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"path/filepath"
 
 	"github.com/regclient/regclient/types/manifest"
 	"github.com/regclient/regclient/types/ref"
@@ -57,7 +58,7 @@ func (o *OCIDir) Close(ctx context.Context, r ref.Ref) error {
 	}
 
 	// go through filesystem digest list, removing entries not seen in recursive pass
-	blobsPath := path.Join(r.Path, "blobs")
+	blobsPath := filepath.Join(filepath.FromSlash(r.Path), "blobs")
 	blobDirs, err := os.ReadDir(blobsPath)
 	if err != nil {
 		return err
