@@ -168,7 +168,7 @@ func TestApplierExpected(t *testing.T) {
 		"True":                      false,
 		"bogus":                     false,
 	} {
-		require.Equal(t, want, applierExpected(value), "%q", value)
+		require.Equal(t, want, ApplierExpected(value), "%q", value)
 	}
 }
 

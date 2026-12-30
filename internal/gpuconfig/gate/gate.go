@@ -131,14 +131,14 @@ func (g *Gate) readExpected(ctx context.Context) bool {
 	}
 	value := labels[g.Config.DeployLabel]
 	g.notExpected = fmt.Sprintf("node label %s=%q", g.Config.DeployLabel, value)
-	return applierExpected(value)
+	return ApplierExpected(value)
 }
 
-// applierExpected reports whether a deploy label value places the applier on
+// ApplierExpected reports whether a deploy label value places the applier on
 // the node. An absent or empty label holds the node until the operator sets
 // it. A paused value is one k8s-driver-manager writes while it reloads the
 // driver.
-func applierExpected(deployLabel string) bool {
+func ApplierExpected(deployLabel string) bool {
 	return deployLabel == "" || deployLabel == "true" || strings.Contains(deployLabel, "paused-for-")
 }
 

@@ -18,19 +18,28 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NVIDIA/go-nvlib/pkg/nvmdev"
 	"github.com/NVIDIA/go-nvlib/pkg/nvpci"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 
+	nvidiav1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
@@ -504,6 +513,241 @@ func TestCountNvidiaDevices(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.expected, countNvidiaDevices(tc.output))
+		})
+	}
+}
+
+func Test_waitForDriver(t *testing.T) {
+	// failUntil returns a probe that fails on its first n calls and succeeds afterwards, together
+	// with a pointer to its call count. A negative n never succeeds.
+	failUntil := func(n int) (func() error, *int) {
+		calls := 0
+		return func() error {
+			calls++
+			if n < 0 || calls <= n {
+				return errors.New("probe failed")
+			}
+			return nil
+		}, &calls
+	}
+
+	testCases := map[string]struct {
+		wait              bool
+		containerFailures int
+		hostFailures      int
+		expectedHost      bool
+		expectedErr       bool
+		expectedHostCalls int
+	}{
+		"driver ready on the first attempt": {
+			wait:              true,
+			containerFailures: 0,
+			hostFailures:      -1,
+		},
+		"driver becomes ready while waiting": {
+			wait:              true,
+			containerFailures: 3,
+			hostFailures:      -1,
+			expectedHostCalls: 3,
+		},
+		// Regression: on a node whose driver ships with the OS image there is never going to be a
+		// driver container, so a host driver that only finishes loading after the validator started
+		// must still be detected. The driver probe is given a finite number of failures so that this
+		// case fails rather than hangs if the host is no longer re-probed.
+		"host driver appears after the validator started": {
+			wait:              true,
+			containerFailures: 50,
+			hostFailures:      2,
+			expectedHost:      true,
+			expectedHostCalls: 3,
+		},
+		"driver error is returned when not waiting": {
+			wait:              false,
+			containerFailures: -1,
+			hostFailures:      0,
+			expectedErr:       true,
+			expectedHostCalls: 0,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			probeDriver, _ := failUntil(tc.containerFailures)
+			probeHost, hostCalls := failUntil(tc.hostFailures)
+
+			hostDriver, err := waitForDriver(tc.wait, 0, probeDriver, probeHost)
+
+			if tc.expectedErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.expectedHost, hostDriver)
+			require.Equal(t, tc.expectedHostCalls, *hostCalls)
+		})
+	}
+}
+
+// driverDaemonSet returns a driver DaemonSet controlled by the given owner kind, as the operator
+// renders it.
+func driverDaemonSet(ownerKind string) *appsv1.DaemonSet {
+	controller := true
+	return &appsv1.DaemonSet{ObjectMeta: meta_v1.ObjectMeta{
+		Name:            "nvidia-driver-daemonset",
+		Namespace:       "gpu-operator",
+		Labels:          map[string]string{appComponentLabelKey: "nvidia-driver"},
+		OwnerReferences: []meta_v1.OwnerReference{{APIVersion: "nvidia.com/v1", Kind: ownerKind, Name: "owner", UID: "uid", Controller: &controller}},
+	}}
+}
+
+func gpuNode(labels map[string]string) *corev1.Node {
+	return &corev1.Node{ObjectMeta: meta_v1.ObjectMeta{Name: "gpu-node", Labels: labels}}
+}
+
+func Test_isDriverManagedByOperator(t *testing.T) {
+	origNamespace := namespaceFlag
+	namespaceFlag = "gpu-operator"
+	t.Cleanup(func() { namespaceFlag = origNamespace })
+
+	testCases := map[string]struct {
+		objects     []runtime.Object
+		nodeName    string
+		expected    bool
+		expectedErr bool
+	}{
+		"no operator driver DaemonSet": {
+			objects:  []runtime.Object{gpuNode(map[string]string{driverDeployLabelKey: "true"})},
+			nodeName: "gpu-node",
+			expected: false,
+		},
+		"driver DaemonSet not controlled by the operator": {
+			objects:  []runtime.Object{driverDaemonSet("Deployment"), gpuNode(map[string]string{driverDeployLabelKey: "true"})},
+			nodeName: "gpu-node",
+			expected: false,
+		},
+		"node selected by the operator driver": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "true"})},
+			nodeName: "gpu-node",
+			expected: true,
+		},
+		"node selected by an NVIDIADriver driver": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1alpha1.NVIDIADriverCRDName), gpuNode(map[string]string{driverDeployLabelKey: "true"})},
+			nodeName: "gpu-node",
+			expected: true,
+		},
+		"label not set yet": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(nil)},
+			nodeName: "gpu-node",
+			expected: true,
+		},
+		"driver paused by k8s-driver-manager": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "paused-for-driver-upgrade"})},
+			nodeName: "gpu-node",
+			expected: true,
+		},
+		"node opted out of the operator driver": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "false"})},
+			nodeName: "gpu-node",
+			expected: false,
+		},
+		"node labelled pre-installed": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "pre-installed"})},
+			nodeName: "gpu-node",
+			expected: false,
+		},
+		"node name unknown": {
+			objects:  []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "false"})},
+			nodeName: "",
+			expected: true,
+		},
+		// A one-off decision must not be taken on a failed read: assuming a driver container would
+		// wait forever on a node that has none.
+		"node lookup fails": {
+			objects:     []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName)},
+			nodeName:    "gpu-node",
+			expectedErr: true,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			managed, err := isDriverManagedByOperator(context.Background(), fake.NewClientset(tc.objects...), tc.nodeName)
+			if tc.expectedErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, managed)
+		})
+	}
+}
+
+// An operator driver container's kernel modules can make the host nvidia-smi pass before the
+// container is ready, so the host must only be re-probed where no such container is expected.
+func Test_hostReprobe(t *testing.T) {
+	wait := withWaitFlag
+	t.Cleanup(func() { withWaitFlag = wait })
+
+	withWaitFlag = true
+	require.Nil(t, hostReprobe(true))
+	require.NotNil(t, hostReprobe(false))
+
+	withWaitFlag = false
+	require.Nil(t, hostReprobe(false))
+}
+
+// Regression: a node whose driver ships with the OS image must pick up a host driver that only
+// finishes loading after the validator started, instead of waiting for a driver container forever.
+func Test_runValidation_lateHostDriver(t *testing.T) {
+	testCases := map[string]struct {
+		objects []runtime.Object
+	}{
+		"no operator driver DaemonSet": {
+			objects: []runtime.Object{gpuNode(nil)},
+		},
+		"node opted out of the operator driver": {
+			objects: []runtime.Object{driverDaemonSet(nvidiav1.ClusterPolicyCRDName), gpuNode(map[string]string{driverDeployLabelKey: "false"})},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			origClient, origProbe := getKubeClient, probeHostDriver
+			origNamespace, origNode, origWait, origInterval, origCtrPath := namespaceFlag, nodeNameFlag, withWaitFlag, sleepIntervalSecondsFlag, driverInstallDirCtrPathFlag
+			t.Cleanup(func() {
+				getKubeClient, probeHostDriver = origClient, origProbe
+				namespaceFlag, nodeNameFlag, withWaitFlag, sleepIntervalSecondsFlag, driverInstallDirCtrPathFlag = origNamespace, origNode, origWait, origInterval, origCtrPath
+			})
+
+			client := fake.NewClientset(tc.objects...)
+			getKubeClient = func() (kubernetes.Interface, error) { return client, nil }
+			namespaceFlag, nodeNameFlag, withWaitFlag, sleepIntervalSecondsFlag = "gpu-operator", "gpu-node", true, 0
+			// An empty install dir: the driver is never found there.
+			driverInstallDirCtrPathFlag = t.TempDir()
+
+			hostCalls := 0
+			probeHostDriver = func() error {
+				hostCalls++
+				if hostCalls <= 2 {
+					return errors.New("host driver not loaded yet")
+				}
+				return nil
+			}
+
+			done := make(chan driverInfo, 1)
+			go func() {
+				info, err := (&Driver{ctx: context.Background()}).runValidation(true)
+				assert.NoError(t, err)
+				done <- info
+			}()
+
+			select {
+			case info := <-done:
+				require.True(t, info.isHostDriver)
+				require.Equal(t, 3, hostCalls)
+			case <-time.After(10 * time.Second):
+				t.Fatal("runValidation kept waiting for a driver container and never re-probed the host")
+			}
 		})
 	}
 }
