@@ -14,12 +14,16 @@ TERRAFORM="terraform -chdir=${TERRAFORM_DIR}"
 
 # Set default values if not defined
 : ${HELM:="helm"}
+: "${KUBECTL_REQUEST_TIMEOUT:="15s"}"
+: "${KUBECTL_LOG_TIMEOUT:="120s"}"
 : ${LOG_DIR:="/tmp/logs"}
 : ${PROJECT:="$(basename "${PROJECT_DIR}")"}
 : ${TEST_NAMESPACE:="test-operator"}
 : ${TARGET_DRIVER_VERSION:="580.196.07"}
 
 : ${OPERATOR_IMAGE:="nvcr.io/nvidia/gpu-operator"}
+
+: "${CHART_IMAGES_ONLY:="false"}"
 
 : ${CONTAINER_RUNTIME:="docker"}
 
