@@ -24,3 +24,7 @@ spec:
     version: v1.36.4
     crictlVersion: v1.36.0
     calicoVersion: v3.32.2
+    # SHA-256 of manifests/tigera-operator.yaml and manifests/custom-resources.yaml in
+    # projectcalico/calico at calicoVersion. Update both together with calicoVersion.
+    calicoOperatorSHA256: 4e372754e4e1c3a61cf7c0ceb9bc9fff2f78aa6575dcadcb5ea4e716bb00dffa
+    calicoCustomResourcesSHA256: 4fb598a7fce1ad1f8bbfb9004f5efcdb835082e92e06323cb7b8ce60260ed891

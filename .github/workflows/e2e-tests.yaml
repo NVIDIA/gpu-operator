@@ -153,7 +153,7 @@ jobs:
           aws-region: us-west-1
           role-duration-seconds: 7200
       - name: Set up Holodeck
-        uses: NVIDIA/holodeck@8cd286c867a2be37c73a905123e6a689c084243c # v0.6.0
+        uses: NVIDIA/holodeck@814b3e09d7bb5a3b211736de0e2edc4f7c3503e1 # v0.9.0
         with:
           aws_access_key_id: ${{ env.AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ env.AWS_SECRET_ACCESS_KEY }}
@@ -256,7 +256,7 @@ jobs:
           aws-region: us-west-1
           role-duration-seconds: 7200
       - name: Set up Holodeck
-        uses: NVIDIA/holodeck@8cd286c867a2be37c73a905123e6a689c084243c # v0.6.0
+        uses: NVIDIA/holodeck@814b3e09d7bb5a3b211736de0e2edc4f7c3503e1 # v0.9.0
         with:
           aws_access_key_id: ${{ env.AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ env.AWS_SECRET_ACCESS_KEY }}
@@ -356,7 +356,7 @@ jobs:
           aws-region: us-west-1
           role-duration-seconds: 7200
       - name: Set up Holodeck
-        uses: NVIDIA/holodeck@8cd286c867a2be37c73a905123e6a689c084243c # v0.6.0
+        uses: NVIDIA/holodeck@814b3e09d7bb5a3b211736de0e2edc4f7c3503e1 # v0.9.0
         with:
           aws_access_key_id: ${{ env.AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ env.AWS_SECRET_ACCESS_KEY }}
