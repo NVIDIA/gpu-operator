@@ -1,0 +1,21 @@
+---
+title: "Introduction to NVIDIA GPU Operator on OpenShift"
+description: "Kubernetes is an open-source platform for automating the deployment, scaling, and managing of containerized applications."
+slug: openshift/introduction
+---
+
+{/* Date: Oct 24 2022 */}
+
+{/* Author: kquinn */}
+
+<Anchor id="essug"></Anchor>
+
+<Anchor id="openshift-openshift-introduction"></Anchor>
+
+Kubernetes is an open-source platform for automating the deployment, scaling, and managing of containerized applications.
+
+Red Hat OpenShift Container Platform is a security-centric and enterprise-grade hardened Kubernetes platform for deploying and managing Kubernetes clusters at scale, developed and supported by Red Hat. Red Hat OpenShift Container Platform includes enhancements to Kubernetes so users can easily configure and use GPU resources for accelerating workloads like deep learning.
+
+The NVIDIA GPU Operator uses the operator framework within Kubernetes to automate the management of all NVIDIA software components needed to provision GPU. These components include the NVIDIA drivers (to enable CUDA), Kubernetes device plugin for GPUs, the [NVIDIA Container Toolkit](https://github.com/NVIDIA/nvidia-container-toolkit)<Anchor id="nvidia-container-toolkit"></Anchor>, automatic node labeling using [GFD](https://github.com/NVIDIA/gpu-feature-discovery)<Anchor id="gfd"></Anchor>, [DCGM](https://developer.nvidia.com/dcgm)<Anchor id="dcgm"></Anchor>-based monitoring, and others.
+
+For guidance on the specific NVIDIA support entitlement needs, refer [*NVIDIA Enterprise Support and Services User Guide*](https://docs.nvidia.com/enterprise-support-and-services-user-guide/about-this-user-guide/index.html) if you have an NVIDIA AI Enterprise entitlement. Otherwise, refer to the [Obtaining Support from NVIDIA](https://access.redhat.com/solutions/5174941)<Anchor id="obtaining-support-from-nvidia"></Anchor> Red Hat Knowledgebase article.

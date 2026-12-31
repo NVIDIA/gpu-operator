@@ -1,0 +1,568 @@
+---
+title: "Installing the NVIDIA GPU Operator"
+license: Apache-2.0
+copyright: "Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved."
+description: "The current patch release of this version of the NVIDIA GPU Operator is v25.10.1."
+slug: getting-started
+---
+
+{/* license-header
+SPDX-FileCopyrightText: Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License. */}
+
+{/* headings (h1/h2/h3/h4/h5) are # * = - */}
+
+<Anchor id="nvaie-tanzu"></Anchor>
+
+<Anchor id="gpu-operator-install-gpu-operator"></Anchor>
+
+<Anchor id="gpu-operator-operator-install-guide"></Anchor>
+
+<Note>
+# Version
+
+The current patch release of this version of the NVIDIA GPU Operator is `v25.10.1`.
+
+</Note>
+
+<Note>
+# Red Hat OpenShift Container Platform Install
+
+For installation on Red Hat OpenShift Container Platform, refer to [Installation and Upgrade Overview on OpenShift](../openshift/steps-overview.mdx).
+
+</Note>
+
+## Prerequisites
+
+1. You have the `kubectl` and `helm` CLIs available on a client machine.
+
+   You can run the following commands to install the Helm CLI:
+
+   ```console
+   curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/master/scripts/get-helm-3 \
+       && chmod 700 get_helm.sh \
+       && ./get_helm.sh
+   ```
+
+1. All worker nodes or node groups to run GPU workloads in the Kubernetes cluster must run the same operating system version to use the NVIDIA GPU Driver container. Alternatively, if you pre-install the NVIDIA GPU Driver on the nodes, then you can run different operating systems.
+
+   For worker nodes or node groups that run CPU workloads only, the nodes can run any operating system because the GPU Operator does not perform any configuration or management of nodes for CPU-only workloads.
+
+1. Nodes must be configured with a container engine such as CRI-O or containerd.
+
+1. If your cluster uses Pod Security Admission (PSA) to restrict the behavior of pods, label the namespace for the Operator to set the enforcement policy to privileged:
+
+   ```console
+   kubectl create ns gpu-operator
+   kubectl label --overwrite ns gpu-operator pod-security.kubernetes.io/enforce=privileged
+   ```
+
+1. Node Feature Discovery (NFD) is a dependency for the Operator on each node. By default, NFD master and worker are automatically deployed by the Operator. If NFD is already running in the cluster, then you must disable deploying NFD when you install the Operator.
+
+   One way to determine if NFD is already running in the cluster is to check for an NFD label on your nodes:
+
+   ```console
+   kubectl get nodes -o json | jq '.items[].metadata.labels | keys | any(startswith("feature.node.kubernetes.io"))'
+   ```
+
+   If the command output is `true`, then NFD is already running in the cluster.
+
+## Procedure
+
+<Tip>
+For installation on Red Hat OpenShift Container Platform, refer to [Installation and Upgrade Overview on OpenShift](../openshift/steps-overview.mdx).
+
+</Tip>
+
+1. Add the NVIDIA Helm repository:
+
+   ```console
+   helm repo add nvidia https://helm.ngc.nvidia.com/nvidia \
+       && helm repo update
+   ```
+
+1. Install the GPU Operator.
+
+   -    Install the Operator with the default configuration:
+
+     ```console
+     helm install --wait --generate-name \
+         -n gpu-operator --create-namespace \
+         nvidia/gpu-operator \
+         --version=v25.10.1
+     ```
+
+   -    Install the Operator and specify configuration options:
+
+     ```console
+     helm install --wait --generate-name \
+         -n gpu-operator --create-namespace \
+         nvidia/gpu-operator \
+         --version=v25.10.1 \
+         --set <option-name>=<option-value>
+     ```
+
+     Refer to the [Common Chart Customization Options](#gpu-operator-gpu-operator-helm-chart-options) and [Common Deployment Scenarios](#common-deployment-scenarios) for more information.
+
+<Anchor id="gpu-operator-gpu-operator-helm-chart-options"></Anchor>
+
+<Anchor id="gpu-operator-chart-customization-options"></Anchor>
+
+<Anchor id="id1"></Anchor>
+
+## Common Chart Customization Options
+
+The following options are available when using the Helm chart. These options can be used with `--set` when installing with Helm.
+
+The following table identifies the most frequently used options. To view all the options, run `helm show values nvidia/gpu-operator`.
+
+<Anchor id="dcgm-exporter"></Anchor>
+
+<Anchor id="internaltrafficpolicy"></Anchor>
+
+| Parameter | Description | Default |
+| --- | --- | --- |
+| <code>ccManager.enabled</code> | When set to <code>true</code>, the Operator deploys NVIDIA Confidential Computing Manager for Kubernetes. | <code>false</code> |
+| <code>cdi.enabled</code> | When set to <code>true</code> (default), the Container Device Interface (CDI) will be used for injecting GPUs into workload containers. The Operator will no longer configure the nvidia runtime class as the default runtime handler. Instead, native-CDI support in container runtimes like containerd or cri-o will be leveraged for injecting GPUs into workload containers. Using CDI aligns the Operator with the recent efforts to standardize how complex devices like GPUs are exposed to containerized environments. | <code>true</code> |
+| <code>cdi.default</code>  Deprecated. | This field is deprecated as of v25.10.0 and will be ignored. The <code>cdi.enabled</code> field is set to <code>true</code> by default in versions 25.10.0 and later. When set to <code>true</code>, the container runtime uses CDI to perform device injection by default. | <code>false</code> |
+| <code>daemonsets.annotations</code> | Map of custom annotations to add to all GPU Operator managed pods. | <code>&#123;&#125;</code> |
+| <code>daemonsets.labels</code> | Map of custom labels to add to all GPU Operator managed pods. | <code>&#123;&#125;</code> |
+| <code>dcgmExporter.enabled</code> | By default, the Operator gathers GPU telemetry in Kubernetes using [DCGM Exporter](https://docs.nvidia.com/datacenter/cloud-native/gpu-telemetry/latest/dcgm-exporter.html). Set this value to <code>false</code> to disable it. Available values are <code>true</code> (default) or <code>false</code>. | <code>true</code> |
+| <code>dcgmExporter.service.internalTrafficPolicy</code> | Specifies the [internalTrafficPolicy](https://kubernetes.io/docs/concepts/services-networking/service/#traffic-policies) for the DCGM Exporter service. Available values are <code>Cluster</code> (default) or <code>Local</code>. | <code>Cluster</code> |
+| <code>devicePlugin.config</code> | Specifies the configuration for the NVIDIA Device Plugin as a config map.In most cases, this field is configured after installing the Operator, such as to configure [Time-Slicing GPUs in Kubernetes](./gpu-sharing.mdx). | <code>&#123;&#125;</code> |
+| <code>driver.enabled</code> | By default, the Operator deploys NVIDIA drivers as a container on the system. Set this value to <code>false</code> when using the Operator on systems with pre-installed drivers. | <code>true</code> |
+| <code>driver.image</code> | Name of the NVIDIA Driver Container image to use. | <code>driver</code> |
+| <code>driver.imagePullSecrets</code> | List of the image pull secret used for pulling the driver container image from the registry. | None |
+| <code>driver.kernelModuleType</code> | Specifies the type of the NVIDIA GPU Kernel modules to use. Valid values are <code>auto</code> (default), <code>proprietary</code>, and <code>open</code>.<code>Auto</code> means that the recommended kernel module type (open or proprietary) is chosen based on the GPU devices on the host and the driver branch used. The <code>auto</code> option is only supported with the 570.86.15 and 570.124.06 or later driver containers. 550 and 535 branch drivers do not yet support this mode. <code>Open</code> means the open kernel module is used. <code>Proprietary</code> means the proprietary module is used. | <code>auto</code> |
+| <code>driver.repository</code> | The images are downloaded from NGC. Specify another image repository when using custom driver images. | <code>nvcr.io/nvidia</code> |
+| <code>driver.rdma.enabled</code> | Controls whether the driver daemon set builds and loads the legacy <code>nvidia-peermem</code> kernel module.You might be able to use GPUDirect RDMA without enabling this option. Refer to [GPUDirect RDMA and GPUDirect Storage](./gpu-operator-rdma.mdx) for information about whether you can use DMA-BUF or you need to use legacy <code>nvidia-peermem</code>. | <code>false</code> |
+| <code>driver.rdma.useHostMofed</code> | Indicate if MLNX_OFED (MOFED) drivers are pre-installed on the host. | <code>false</code> |
+| <code>driver.secretEnv</code> | The name of the secret to the driver container. A common use case is to use this field to pass your Ubuntu Pro token secret if you are deploying the GPU Operator with government-ready components. Refer to [NVIDIA GPU Operator Government Ready](./install-gpu-operator-gov-ready.mdx) for more information. | None |
+| <code>driver.startupProbe</code> | By default, the driver container has an initial delay of <code>60s</code> before starting liveness probes. The probe runs the <code>nvidia-smi</code> command with a timeout duration of <code>60s</code>. You can increase the <code>timeoutSeconds</code> duration if the <code>nvidia-smi</code> command runs slowly in your cluster. | <code>60s</code> |
+| <code>driver.useOpenKernelModules</code> Deprecated. | This field is deprecated as of v25.3.0 and will be ignored. Use <code>kernelModuleType</code> instead. When set to <code>true</code>, the driver containers install the NVIDIA Open GPU Kernel module driver. | <code>false</code> |
+| <code>driver.usePrecompiled</code> | When set to <code>true</code>, the Operator attempts to deploy driver containers that have precompiled kernel drivers. Refer to the [precompiled driver containers](./precompiled-drivers.mdx) page for the supported operating systems. | <code>false</code> |
+| <code>driver.version</code> | Version of the NVIDIA datacenter driver supported by the Operator.If you set <code>driver.usePrecompiled</code> to <code>true</code>, then set this field to a driver branch, such as <code>525</code>. | Depends on the version of the Operator. Refer to the [GPU Operator Component Matrix](./platform-support.mdx#gpu-operator-component-matrix) for more information on supported drivers. |
+| <code>gdrcopy.enabled</code> | Enables support for GDRCopy. When set to <code>true</code>, the GDRCopy Driver runs as a sidecar container in the GPU driver pod. For information about GDRCopy, refer to the [gdrcopy](https://developer.nvidia.com/gdrcopy) page.You can enable GDRCopy if you use the [NVIDIA GPU Driver Custom Resource Definition](./gpu-driver-configuration.mdx). | <code>false</code> |
+| <code>mig.strategy</code> | Controls the strategy to be used with MIG on supported NVIDIA GPUs. Options are either <code>mixed</code> or <code>single</code>. | <code>single</code> |
+| <code>migManager.enabled</code> | The MIG manager watches for changes to the MIG geometry and applies reconfiguration as needed. By default, the MIG manager only runs on nodes with GPUs that support MIG (such as the A100). | <code>true</code> |
+| <code>nfd.enabled</code> | Deploys Node Feature Discovery plugin as a daemonset. Set this variable to <code>false</code> if NFD is already running in the cluster. | <code>true</code> |
+| <code>nfd.nodefeaturerules</code> | Installs node feature rules that are related to confidential computing. NFD uses the rules to detect security features in CPUs and NVIDIA GPUs. Set this variable to <code>true</code> when you configure the Operator for Confidential Containers. | <code>false</code> |
+| <code>operator.labels</code> | Map of custom labels that will be added to all GPU Operator managed pods. | <code>&#123;&#125;</code> |
+| <code>psp.enabled</code> | The GPU Operator deploys <code>PodSecurityPolicies</code> if enabled. | <code>false</code> |
+| <code>sandboxWorkloads.defaultWorkload</code> | Specifies the default type of workload for the cluster, one of <code>container</code>, <code>vm-passthrough</code>, or <code>vm-vgpu</code>.Setting <code>vm-passthrough</code> or <code>vm-vgpu</code> can be helpful if you plan to run all or mostly virtual machines in your cluster. Refer to [KubeVirt](./gpu-operator-kubevirt.mdx). | <code>container</code> |
+| <code>toolkit.enabled</code> | By default, the Operator deploys the NVIDIA Container Toolkit (<code>nvidia-docker2</code> stack) as a container on the system. Set this value to <code>false</code> when using the Operator on systems with pre-installed NVIDIA runtimes. | <code>true</code> |
+
+## Common Deployment Scenarios
+
+The following common deployment scenarios and sample commands apply best to bare metal hosts or virtual machines with GPU passthrough.
+
+### Specifying the Operator Namespace
+
+Both the Operator and operands are installed in the same namespace. The namespace is configurable and is specified during installation. For example, to install the GPU Operator in the `nvidia-gpu-operator` namespace:
+
+```console
+helm install --wait --generate-name \
+     -n nvidia-gpu-operator --create-namespace \
+     nvidia/gpu-operator \
+     --version=v25.10.1 \
+```
+
+If you do not specify a namespace during installation, all GPU Operator components are installed in the `default` namespace.
+
+### Preventing Installation of Operands on Some Nodes
+
+By default, the GPU Operator operands are deployed on all GPU worker nodes in the cluster. GPU worker nodes are identified by the presence of the label `feature.node.kubernetes.io/pci-10de.present=true`. The value `0x10de` is the PCI vendor ID that is assigned to NVIDIA.
+
+To disable operands from getting deployed on a GPU worker node, label the node with `nvidia.com/gpu.deploy.operands=false`.
+
+```console
+kubectl label nodes $NODE nvidia.com/gpu.deploy.operands=false
+```
+
+### Preventing Installation of NVIDIA GPU Driver on Some Nodes
+
+By default, the GPU Operator deploys the driver on all GPU worker nodes in the cluster. To prevent installing the driver on a GPU worker node, label the node like the following sample command.
+
+```console
+kubectl label nodes $NODE nvidia.com/gpu.deploy.driver=false
+```
+
+### Installation on Red Hat Enterprise Linux
+
+In this scenario, use the NVIDIA Container Toolkit image that is built on UBI 8:
+
+```console
+helm install --wait --generate-name \
+     -n gpu-operator --create-namespace \
+     nvidia/gpu-operator \
+     --version=v25.10.1 \
+     --set toolkit.version=v1.16.1-ubi8
+```
+
+Replace the `v1.16.1` value in the preceding command with the version that is supported with the NVIDIA GPU Operator. Refer to the [GPU Operator Component Matrix](./platform-support.mdx#gpu-operator-component-matrix) on the platform support page.
+
+When using RHEL8 with Kubernetes, SELinux must be enabled either in permissive or enforcing mode for use with the GPU Operator. Additionally, when using RHEL8 with containerd as the runtime and SELinux is enabled (either in permissive or enforcing mode) at the host level, containerd must also be configured for SELinux, by setting the `enable_selinux=true` configuration option. Network restricted environments are not supported.
+
+### Pre-Installed NVIDIA GPU Drivers
+
+In this scenario, the NVIDIA GPU driver is already installed on the worker nodes that have GPUs:
+
+```console
+helm install --wait --generate-name \
+     -n gpu-operator --create-namespace \
+     nvidia/gpu-operator \
+     --version=v25.10.1 \
+     --set driver.enabled=false
+```
+
+The preceding command prevents the Operator from installing the GPU driver on any nodes in the cluster.
+
+If you do not specify the `driver.enabled=false` argument and nodes in the cluster have a pre-installed GPU driver, the init container in the driver pod detects that the driver is preinstalled and labels the node so that the driver pod is terminated and does not get re-scheduled on to the node. The Operator proceeds to start other pods, such as the container toolkit pod.
+
+<Anchor id="gpu-operator-preinstalled-drivers-and-toolkit"></Anchor>
+
+### Pre-Installed NVIDIA GPU Drivers and NVIDIA Container Toolkit
+
+In this scenario, the NVIDIA GPU driver and the NVIDIA Container Toolkit are already installed on the worker nodes that have GPUs.
+
+<Tip>
+This scenario applies to NVIDIA DGX Systems that run NVIDIA Base OS.
+
+</Tip>
+
+Before installing the Operator, ensure that the default runtime is set to `nvidia`. Refer to [Configuration](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#configuration) in the NVIDIA Container Toolkit documentation for more information.
+
+Install the Operator with the following options:
+
+```console
+helm install --wait --generate-name \
+     -n gpu-operator --create-namespace \
+     nvidia/gpu-operator \
+     --version=v25.10.1 \
+     --set driver.enabled=false \
+     --set toolkit.enabled=false
+```
+
+### Pre-Installed NVIDIA Container Toolkit (but no drivers)
+
+In this scenario, the NVIDIA Container Toolkit is already installed on the worker nodes that have GPUs.
+
+1. Configure toolkit to use the `root` directory of the driver installation as `/run/nvidia/driver`, because this is the path mounted by driver container.
+
+   ```console
+   sudo sed -i 's/^#root/root/' /etc/nvidia-container-runtime/config.toml
+   ```
+
+1. Install the Operator with the following options (which will provision a driver):
+
+   ```console
+   helm install --wait --generate-name \
+       -n gpu-operator --create-namespace \
+       nvidia/gpu-operator \
+       --version=v25.10.1 \
+       --set toolkit.enabled=false
+   ```
+
+### Running a Custom Driver Image
+
+If you want to use custom driver container images, such as version 465.27, then you can build a custom driver container image. Follow these steps:
+
+- Rebuild the driver container by specifying the `$DRIVER_VERSION` argument when building the Docker image. For reference, the driver container Dockerfiles are available on the Git repository at [https://github.com/NVIDIA/gpu-driver-container/](https://github.com/NVIDIA/gpu-driver-container/).
+
+- Build the container using the appropriate Dockerfile. For example:
+
+  ```console
+  docker build --pull -t \
+      --build-arg DRIVER_VERSION=455.28 \
+      nvidia/driver:455.28-ubuntu20.04 \
+      --file Dockerfile .
+  ```
+
+  Ensure that the driver container is tagged as shown in the example by using the `driver:<version>-<os>` schema.
+
+- Specify the new driver image and repository by overriding the defaults in the Helm install command. For example:
+
+  ```console
+  helm install --wait --generate-name \
+       -n gpu-operator --create-namespace \
+       nvidia/gpu-operator \
+       --version=v25.10.1 \
+       --set driver.repository=docker.io/nvidia \
+       --set driver.version="465.27"
+  ```
+
+These instructions are provided for reference and evaluation purposes. Not using the standard releases of the GPU Operator from NVIDIA would mean limited support for such custom configurations.
+
+<Anchor id="gpu-operator-custom-runtime-options"></Anchor>
+
+## Specifying Configuration Options for containerd
+
+When you use containerd as the container runtime, the following configuration options are used with the container-toolkit deployed with GPU Operator:
+
+```yaml
+toolkit:
+   env:
+   - name: CONTAINERD_CONFIG
+     value: /etc/containerd/config.toml
+   - name: CONTAINERD_SOCKET
+     value: /run/containerd/containerd.sock
+   - name: RUNTIME_CONFIG_SOURCE
+     value: "command,file"
+```
+
+If you need to specify custom values, refer to the following sample command for the syntax:
+
+```console
+helm install gpu-operator -n gpu-operator --create-namespace \
+  nvidia/gpu-operator $HELM_OPTIONS \
+    --version=v25.10.1 \
+    --set toolkit.env[0].name=CONTAINERD_CONFIG \
+    --set toolkit.env[0].value=/etc/containerd/containerd.toml \
+    --set toolkit.env[1].name=CONTAINERD_SOCKET \
+    --set toolkit.env[1].value=/run/containerd/containerd.sock \
+    --set toolkit.env[2].name=RUNTIME_CONFIG_SOURCE \
+    --set toolkit.env[2].value="command,file"
+```
+
+These options are defined as follows:
+
+**CONTAINERD_CONFIG**
+The path on the host to the top-level `containerd` config file. By default this will point to `/etc/containerd/containerd.toml` (the default location for `containerd`). It should be customized if your `containerd` installation is not in the default location.
+
+**CONTAINERD_SOCKET**
+The path on the host to the socket file used to communicate with `containerd`. The operator will use this to send a `SIGHUP` signal to the `containerd` daemon to reload its config. By default this will point to `/run/containerd/containerd.sock` (the default location for `containerd`). It should be customized if your `containerd` installation is not in the default location.
+
+**RUNTIME_CONFIG_SOURCE**
+The config source(s) that the container-toolkit uses when fetching the current containerd configuration. A valid value for this setting is any combination of [command | file]. By default this will be configured as “command,file” which means the container-toolkit will attempt to fetch the configuration using the containerd CLI before falling back to reading the config from the top-level `containerd` config file (configured using CONTAINERD_CONFIG). When `file` is specified, the absolute path to the file to be used as a config source can be specified as `file=/path/to/source/config.toml`
+
+**RUNTIME_DROP_IN_CONFIG**
+The path on the host where the NVIDIA-specific drop-in config file will be created. By default this will point to `/etc/containerd/conf.d/99-nvidia.toml`.
+
+### Rancher Kubernetes Engine 2
+
+For Rancher Kubernetes Engine 2 (RKE2), refer to [Deploy NVIDIA Operator](https://docs.rke2.io/add-ons/gpu_operators#deploy-nvidia-operator) in the RKE2 documentation.
+
+Refer to the [Known Limitations](./release-notes.mdx#gpu-operator-v24-9-0-known-limitations).
+
+<Anchor id="gpu-operator-microk8s-install-procedure"></Anchor>
+
+### MicroK8s
+
+For MicroK8s, set the following in the `ClusterPolicy`.
+
+```yaml
+toolkit:
+   env:
+   - name: CONTAINERD_CONFIG
+     value: /var/snap/microk8s/current/args/containerd-template.toml
+   - name: CONTAINERD_SOCKET
+     value: /var/snap/microk8s/common/run/containerd.sock
+   - name: RUNTIME_CONFIG_SOURCE
+     value: "file=/var/snap/microk8s/current/args/containerd.toml"
+```
+
+These options can be passed to GPU Operator during install time as below.
+
+```console
+helm install gpu-operator -n gpu-operator --create-namespace \
+  nvidia/gpu-operator $HELM_OPTIONS \
+    --version=v25.10.1 \
+    --set toolkit.env[0].name=CONTAINERD_CONFIG \
+    --set toolkit.env[0].value=/var/snap/microk8s/current/args/containerd-template.toml \
+    --set toolkit.env[1].name=CONTAINERD_SOCKET \
+    --set toolkit.env[1].value=/var/snap/microk8s/common/run/containerd.sock \
+    --set toolkit.env[2].name=RUNTIME_CONFIG_SOURCE \
+    --set-string toolkit.env[2].value=file=/var/snap/microk8s/current/args/containerd.toml
+```
+
+<Anchor id="gpu-operator-running-sample-gpu-applications"></Anchor>
+
+<Anchor id="gpu-operator-verify-gpu-operator-install"></Anchor>
+
+## Verification: Running Sample GPU Applications
+
+### CUDA VectorAdd
+
+In the first example, let’s run a simple CUDA sample, which adds two vectors together:
+
+1. Create a file, such as `cuda-vectoradd.yaml`, with contents like the following:
+
+   ```yaml
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: cuda-vectoradd
+   spec:
+     restartPolicy: OnFailure
+     containers:
+     - name: cuda-vectoradd
+       image: "nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1-ubuntu20.04"
+       resources:
+         limits:
+           nvidia.com/gpu: 1
+   ```
+
+1. Run the pod:
+
+   ```console
+   kubectl apply -f cuda-vectoradd.yaml
+   ```
+
+   The pod starts, runs the `vectorAdd` command, and then exits.
+
+1. View the logs from the container:
+
+   ```console
+   kubectl logs pod/cuda-vectoradd
+   ```
+
+   *Example Output*
+
+   ```output
+   [Vector addition of 50000 elements]
+   Copy input data from the host memory to the CUDA device
+   CUDA kernel launch with 196 blocks of 256 threads
+   Copy output data from the CUDA device to the host memory
+   Test PASSED
+   Done
+   ```
+
+1. Remove the stopped pod:
+
+   ```console
+   kubectl delete -f cuda-vectoradd.yaml
+   ```
+
+   *Example Output*
+
+   ```output
+   pod "cuda-vectoradd" deleted
+   ```
+
+### Jupyter Notebook
+
+You can perform the following steps to deploy Jupyter Notebook in your cluster:
+
+1. Create a file, such as `tf-notebook.yaml`, with contents like the following example:
+
+   ```yaml startLine={1}
+   ---
+   apiVersion: v1
+   kind: Service
+   metadata:
+     name: tf-notebook
+     labels:
+       app: tf-notebook
+   spec:
+     type: NodePort
+     ports:
+     - port: 80
+       name: http
+       targetPort: 8888
+       nodePort: 30001
+     selector:
+       app: tf-notebook
+   ---
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: tf-notebook
+     labels:
+       app: tf-notebook
+   spec:
+     securityContext:
+       fsGroup: 0
+     containers:
+     - name: tf-notebook
+       image: tensorflow/tensorflow:latest-gpu-jupyter
+       resources:
+         limits:
+           nvidia.com/gpu: 1
+       ports:
+       - containerPort: 8888
+         name: notebook
+   ```
+
+1. Apply the manifest to deploy the pod and start the service:
+
+   ```console
+   kubectl apply -f tf-notebook.yaml
+   ```
+
+1. Check the pod status:
+
+   ```console
+   kubectl get pod tf-notebook
+   ```
+
+   *Example Output*
+
+   ```output
+   NAMESPACE   NAME          READY   STATUS      RESTARTS   AGE
+   default     tf-notebook   1/1     Running     0          3m45s
+   ```
+
+1. Because the manifest includes a service, get the external port for the notebook:
+
+   ```console
+   kubectl get svc tf-notebook
+   ```
+
+   *Example Output*
+
+   ```output
+   NAME          TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)       AGE
+   tf-notebook   NodePort    10.106.229.20   <none>        80:30001/TCP  4m41s
+   ```
+
+1. Get the token for the Jupyter notebook:
+
+   ```console
+   kubectl logs tf-notebook
+   ```
+
+   *Example Output*
+
+   ```output
+   [I 21:50:23.188 NotebookApp] Writing notebook server cookie secret to /root/.local/share/jupyter/runtime/notebook_cookie_secret
+   [I 21:50:23.390 NotebookApp] Serving notebooks from local directory: /tf
+   [I 21:50:23.391 NotebookApp] The Jupyter Notebook is running at:
+   [I 21:50:23.391 NotebookApp] http://tf-notebook:8888/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9
+   [I 21:50:23.391 NotebookApp]  or http://127.0.0.1:8888/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9
+   [I 21:50:23.391 NotebookApp] Use Control-C to stop this server and shut down all kernels (twice to skip confirmation).
+   [C 21:50:23.394 NotebookApp]
+
+   To access the notebook, open this file in a browser:
+      file:///root/.local/share/jupyter/runtime/nbserver-1-open.html
+   Or copy and paste one of these URLs:
+      http://tf-notebook:8888/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9
+   or http://127.0.0.1:8888/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9
+   ```
+
+The notebook should now be accessible from your browser at this URL: [http://your-machine-ip:30001/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9](http://your-machine-ip:30001/?token=3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9)<Anchor id="http-your-machine-ip-30001-token-3660c9ee9b225458faaf853200bc512ff2206f635ab2b1d9"></Anchor>.
+
+## Installation on Commercially Supported Kubernetes Platforms
+
+  
+  
+
+  
+  
+
+| Product | Documentation |
+| --- | --- |
+| Red Hat OpenShift 4using RHCOS worker nodes | [NVIDIA GPU Operator on Red Hat OpenShift Container Platform](../openshift/introduction.mdx) |
+| VMware  vSphere Kubernetes Serviceand NVIDIA AI Enterprise | [*NVIDIA AI Enterprise VMware vSphere Deployment Guide*](https://docs.nvidia.com/ai-enterprise/deployment-guide-vmware/0.1.0/index.html) |
+| Google Cloud Anthos | [NVIDIA GPUs with Google Anthos](../edge/anthos-guide.mdx) |

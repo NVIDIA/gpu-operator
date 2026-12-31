@@ -1,0 +1,63 @@
+---
+title: "Spectro Cloud PaletteAI with the NVIDIA GPU Operator"
+description: "PaletteAI is a Kubernetes-native platform where platform teams manage the infrastructure for AI workloads, including GPU-accelerated clusters. PaletteAI provisions Kubernetes clusters from cluster pro"
+slug: partner-validated/spectro-cloud-paletteai
+---
+
+{/* headings # #, * *, =, -, ^, " */}
+
+## About the GPU Operator with PaletteAI
+
+PaletteAI is a Kubernetes-native platform where platform teams manage the infrastructure for AI workloads, including GPU-accelerated clusters. PaletteAI provisions Kubernetes clusters from cluster profiles, which define the operating system, Kubernetes, networking, and storage. Spectro Cloud built the validation cluster from PaletteAI cluster profiles, not by hand. A cluster profile layer installs the NVIDIA GPU Operator with the NVIDIA STIG and FIPS driver container.
+
+For more information, refer to the [PaletteAI documentation](https://docs.palette-ai.com/docs/what-is-paletteai/).
+
+## Validated Configuration Matrix
+
+NVIDIA QA validated PaletteAI with the NVIDIA GPU Operator and the NVIDIA STIG and FIPS driver container on a Spectro Cloud cluster, using the following components and versions:
+
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+
+  
+  
+  
+
+| Version | NVIDIAGPU Operator | NVIDIAGPU Driver | OperatingSystem | ContainerRuntime | Kubernetes | Helm | NVIDIA GPU | Hardware Model | Date Validated |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PaletteAI 1.4.0 | v26.7.2 | 595.58.03-stig-fips | Ubuntu 24.04.4 LTSwith the Ubuntu Pro FIPS kernel | containerd 2.3.2 | 1.35.6 | Helm v3, through theNVIDIA GPU Operator pack | NVIDIA RTX PRO 6000 Blackwell Server Edition | HPE DL380a Gen122x Intel Xeon 6710E1 TB ECC RAM, 5200 MHz | November 2026 |
+
+## Prerequisites
+
+The validated configuration uses the NVIDIA `gpu-driver-stig-fips` driver container, which has its own prerequisites:
+
+- You must have an active NVIDIA AI Enterprise subscription and an NGC API key, provided to the cluster as a pull secret, so that the cluster can pull the driver container.
+
+- You must provide an Ubuntu Pro token so that the driver container can download the kernel headers for the FIPS kernel.
+
+Refer to [Prerequisites](../gpu-operator/install-gpu-operator-gov-ready.mdx#gpu-operator-gov-ready-prerequisites) in [NVIDIA GPU Operator Government Ready](../gpu-operator/install-gpu-operator-gov-ready.mdx#gpu-operator-install-gpu-operator-gov-ready) for the complete list.
+
+## Verifying PaletteAI with the GPU Operator
+
+Refer to [running sample gpu applications](../gpu-operator/getting-started.mdx#verification-running-sample-gpu-applications) to verify the installation.
+
+## Getting Support
+
+- PaletteAI product documentation: [https://docs.palette-ai.com](https://docs.palette-ai.com)
+
+- Spectro Cloud product support: [support@spectrocloud.com](mailto:support@spectrocloud.com)

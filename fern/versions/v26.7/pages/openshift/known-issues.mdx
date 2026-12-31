@@ -1,0 +1,135 @@
+---
+title: "Known Issues"
+description: "This page describes issues that affect NVIDIA GPU Operator 26.7.x on Red Hat OpenShift Container Platform. Each issue lists the clusters that it affects, the symptom, and the steps to resolve it."
+slug: openshift/known-issues
+---
+
+{/* Date: November 22 2026 */}
+
+{/* Author: nbugrovs */}
+
+{/* headings are # * - = */}
+
+<Anchor id="openshift-openshift-known-issues"></Anchor>
+
+This page describes issues that affect NVIDIA GPU Operator 26.7.x on Red Hat OpenShift Container Platform. Each issue lists the clusters that it affects, the symptom, and the steps to resolve it.
+
+| Issue | Affected clusters |
+| --- | --- |
+| [Driver Pods Fail on RHCOS 10 Nodes](#openshift-openshift-known-issues-ocp5-default-driver) | Clusters with RHCOS 10 nodes, including newly installed OpenShift Container Platform 5.0 clusters |
+| [`oc-mirror` Omits the GPU Operator Bundle When Mirroring to Red Hat Quay](#openshift-openshift-known-issues-oc-mirror-quay) | Disconnected clusters that use a Red Hat Quay mirror registry |
+
+<Anchor id="openshift-openshift-known-issues-ocp5-default-driver"></Anchor>
+
+## Driver Pods Fail on RHCOS 10 Nodes
+
+This issue affects clusters with RHCOS 10 nodes. Newly installed OpenShift Container Platform 5.0 clusters use RHCOS 10 nodes. Clusters that you upgraded from OpenShift Container Platform 4.x keep RHCOS 9 nodes and are not affected. On x86_64 nodes, the issue also affects clusters that set the driver version to 595.91.07, 610.57.04, or 580.173.02.
+
+The `nvidia-driver-daemonset` pods on GPU nodes fail to start. On x86_64 nodes, the pod log contains the following error:
+
+```output
+Fast path not detected: building driver and modules
+cp: cannot stat '/usr/bin/unzboot': No such file or directory
+```
+
+To resolve the issue, set the driver version in the cluster policy:
+
+1. Set `spec.driver.version` to `595.112.07`:
+
+   ```yaml
+   driver:
+     repository: nvcr.io/nvidia
+     image: driver
+     version: "595.112.07"
+   ```
+
+   The Operator deploys the `595.112.07-rhel10` image on RHCOS 10 nodes.
+
+1. Verify that the driver daemon set uses the RHEL 10 image:
+
+   ```console
+   oc -n nvidia-gpu-operator get ds -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
+   ```
+
+   *Partial Output*
+
+   ```output
+   NAME                                       IMAGE
+   nvidia-driver-daemonset-10.2.20261015-0    nvcr.io/nvidia/driver:595.112.07-rhel10
+   ```
+
+<Anchor id="openshift-openshift-known-issues-oc-mirror-quay"></Anchor>
+
+## `oc-mirror` Omits the GPU Operator Bundle When Mirroring to Red Hat Quay
+
+This issue affects disconnected clusters that use a Red Hat Quay mirror registry.
+
+`oc-mirror` reports the following error and omits the GPU Operator bundle from the mirrored catalog:
+
+```output
+error: Manifest list must be converted to type "application/vnd.docker.distribution.manifest.list.v2+json"
+to be written to destination, but we cannot modify it: "Instructed to preserve digests"
+```
+
+To mirror the GPU Operator bundle, block the images that Red Hat Quay rejects and mirror the replacement images:
+
+1. Add `blockedImages` entries to the `mirror` section of the `ImageSetConfiguration` file. Always block the DRA driver image. Block the `gdrdrv` image only if Red Hat Quay is earlier than 3.16.7.
+
+   ```yaml {8,9,10}
+   apiVersion: mirror.openshift.io/v2alpha1
+   kind: ImageSetConfiguration
+   mirror:
+     operators:
+     - catalog: registry.redhat.io/redhat/certified-operator-index:v<ocp-version>
+       packages:
+       - name: gpu-operator-certified
+     blockedImages:
+     - name: 'nvcr[.]io/nvidia/dra-driver-nvidia-gpu.*@sha256:ae591dbc8e630b49181b40dfddf8f0a3f0890b883acb7b2b420f5b207fda253e'
+     - name: 'nvcr[.]io/nvidia/cloud-native/gdrdrv@sha256:eef1b6663d78555f0e5c49c156196b67e8a3008bc22aaa02b03dad53887ee0f1'
+   ```
+
+1. Run the `oc-mirror` command with the updated `ImageSetConfiguration` file.
+
+1. Apply the generated `ImageDigestMirrorSet` and `CatalogSource` resources:
+
+   ```console
+   oc apply -f <workspace>/working-dir/cluster-resources/idms-oc-mirror.yaml
+   oc apply -f <workspace>/working-dir/cluster-resources/cs-<catalog>.yaml
+   ```
+
+1. If the cluster uses the DRA driver, mirror the upstream DRA driver image:
+
+   ```console
+   oc image mirror registry.k8s.io/dra-driver-nvidia/dra-driver-nvidia-gpu:v0.5.1 <mirror-registry>/<repository>/dra-driver-nvidia-gpu:v0.5.1
+   ```
+
+1. If the cluster has RHCOS 10 nodes, mirror the RHEL 10 driver image:
+
+   ```console
+   oc image mirror nvcr.io/nvidia/driver:595.112.07-rhel10 <mirror-registry>/<repository>/driver:595.112.07-rhel10
+   ```
+
+1. Install the GPU Operator from the mirrored catalog.
+
+1. If the cluster uses the DRA driver, set the `spec.draDriver` fields of the `GPUCluster` custom resource to the mirrored image. Keep the other fields in `spec.draDriver`.
+
+   ```yaml
+   spec:
+     draDriver:
+       repository: <mirror-registry>/<repository>
+       image: dra-driver-nvidia-gpu
+       version: v0.5.1
+   ```
+
+   For more information about the `GPUCluster` custom resource, refer to [Installing the NVIDIA GPU Operator with DRA on OpenShift](./dra-gpu-ocp.mdx#openshift-dra-gpu-ocp).
+
+1. If the cluster has RHCOS 10 nodes, set the driver fields of the cluster policy to the mirrored image:
+
+   ```yaml
+   driver:
+     repository: <mirror-registry>/<repository>
+     image: driver
+     version: "595.112.07"
+   ```
+
+If another image fails to mirror, add the image reference and the `oc-mirror` error output to [NVIDIA/gpu-operator#3166](https://github.com/NVIDIA/gpu-operator/issues/3166)<Anchor id="nvidia-gpu-operator-3166"></Anchor>.

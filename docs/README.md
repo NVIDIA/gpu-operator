@@ -1,3 +1,5 @@
-The official documentation for the NVIDIA GPU Operator can be found at https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/index.html.
+# README
 
-For any questions or issues related to documentation, file an issue in our [documentation repository](https://github.com/NVIDIA/cloud-native-docs).
+The documentation for the NVIDIA GPU Operator is available at https://docs.nvidia.com/gpu-operator/.
+
+For documentation source, local previews, and contribution instructions, refer the [fern](../fern/) directory.
