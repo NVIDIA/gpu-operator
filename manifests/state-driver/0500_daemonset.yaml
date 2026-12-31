@@ -128,7 +128,7 @@ spec:
       {{- end }}
       {{- if .GDRCopy }}
       {{- range .GDRCopy.Spec.ImagePullSecrets }}
-      - name: {{ . }}
+        - name: {{ . }}
       {{- end }}
       {{- end }}
       {{- end }}
