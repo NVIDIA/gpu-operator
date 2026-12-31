@@ -651,6 +651,91 @@ func TestDriverGDRCopyOpenShift(t *testing.T) {
 	require.Equal(t, string(o), actual)
 }
 
+func TestDriverImagePullSecrets(t *testing.T) {
+	type secretSources struct {
+		driver   []string
+		manager  []string
+		gds      []string
+		gdrcopy  []string
+		expected []string
+	}
+
+	// Every subset of the four pull secret sources, each with its own secret name.
+	cases := map[string]secretSources{}
+	for mask := range 16 {
+		var name []string
+		var tc secretSources
+		for i, source := range []struct {
+			label   string
+			secrets *[]string
+		}{
+			{"driver", &tc.driver},
+			{"manager", &tc.manager},
+			{"gds", &tc.gds},
+			{"gdrcopy", &tc.gdrcopy},
+		} {
+			if mask&(1<<i) != 0 {
+				name = append(name, source.label)
+				*source.secrets = []string{source.label + "-secret"}
+				tc.expected = append(tc.expected, source.label+"-secret")
+			}
+		}
+		cases[strings.Join(append([]string{"sources"}, name...), "-")] = tc
+	}
+	cases["same secret on driver and gdrcopy"] = secretSources{
+		driver:   []string{"ngc-secret"},
+		gdrcopy:  []string{"ngc-secret"},
+		expected: []string{"ngc-secret", "ngc-secret"},
+	}
+	cases["several secrets on driver and gdrcopy"] = secretSources{
+		driver:   []string{"secret-a", "secret-b"},
+		gdrcopy:  []string{"secret-c", "secret-d"},
+		expected: []string{"secret-a", "secret-b", "secret-c", "secret-d"},
+	}
+
+	state, err := NewStateDriver(nil, "", nil, manifestDir)
+	require.NoError(t, err)
+	stateDriver, ok := state.(*stateDriver)
+	require.True(t, ok)
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			renderData := getMinimalDriverRenderData()
+			renderData.Driver.Spec.ImagePullSecrets = tc.driver
+			renderData.Driver.Spec.Manager.ImagePullSecrets = tc.manager
+			renderData.GDS = &gdsDriverSpec{
+				ImagePath: "nvcr.io/nvidia/cloud-native/nvidia-fs:2.16.1",
+				Spec: &nvidiav1alpha1.GPUDirectStorageSpec{
+					Enabled:          new(true),
+					ImagePullSecrets: tc.gds,
+				},
+			}
+			renderData.GDRCopy = &gdrcopyDriverSpec{
+				ImagePath: "nvcr.io/nvidia/cloud-native/gdrdrv:v2.4.1",
+				Spec: &nvidiav1alpha1.GDRCopySpec{
+					Enabled:          new(true),
+					ImagePullSecrets: tc.gdrcopy,
+				},
+			}
+
+			objs, err := stateDriver.renderer.RenderObjects(
+				&render.TemplatingData{
+					Data: renderData,
+				})
+			require.NoError(t, err)
+
+			ds, err := getDaemonsetFromObjects(objs)
+			require.NoError(t, err)
+
+			var actual []string
+			for _, secret := range ds.Spec.Template.Spec.ImagePullSecrets {
+				actual = append(actual, secret.Name)
+			}
+			require.Equal(t, tc.expected, actual)
+		})
+	}
+}
+
 func TestDriverAdditionalConfigs(t *testing.T) {
 	const (
 		testName = "driver-additional-configs"
