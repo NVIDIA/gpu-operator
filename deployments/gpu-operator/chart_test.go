@@ -24,7 +24,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -43,6 +45,76 @@ func TestOperatorRejectsInvalidReplicaCount(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, string(out), "operator.replicaCount must be at least 1")
 		})
+	}
+}
+
+func TestNVIDIADriverCleanupPolicy(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm binary not found in PATH")
+	}
+
+	for _, cleanupCRD := range []bool{false, true} {
+		for _, deployDefaultCR := range []bool{false, true} {
+			t.Run(fmt.Sprintf("cleanupCRD=%t/deployDefaultCR=%t", cleanupCRD, deployDefaultCR), func(t *testing.T) {
+				cmd := exec.Command("helm", "template", "gpu-operator", ".", "--is-upgrade",
+					"--namespace", "gpu-operator", "--values", "-")
+				cmd.Stdin = strings.NewReader(fmt.Sprintf("driver:\n  nvidiaDriverCRD:\n    enabled: true\n    deployDefaultCR: %t\noperator:\n  cleanupCRD: %t\n", deployDefaultCR, cleanupCRD))
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+				var foundDriver bool
+				var cleanupResources int
+				for doc := range strings.SplitSeq(string(out), "\n---\n") {
+					var meta metav1.PartialObjectMetadata
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
+					if meta.Kind == "NVIDIADriver" {
+						foundDriver = true
+						require.Equal(t, "default", meta.Name)
+						// Helm must be free to delete the CR when an upgrade stops rendering it.
+						require.NotContains(t, meta.Annotations, "helm.sh/resource-policy")
+					}
+					if meta.Name == "gpu-operator-cleanup-crd" && meta.Kind == "Job" {
+						require.Equal(t, "pre-delete", meta.Annotations["helm.sh/hook"])
+						require.NotContains(t, doc, "--filepath=/opt/gpu-operator/nvidia.com_nvidiadrivers.yaml")
+					}
+					if meta.Name != "gpu-operator-cleanup-nvidiadriver-crd" {
+						continue
+					}
+					cleanupResources++
+					require.Equal(t, "post-delete", meta.Annotations["helm.sh/hook"])
+					require.Equal(t, "hook-succeeded,before-hook-creation", meta.Annotations["helm.sh/hook-delete-policy"])
+					switch meta.Kind {
+					case "Job":
+						var job batchv1.Job
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &job))
+						require.Equal(t, "1", meta.Annotations["helm.sh/hook-weight"])
+						require.Equal(t, meta.Name, job.Spec.Template.Spec.ServiceAccountName)
+						require.Equal(t, []string{"delete", "--filepath=/opt/gpu-operator/nvidia.com_nvidiadrivers.yaml"}, job.Spec.Template.Spec.Containers[0].Args)
+					case "ClusterRole":
+						var role rbacv1.ClusterRole
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &role))
+						require.Equal(t, "0", meta.Annotations["helm.sh/hook-weight"])
+						require.Equal(t, []rbacv1.PolicyRule{{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"}, ResourceNames: []string{"nvidiadrivers.nvidia.com"}, Verbs: []string{"delete"}}}, role.Rules)
+					case "ClusterRoleBinding":
+						var binding rbacv1.ClusterRoleBinding
+						require.NoError(t, yaml.Unmarshal([]byte(doc), &binding))
+						require.Equal(t, "0", meta.Annotations["helm.sh/hook-weight"])
+						require.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: meta.Name}, binding.RoleRef)
+						require.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Name: meta.Name, Namespace: "gpu-operator"}}, binding.Subjects)
+					case "ServiceAccount":
+						require.Equal(t, "0", meta.Annotations["helm.sh/hook-weight"])
+						require.Equal(t, "gpu-operator", meta.Namespace)
+					default:
+						t.Fatalf("unexpected cleanup resource kind %s", meta.Kind)
+					}
+				}
+				require.Equal(t, deployDefaultCR, foundDriver)
+				if cleanupCRD {
+					require.Equal(t, 4, cleanupResources)
+				} else {
+					require.Zero(t, cleanupResources)
+				}
+			})
+		}
 	}
 }
 
