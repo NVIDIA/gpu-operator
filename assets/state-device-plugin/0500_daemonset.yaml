@@ -38,6 +38,8 @@ spec:
       - image: "FILLED BY THE OPERATOR"
         name: config-manager-init
         command: ["config-manager"]
+        securityContext:
+          allowPrivilegeEscalation: false
         env:
         - name: ONESHOT
           value: "true"
