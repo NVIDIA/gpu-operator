@@ -57,7 +57,7 @@ func findByKind(objs []*unstructured.Unstructured, kind string) *unstructured.Un
 	return nil
 }
 
-// claimHasAdminAccess verifies the ResourceClaimTemplate requests all GPUs with adminAccess.
+// claimHasAdminAccess verifies the ResourceClaimTemplate requests the admin device with adminAccess.
 func claimHasAdminAccess(t *testing.T, rct *unstructured.Unstructured) {
 	t.Helper()
 	requests, found, err := unstructured.NestedSlice(rct.Object, "spec", "spec", "devices", "requests")
@@ -70,7 +70,7 @@ func claimHasAdminAccess(t *testing.T, rct *unstructured.Unstructured) {
 	if exactly, ok := req["exactly"].(map[string]any); ok {
 		device = exactly
 	}
-	assert.Equal(t, "gpu.nvidia.com", device["deviceClassName"])
+	assert.Equal(t, "admin.gpu.nvidia.com", device["deviceClassName"])
 	assert.Equal(t, "All", device["allocationMode"])
 	assert.Equal(t, true, device["adminAccess"])
 }

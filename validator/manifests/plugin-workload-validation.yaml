@@ -3,6 +3,7 @@ kind: Pod
 metadata:
   labels:
     app: nvidia-device-plugin-validator
+    nvidia.com/gpu-operator.operand-stack: device-plugin
   generateName: nvidia-device-plugin-validator-
   namespace: "FILLED_BY_VALIDATOR"
 spec:

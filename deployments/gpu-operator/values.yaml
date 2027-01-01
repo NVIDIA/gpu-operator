@@ -55,13 +55,14 @@ daemonsets:
     # can be specified either as number or percentage of nodes. Default 1.
     maxUnavailable: "1"
   # Optional: pod-level security context applied to ALL operand DaemonSets.
+  # NVIDIADriver CRs use their own spec.podSecurityContext instead.
+  # With GPUCluster, leave runAsNonRoot unset or false. The DRA kubelet
+  # plugin and its init containers require root.
   # Example (SELinux):
   # podSecurityContext:
   #   seLinuxOptions:
   #     type: spc_t
   #     level: s0
-  # Note: This must be rendered into ClusterPolicy by the Helm template.
-  # Per-operand overrides are not supported yet.
 
 validator:
   repository: nvcr.io/nvidia
@@ -88,6 +89,25 @@ operator:
   leaderElection:
     # renewDeadline: 60s
     warmup: false
+  # Default GPU allocation stack for GPU nodes that need a selection.
+  #
+  # Supported values
+  #   null           Use the installed stack. If both ClusterPolicy and
+  #                  GPUCluster exist, use device-plugin.
+  #   device-plugin  Use the device plugin stack configured by ClusterPolicy.
+  #   dra            Use the DRA stack configured by GPUCluster.
+  #
+  # The nvidia.com/gpu.deploy.mode node label takes precedence, followed by
+  # the node's recorded selection while its resource is active. To switch
+  # an existing node, set its mode label to device-plugin or dra.
+  # Setting nvidia.com/gpu.deploy.operands=false clears the recorded selection.
+  # When operands are re-enabled, the node uses its mode or the current default.
+  # Nodes using an explicit default wait for the corresponding resource.
+  #
+  # On the first upgrade with per-node GPU allocator selection, leave this null so the
+  # operator records the stack already in use. Set an explicit default after
+  # the existing ClusterPolicy or GPUCluster reports NodeSelectionInitialized=True.
+  defaultGPUAllocationStack: null
   env: []
   priorityClassName: system-node-critical
   runtimeClass: nvidia
@@ -270,7 +290,7 @@ toolkit:
   enabled: true
   repository: nvcr.io/nvidia/k8s
   image: container-toolkit
-  version: v1.20.2
+  version: v1.20.3
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   env: []
@@ -356,7 +376,11 @@ dcgmExporter:
   # Enrich GPU metrics with pod metadata (UID, labels).
   # Both flags are opt-in. When either is true, the operator creates a
   # cluster-scoped ClusterRole/ClusterRoleBinding granting pods get/list/watch.
-  # Use podLabelAllowlistRegex to bound Prometheus cardinality.
+  # When pod labels are enabled, all labels are exported by default.
+  # Set podLabelAllowlistRegex to export only matching labels.
+  # On 4.9, --config-file or DCGM_EXPORTER_CONFIG_FILE can select YAML
+  # bundled in a custom image. dcgmExporter.config mounts a metrics CSV.
+  # podLabelAllowlistRegex overrides the filter in that YAML file.
   enablePodLabels: false
   enablePodUID: false
   # podLabelAllowlistRegex:
@@ -391,6 +415,10 @@ dcgmExporter:
   # list of configurations (i.e with create=true).
   # When pointing to an existing ConfigMap, the ConfigMap must exist in the same namespace as the release.
   # The metrics are expected to be listed under a key called `dcgm-metrics.csv`.
+  # The Operator mounts this CSV at `/etc/dcgm-exporter/operator/metrics/dcgm-metrics.csv`, which
+  # updates when the ConfigMap changes. The former `/etc/dcgm-exporter/dcgm-metrics.csv` path still
+  # works but never updates: change `--collectors` or `-f` args to the new path to reload metrics.
+  # A `DCGM_EXPORTER_COLLECTORS` env var with the former path is rewritten automatically.
   # Use "data" to build an integrated ConfigMap from a set of custom metrics as
   # part of the chart. An example of some custom metrics are shown below. Note that
   # the contents of "data" must be in CSV format and be valid DCGM Exporter metric configurations.
@@ -633,9 +661,9 @@ clusterPolicy:
 # enablement stack based on Dynamic Resource Allocation (DRA).
 # This is an experimental feature and is disabled by default.
 #
-# To enable the GPUCluster (DRA) enablement stack, set
-# gpuCluster.deployCR=true and clusterPolicy.deployCR=false
-# It is an invalid configuration for both CRs to exist.
+# For DRA-only clusters, set gpuCluster.deployCR=true and clusterPolicy.deployCR=false.
+# To run device-plugin and DRA nodes in the same cluster, create ClusterPolicy first.
+# If the operator manages the driver, set driver.nvidiaDriverCRD.enabled=true.
 gpuCluster:
   deployCR: false
 
@@ -647,7 +675,7 @@ draDriver:
   # the image from this staging registry. Allow it or mirror the matching build.
   repository: us-central1-docker.pkg.dev/k8s-staging-images/dra-driver-nvidia
   image: dra-driver-nvidia-gpu
-  version: v0.6.0-dev-b1d428c3
+  version: v0.6.0-dev-67290d61
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
   # featureGates toggles DRA driver feature gates; rendered as FEATURE_GATES.
@@ -655,9 +683,9 @@ draDriver:
   # at startup. A GPU kubeletPlugin.env FEATURE_GATES override must be literal.
   # e.g. featureGates: {MPSSupport: true, NVMLDeviceHealthCheck: true}
   featureGates: {}
-  # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com
-  # capability (the gpus container of the kubelet-plugin DaemonSet). It is
-  # always deployed.
+  # gpus configures the gpu.nvidia.com / mig.nvidia.com / vfio.gpu.nvidia.com /
+  # admin.gpu.nvidia.com capability (the gpus container of the kubelet-plugin
+  # DaemonSet). It is always deployed.
   gpus:
     # kubeletPlugin overrides env/resources for the gpus container.
     # Scheduling is opinionated and not configurable here. All fields are optional:

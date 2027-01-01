@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	gpuclientset "github.com/NVIDIA/gpu-operator/api/versioned"
+	nvidiatyped "github.com/NVIDIA/gpu-operator/api/versioned/typed/nvidia/v1alpha1"
 	"github.com/NVIDIA/gpu-operator/tests/e2e/framework"
 	"github.com/NVIDIA/gpu-operator/tests/e2e/helpers"
 )
@@ -32,6 +33,7 @@ type Clients struct {
 	Nodes           *helpers.NodeClient
 	DaemonSets      *helpers.DaemonSetClient
 	ClusterPolicies *helpers.ClusterPolicyClient
+	GPUClusters     nvidiatyped.GPUClusterInterface
 	Drivers         *helpers.NvidiaDriverClient
 	Workloads       *helpers.WorkloadClient
 }
@@ -54,6 +56,7 @@ func NewClients() Clients {
 		Nodes:           helpers.NewNodeClient(kubeClient),
 		DaemonSets:      helpers.NewDaemonSetClient(kubeClient),
 		ClusterPolicies: helpers.NewClusterPolicyClient(gpuClient),
+		GPUClusters:     gpuClient.NvidiaV1alpha1().GPUClusters(),
 		Drivers:         helpers.NewNvidiaDriverClient(gpuClient, kubeClient),
 		Workloads:       helpers.NewWorkloadClient(kubeClient),
 	}

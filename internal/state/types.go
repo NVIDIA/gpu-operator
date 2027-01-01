@@ -17,6 +17,7 @@
 package state
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -100,20 +101,41 @@ type dcgmExporterRenderData struct {
 	OpenshiftVersion string
 	// ResourceClaimAPIVersion is the apiVersion to render on ResourceClaimTemplate objects.
 	ResourceClaimAPIVersion      string
-	RemoteHostEngine             string
-	Collectors                   string
+	Env                          []corev1.EnvVar
 	HPCJobMappingDir             string
-	PodLabelAllowlistRegex       string
-	EnablePodLabels              bool
-	EnablePodUID                 bool
 	HostPID                      bool
 	HostNetwork                  bool
 	MetricsConfigName            string
+	MetricsConfigDir             string
+	MetricsConfigKey             string
+	MetricsConfigOldPath         string
 	ServiceMonitorEnabled        bool
+	ServiceMonitorName           string
 	PodResourcesDir              string
 	ServiceAnnotations           map[string]string
 	ServiceType                  string
 	ServiceInternalTrafficPolicy string
+}
+
+// gpuConfigManagerSpec is a wrapper of GPUConfigManagerSpec with the resolved image
+// path and the GPU configuration manager's configurable environment.
+type gpuConfigManagerSpec struct {
+	Spec      *nvidiav1.GPUConfigManagerSpec
+	ImagePath string
+	Env       []nvidiav1.EnvVar
+}
+
+// gpuConfigManagerRenderData is the templating data for the DRA-stack GPU
+// configuration manager manifests.
+type gpuConfigManagerRenderData struct {
+	GPUConfigManager *gpuConfigManagerSpec
+	// PullSpec carries the image pull policy and secrets.
+	PullSpec   *nvidiav1alpha1.DRADriverSpec
+	HostPaths  *nvidiav1alpha1.HostPathsSpec
+	Daemonsets *nvidiav1.DaemonsetsSpec
+	Namespace  string
+	// OpenshiftVersion gates OpenShift-only objects; empty on vanilla Kubernetes.
+	OpenshiftVersion string
 }
 
 // validatorRenderData is the templating data for the DRA validator manifests. It
@@ -151,4 +173,8 @@ type draDriverRenderData struct {
 	// per-container default); a negative value omits the startup and liveness probes.
 	GPUsHealthcheckPort           int32
 	ComputeDomainsHealthcheckPort int32
+	// GPUConfigGateEnv is spec.gpuConfigManager.env with one entry per name, passed
+	// to the gpu-config init container whether or not the GPU configuration manager
+	// is enabled.
+	GPUConfigGateEnv []nvidiav1.EnvVar
 }

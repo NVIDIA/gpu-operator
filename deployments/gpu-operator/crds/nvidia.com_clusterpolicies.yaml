@@ -177,8 +177,8 @@ spec:
                       and services.
                     type: object
                   podSecurityContext:
-                    description: 'Optional: Set pod-level security context for all
-                      DaemonSet pods (applies as defaults to all containers)'
+                    description: PodSecurityContext sets the Pod-level security context
+                      of every operand DaemonSet. NVIDIADriver CRs use their own spec.podSecurityContext.
                     properties:
                       appArmorProfile:
                         description: |-
@@ -568,8 +568,9 @@ spec:
                       DCGM Exporter'
                     properties:
                       name:
-                        description: ConfigMap name with file dcgm-metrics.csv for
-                          metrics to be collected by NVIDIA DCGM Exporter
+                        description: |-
+                          ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter.
+                          Changes to the ConfigMap are projected into running exporter Pods.
                         type: string
                     type: object
                   enablePodLabels:
@@ -638,7 +639,9 @@ spec:
                   podLabelAllowlistRegex:
                     description: |-
                       Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
-                      Empty means all pod labels are included.
+                      When pod labels are enabled, an empty list includes all labels unless an
+                      exporter allowlist or config file is supplied through env or args.
+                      With a custom config file, set the allowlist there or provide it explicitly.
                     items:
                       type: string
                     type: array

@@ -1,0 +1,42 @@
+{{- if include "gpu-operator.allocatorAdmission" . }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-operator-clusterpolicy-creation
+spec:
+  # A retained policy must allow ClusterPolicy creation if the GPUCluster CRD is removed.
+  failurePolicy: Ignore
+  paramKind:
+    apiVersion: nvidia.com/v1alpha1
+    kind: GPUCluster
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["nvidia.com"]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["clusterpolicies"]
+      scope: Cluster
+  # Missing driver fields default to an enabled, ClusterPolicy-managed driver.
+  variables:
+  - name: usesLegacyDriver
+    expression: object.?spec.?driver.?enabled.orValue(true) && !object.?spec.?driver.?useNvidiaDriverCRD.orValue(false)
+  - name: usedLegacyDriver
+    expression: oldObject.?spec.?driver.?enabled.orValue(true) && !oldObject.?spec.?driver.?useNvidiaDriverCRD.orValue(false)
+  validations:
+  - expression: request.operation != 'CREATE'
+    message: 'Cannot create ClusterPolicy while GPUCluster exists.'
+  - expression: request.operation != 'UPDATE' || !variables.usesLegacyDriver || variables.usedLegacyDriver
+    message: Cannot switch to the ClusterPolicy-managed driver while GPUCluster exists. Set spec.driver.useNvidiaDriverCRD=true or spec.driver.enabled=false.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-operator-clusterpolicy-creation
+spec:
+  policyName: gpu-operator-clusterpolicy-creation
+  validationActions: [Deny]
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+
+{{- end }}

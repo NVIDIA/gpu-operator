@@ -10,11 +10,11 @@ spec:
       - name: admin-gpus
         {{- if ne .ResourceClaimAPIVersion "resource.k8s.io/v1beta1" }}
         exactly:
-          deviceClassName: gpu.nvidia.com
+          deviceClassName: admin.gpu.nvidia.com
           allocationMode: All
           adminAccess: true
         {{- else }}
-        deviceClassName: gpu.nvidia.com
+        deviceClassName: admin.gpu.nvidia.com
         allocationMode: All
         adminAccess: true
         {{- end }}

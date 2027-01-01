@@ -46,23 +46,35 @@ type GPUClusterSpec struct {
 	// reused enabled field carries no server-side default; the controller defaults nil enabled.
 	DCGMExporter *nvidiav1.DCGMExporterSpec `json:"dcgmExporter,omitempty"`
 
+	// GPUConfigManager defines the spec for the GPU configuration manager. It configures
+	// GPU settings such as the power limit, locked clocks and ECC mode on each node from
+	// ConfigMaps in the operator namespace, and applies them again after every driver
+	// load. Disabled when unset.
+	GPUConfigManager *nvidiav1.GPUConfigManagerSpec `json:"gpuConfigManager,omitempty"`
+
 	// HostPaths defines the host paths used in host-path volumes for various components.
 	HostPaths HostPathsSpec `json:"hostPaths,omitempty"`
 
 	// Daemonsets defines the common configuration applied to all DaemonSets deployed
-	// by the GPUCluster controller.
+	// by the GPUCluster controller. Leave podSecurityContext.runAsNonRoot unset or false.
+	// The DRA kubelet plugin and its init containers require root.
+	// Existing configurations with runAsNonRoot set to true stay NotReady until corrected.
+	// +kubebuilder:validation:XValidation:rule="!self.?podSecurityContext.?runAsNonRoot.orValue(false) || oldSelf.?podSecurityContext.?runAsNonRoot.orValue(false)",optionalOldSelf=true,message="podSecurityContext.runAsNonRoot must be false or unset because the DRA kubelet plugin and its init containers require root"
 	Daemonsets nvidiav1.DaemonsetsSpec `json:"daemonsets,omitempty"`
 }
 
 // DRADriverSpec defines the spec for the NVIDIA DRA driver stack. There is no top-level
 // enabled toggle; the gpus capability is always deployed and computeDomains has its own
 // enabled field.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.image) || !self.image.matches('[:@]') || !has(self.repository) || size(self.repository) == 0",message="repository must be empty when image contains a tag or digest"
+// +kubebuilder:validation:XValidation:rule="!has(self.image) || !self.image.matches('[:@]') || !has(self.version) || size(self.version) == 0",message="version must be empty when image contains a tag or digest"
 type DRADriverSpec struct {
 	// NVIDIA DRA driver image repository
 	Repository string `json:"repository,omitempty"`
 
-	// NVIDIA DRA driver image name
-	// +kubebuilder:validation:Pattern=^[a-zA-Z0-9\-]+$
+	// NVIDIA DRA driver image name or full reference when repository and version are empty
+	// +kubebuilder:validation:Pattern=[a-zA-Z0-9\-]+
 	Image string `json:"image,omitempty"`
 
 	// NVIDIA DRA driver image tag

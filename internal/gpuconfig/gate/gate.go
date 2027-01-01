@@ -29,10 +29,6 @@ import (
 	"github.com/NVIDIA/gpu-operator/internal/gpuconfig/statefile"
 )
 
-// DeployLabel places the applier on a node. It must match the label the
-// operator sets; a test in controllers checks that it does.
-const DeployLabel = "nvidia.com/gpu.deploy.gpu-config-manager"
-
 const (
 	DefaultInterval = 5 * time.Second
 	// DefaultNoModuleBound lets the gate pass on a node where nothing loads
@@ -67,6 +63,8 @@ type Config struct {
 	ApplierDaemonSet string
 	Interval         time.Duration
 	NoModuleBound    time.Duration
+	// DeployLabel is the node label that places the applier of the gate's stack.
+	DeployLabel string
 }
 
 // Gate runs one gate.
@@ -131,8 +129,8 @@ func (g *Gate) readExpected(ctx context.Context) bool {
 		g.warnf("reading node %s, treating the applier as expected: %v", g.Config.NodeName, err)
 		return true
 	}
-	value := labels[DeployLabel]
-	g.notExpected = fmt.Sprintf("node label %s=%q", DeployLabel, value)
+	value := labels[g.Config.DeployLabel]
+	g.notExpected = fmt.Sprintf("node label %s=%q", g.Config.DeployLabel, value)
 	return applierExpected(value)
 }
 

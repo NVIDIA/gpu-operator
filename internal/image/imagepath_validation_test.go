@@ -19,9 +19,12 @@ package image
 import (
 	"testing"
 
+	"github.com/regclient/regclient/types/ref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const testImageDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func TestImagePath_ValidSpec(t *testing.T) {
 	const envName = "TEST_IMAGE_PATH_VALID"
@@ -33,9 +36,17 @@ func TestImagePath_ValidSpec(t *testing.T) {
 	})
 
 	t.Run("sha256 version resolves to a digest reference", func(t *testing.T) {
-		path, err := ImagePath("nvcr.io/nvidia", "gpu-operator", "sha256:cafe", envName)
+		path, err := ImagePath("nvcr.io/nvidia", "gpu-operator", testImageDigest, envName)
 		require.NoError(t, err)
-		assert.Equal(t, "nvcr.io/nvidia/gpu-operator@sha256:cafe", path)
+		assert.Equal(t, "nvcr.io/nvidia/gpu-operator@"+testImageDigest, path)
+	})
+
+	t.Run("tagged image with separate digest preserves both", func(t *testing.T) {
+		path, err := ImagePath("nvcr.io/nvidia/cloud-native", "k8s-driver-manager:v0.6.2", testImageDigest, envName)
+		require.NoError(t, err)
+		assert.Equal(t, "nvcr.io/nvidia/cloud-native/k8s-driver-manager:v0.6.2@"+testImageDigest, path)
+		_, err = ref.New(path)
+		require.NoError(t, err)
 	})
 }
 
@@ -58,7 +69,7 @@ func TestImagePath_InvalidSpec(t *testing.T) {
 			description: "empty repository with digest version",
 			repository:  "",
 			image:       "gpu-operator",
-			version:     "sha256:cafe",
+			version:     testImageDigest,
 		},
 		{
 			description: "empty image with repository and version set",
@@ -76,7 +87,7 @@ func TestImagePath_InvalidSpec(t *testing.T) {
 			description: "empty repository and image with digest version",
 			repository:  "",
 			image:       "",
-			version:     "sha256:abc",
+			version:     testImageDigest,
 		},
 		{
 			description: "empty version with repository and image set",
@@ -88,7 +99,11 @@ func TestImagePath_InvalidSpec(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
-			// An env value must not rescue an incomplete spec.
+			if tc.image != "" {
+				_, err := ref.New(tc.image)
+				require.NoError(t, err, "image fixture must be a valid reference on its own")
+			}
+			// An env value must not rescue an invalid spec.
 			t.Setenv(envName, "from-env/op:v9")
 
 			path, err := ImagePath(tc.repository, tc.image, tc.version, envName)
@@ -103,9 +118,9 @@ func TestImagePath_InvalidSpec(t *testing.T) {
 func TestImagePath_KbldPassthrough(t *testing.T) {
 	const envName = "TEST_IMAGE_PATH_KBLD"
 
-	path, err := ImagePath("", "nvcr.io/nvidia/driver@sha256:cafe", "", envName)
+	path, err := ImagePath("", "nvcr.io/nvidia/driver@"+testImageDigest, "", envName)
 	require.NoError(t, err)
-	assert.Equal(t, "nvcr.io/nvidia/driver@sha256:cafe", path)
+	assert.Equal(t, "nvcr.io/nvidia/driver@"+testImageDigest, path)
 }
 
 func TestImagePath_EnvFallback(t *testing.T) {
@@ -119,6 +134,7 @@ func TestImagePath_EnvFallback(t *testing.T) {
 
 func TestImagePath_EmptyError(t *testing.T) {
 	const envName = "TEST_IMAGE_PATH_EMPTY"
+	t.Setenv(envName, "")
 
 	path, err := ImagePath("", "", "", envName)
 	require.Error(t, err)

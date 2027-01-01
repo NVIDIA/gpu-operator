@@ -52,6 +52,7 @@ import (
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
 	nvidiav1alpha1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1alpha1"
+	"github.com/NVIDIA/gpu-operator/internal/allocator"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
@@ -981,8 +982,13 @@ func testDaemonsetCommon(t *testing.T, cp *gpuv1.ClusterPolicy, component string
 	if spec.args != nil {
 		require.Equal(t, spec.args, mainCtr.Args, "unexpected Args")
 	}
+	// setContainerEnv replaces earlier entries with the same name.
+	expectedEnv := make(map[string]string)
 	for _, env := range spec.env {
-		require.Contains(t, mainCtr.Env, corev1.EnvVar{Name: env.Name, Value: env.Value}, "env var not present")
+		expectedEnv[env.Name] = env.Value
+	}
+	for name, value := range expectedEnv {
+		require.Contains(t, mainCtr.Env, corev1.EnvVar{Name: name, Value: value}, "env var not present")
 	}
 	// TODO: implement checks for other common fields (i.e. Resources, securityContext, Tolerations, etc.)
 
@@ -1195,10 +1201,22 @@ func TestDevicePlugin(t *testing.T) {
 				return
 			}
 
-			// Without a GPUCluster in the cluster, scheduling gates on the deploy label
-			// alone; the mode nodeSelector is rendered only once the DRA stack coexists.
+			// Every DP operand requires its component label and mode absent or device-plugin.
 			require.Equal(t, "true", ds.Spec.Template.Spec.NodeSelector["nvidia.com/gpu.deploy.device-plugin"])
+			require.NotNil(t, ds.Spec.Template.Spec.Affinity)
+			for _, term := range ds.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+				found := false
+				for _, expr := range term.MatchExpressions {
+					if expr.Key == "nvidia.com/gpu.deploy.mode" {
+						found = true
+						require.True(t, expr.Operator == corev1.NodeSelectorOpDoesNotExist || (expr.Operator == corev1.NodeSelectorOpIn && len(expr.Values) == 1 && expr.Values[0] == "device-plugin"))
+					}
+				}
+				require.True(t, found, "each affinity alternative must constrain mode")
+			}
 			require.NotContains(t, ds.Spec.Template.Spec.NodeSelector, "nvidia.com/gpu-operator.resource-allocation.mode")
+
+			require.Equal(t, consts.DevicePluginStack, ds.Spec.Template.Labels[consts.OperandStackLabel])
 
 			configManagerInitPresent := false
 			configManagerSidecarPresent := false
@@ -1809,6 +1827,13 @@ func getDCGMExporterTestInput(testCase string) *gpuv1.ClusterPolicy {
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "true"},
 		}
+	case "metadata-overrides":
+		cp.Spec.DCGMExporter.EnablePodUID = new(true)
+		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "1"},
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID", Value: "false"},
+			{Name: "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS", Value: "false"},
+		}
 	case "configmap-data-env":
 		cp.Spec.DCGMExporter.Env = []gpuv1.EnvVar{
 			{Name: "DCGM_EXPORTER_CONFIGMAP_DATA", Value: "gpu-operator:custom-metrics"},
@@ -1857,6 +1882,11 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 		}
 		output["clusterRoleExists"] = true
 		output["automountToken"] = true
+	case "metadata-overrides":
+		output["env"] = map[string]string{
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS": "false",
+			"DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID":    "false",
+		}
 	case "configmap-data-env":
 		output["env"] = map[string]string{
 			"DCGM_EXPORTER_CONFIGMAP_DATA": "gpu-operator:custom-metrics",
@@ -1867,6 +1897,79 @@ func getDCGMExporterTestOutput(testCase string) map[string]any {
 	}
 
 	return output
+}
+
+func TestDCGMExporterAccessOverrides(t *testing.T) {
+	const uid = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	const config = "DCGM_EXPORTER_CONFIGMAP_DATA"
+	disabled := []gpuv1.EnvVar{{Name: config, Value: "ns:metrics"}, {Name: config, Value: "none"}}
+
+	for name, tc := range map[string]struct {
+		env              []gpuv1.EnvVar
+		args             []string
+		uid, pods, token bool
+	}{
+		"file can still enable labels": {
+			uid: true, args: []string{"--config-file=/exporter.yaml", "--kubernetes-enable-pod-uid=false"},
+			pods: true, token: true,
+		},
+		"file selected by env with explicit access": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_CONFIG_FILE", Value: "/exporter.yaml"}},
+			args: []string{"--kubernetes-enable-pod-uid=false"}, pods: true, token: true,
+		},
+		"expanded flag enables Pod reads": {
+			env:  []gpuv1.EnvVar{{Name: "FEATURE", Value: "pod-labels"}},
+			args: []string{"--kubernetes-enable-$(FEATURE)"}, pods: true, token: true,
+		},
+		"escaped reference is not expanded twice": {
+			env:  []gpuv1.EnvVar{{Name: "YES", Value: "true"}, {Name: "VALUE", Value: "$$(YES)"}},
+			args: []string{"--kubernetes-enable-pod-labels=$(VALUE)"},
+		},
+		"positional argument ends flag parsing": {
+			uid: true, args: []string{"--debug", "true", "--kubernetes=false"}, pods: true, token: true,
+		},
+		"separate option value keeps flag parsing active": {
+			uid: true, args: []string{"--collect-interval", "1000", "--kubernetes=false"},
+		},
+		"expanded positional argument cannot enable Pod reads": {
+			env:  []gpuv1.EnvVar{{Name: "ARG", Value: "positional"}},
+			args: []string{"$(ARG)", "--kubernetes-enable-pod-uid"},
+		},
+		"Kubernetes disabled by environment": {
+			uid: true, env: []gpuv1.EnvVar{{Name: "DCGM_EXPORTER_KUBERNETES", Value: "false"}},
+		},
+		"Kubernetes disabled by flag despite pod labels": {
+			args: []string{"--kubernetes-enable-pod-labels", "--kubernetes=false"},
+		},
+		"ConfigMap still needs a token with Kubernetes enrichment off": {
+			uid: true, env: disabled[:1], args: []string{"-k=false"}, token: true,
+		},
+		"file alone does not authorize Pod reads": {args: []string{"--config-file=/exporter.yaml"}},
+		"both features explicitly disabled": {
+			uid: true, args: []string{"--config-file", "/exporter.yaml", "--kubernetes-enable-pod-uid=false", "--kubernetes-enable-pod-labels=false"},
+		},
+		"last ConfigMap value disables token": {env: disabled},
+		"ConfigMap argument":                  {env: disabled, args: []string{"--configmap-data=ns:metrics"}, token: true},
+		"disabled ConfigMap argument":         {env: disabled[:1], args: []string{"-m=none"}},
+		"ConfigMap alias":                     {env: disabled, args: []string{"-m", "ns:metrics"}, token: true},
+		"UID argument":                        {uid: true, env: []gpuv1.EnvVar{{Name: uid, Value: "false"}}, args: []string{"--kubernetes-enable-pod-uid=true"}, pods: true, token: true},
+		"expanded UID":                        {uid: true, env: []gpuv1.EnvVar{{Name: uid, Value: "$(DCGM_EXPORTER_KUBERNETES)"}}, pods: true, token: true},
+		"disabled by argument":                {uid: true, args: []string{"--kubernetes-enable-pod-uid=false"}},
+		"explicit label flag":                 {args: []string{"--kubernetes-enable-pod-labels", "--kubernetes-pod-label-allowlist-regex=^app$"}, pods: true, token: true},
+		"unresolved reference":                {env: []gpuv1.EnvVar{{Name: uid, Value: "$(UNKNOWN)"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := &gpuv1.ClusterPolicySpec{DCGMExporter: gpuv1.DCGMExporterSpec{
+				Repository: "nvcr.io/nvidia/k8s", Image: "dcgm-exporter", Version: "4.9.0",
+				EnablePodUID: &tc.uid, Env: tc.env, Args: tc.args,
+			}}
+			ds := NewDaemonset().WithContainer(corev1.Container{Name: "dcgm-exporter"})
+			ds.Spec.Template.Spec.AutomountServiceAccountToken = new(false)
+			require.NoError(t, TransformDCGMExporter(ds.DaemonSet, spec, ClusterPolicyController{runtime: gpuv1.Containerd, logger: ctrl.Log.WithName("test")}))
+			require.Equal(t, tc.pods, isRBACEnabled("nvidia-dcgm-exporter-read-pods", spec))
+			require.Equal(t, &tc.token, ds.Spec.Template.Spec.AutomountServiceAccountToken)
+		})
+	}
 }
 
 // TestDCGMExporter tests that the GPU Operator correctly deploys the dcgm-exporter daemonset
@@ -1901,6 +2004,11 @@ func TestDCGMExporter(t *testing.T) {
 			"PodLabelsViaEnv",
 			getDCGMExporterTestInput("pod-labels-env"),
 			getDCGMExporterTestOutput("pod-labels-env"),
+		},
+		{
+			"MetadataOverrides",
+			getDCGMExporterTestInput("metadata-overrides"),
+			getDCGMExporterTestOutput("metadata-overrides"),
 		},
 		{
 			"ConfigMapDataViaEnv",
@@ -2038,7 +2146,7 @@ func TestServiceMonitor(t *testing.T) {
 	// CRD object for tests that need ServiceMonitor CRD present
 	serviceMonitorCRD := &apiextensionsv1.CustomResourceDefinition{
 		TypeMeta:   metav1.TypeMeta{Kind: "CustomResourceDefinition"},
-		ObjectMeta: metav1.ObjectMeta{Name: ServiceMonitorCRDName},
+		ObjectMeta: metav1.ObjectMeta{Name: consts.ServiceMonitorCRDName},
 	}
 
 	tests := []struct {
@@ -2793,6 +2901,53 @@ func TestMIGManager(t *testing.T) {
 				t.Fatalf("error removing state %v:", err)
 			}
 			clusterPolicyController.idx--
+		})
+	}
+}
+
+func TestRenamedDriverDaemonSetsAreExemptFromModeAffinity(t *testing.T) {
+	for name, tc := range map[string]struct {
+		assetsPath   string
+		templateName string
+		precompiled  bool
+	}{
+		"precompiled driver": {driverAssetsPath, commonDriverDaemonsetName, true},
+		"DTK driver":         {driverAssetsPath, commonDriverDaemonsetName, false},
+		"DTK vGPU manager":   {vGPUManagerAssetsPath, commonVGPUManagerDaemonsetName, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := clusterPolicyController
+			n.singleton = getDriverTestInput("default")
+			if tc.precompiled {
+				n.singleton = getDriverTestInput("precompiled")
+				n.currentKernelVersion = "5.4.0-generic"
+				n.kernelVersionMap = map[string]string{n.currentKernelVersion: "ubuntu22.04"}
+			} else {
+				n.ocpDriverToolkit.enabled = true
+				n.ocpDriverToolkit.currentRhcosVersion = "test-rhcos"
+				n.ocpDriverToolkit.rhcosDriverToolkitImages = map[string]string{"test-rhcos": "example.com/dtk:latest"}
+			}
+			if tc.templateName == commonVGPUManagerDaemonsetName {
+				manager := &n.singleton.Spec.VGPUManager
+				manager.Repository = n.singleton.Spec.Driver.Repository
+				manager.Image = "vgpu-manager"
+				manager.Version = n.singleton.Spec.Driver.Version
+				manager.DriverManager = n.singleton.Spec.Driver.Manager
+			}
+
+			resources, _ := addResourcesControls(&n, filepath.Join(cfg.root, tc.assetsPath))
+			ds := &resources.DaemonSet
+			require.Equal(t, tc.templateName, ds.Name)
+			require.NoError(t, preProcessDaemonSet(ds, n))
+			require.NotEqual(t, tc.templateName, ds.Name, "the transform must rename the DaemonSet")
+			affinity := ds.Spec.Template.Spec.Affinity
+			if affinity != nil && affinity.NodeAffinity != nil && affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+				for _, term := range affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+					for _, requirement := range term.MatchExpressions {
+						require.NotEqual(t, allocator.ModeLabel, requirement.Key)
+					}
+				}
+			}
 		})
 	}
 }

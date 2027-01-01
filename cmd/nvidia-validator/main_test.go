@@ -30,6 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
 func TestLoadPodSpec(t *testing.T) {
@@ -171,6 +173,17 @@ spec:
 			if tc.wantErrIs != nil {
 				require.ErrorIs(t, err, tc.wantErrIs)
 			}
+		})
+	}
+}
+
+func TestWorkloadPodStackLabel(t *testing.T) {
+	for _, specPath := range []string{pluginWorkloadPodSpecPath, cudaWorkloadPodSpecPath} {
+		filename := filepath.Base(specPath)
+		t.Run(filename, func(t *testing.T) {
+			pod, err := loadPodSpec(filepath.Join("..", "..", "validator", "manifests", filename))
+			require.NoError(t, err)
+			require.Equal(t, consts.DevicePluginStack, pod.Labels[consts.OperandStackLabel])
 		})
 	}
 }

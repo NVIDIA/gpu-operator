@@ -514,6 +514,11 @@ type NVIDIADriverStatus struct {
 	Namespace string `json:"namespace,omitempty"`
 	// Conditions is a list of conditions representing the NVIDIADriver's current state.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// AssignedNodeCount is the number of GPU-present nodes matched by nodeSelector
+	// and assigned to this NVIDIADriver during the last reconciliation, regardless
+	// of driver pod readiness.
+	// +optional
+	AssignedNodeCount *int32 `json:"assignedNodeCount,omitempty"`
 }
 
 // +genclient
@@ -523,6 +528,7 @@ type NVIDIADriverStatus struct {
 //+kubebuilder:resource:scope=Cluster,shortName={"nvd","nvdriver","nvdrivers"}
 //+kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.state`,priority=0
 //+kubebuilder:printcolumn:name="Default",type=boolean,JSONPath=`.spec.default`,priority=0
+//+kubebuilder:printcolumn:name="Nodes",type=integer,JSONPath=`.status.assignedNodeCount`,priority=0
 //+kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,priority=0
 
 // NVIDIADriver is the Schema for the nvidiadrivers API
@@ -667,9 +673,17 @@ func (d *GDRCopySpec) GetImagePath(osVersion string) (string, error) {
 	return image, nil
 }
 
+// HasImageDigest reports whether the driver image is pinned by a sha256 digest, given either in "image" or in "version".
+// "version" may hold a bare digest ("sha256:...") or a tag with a digest ("<tag>@sha256:...").
+func (d *NVIDIADriverSpec) HasImageDigest() bool {
+	return strings.Contains(d.Image, "@sha256:") ||
+		strings.HasPrefix(d.Version, "sha256:") ||
+		strings.Contains(d.Version, "@sha256:")
+}
+
 // GetPrecompiledImagePath returns the precompiled driver image path for a
 // given os version and kernel version. Precompiled driver images follow
-// the following format:
+// the following format unless the spec contains a digest:
 // <repository>/<image>:<driver-ver>-<kernel-ver>-<os-ver>
 func (d *NVIDIADriverSpec) GetPrecompiledImagePath(osVersion string, kernelVersion string) (string, error) {
 	// We pass an empty string for the last arg, the imagePathEnvName, since
@@ -680,14 +694,10 @@ func (d *NVIDIADriverSpec) GetPrecompiledImagePath(osVersion string, kernelVersi
 	if err != nil {
 		return "", fmt.Errorf("failed to get image path from crd: %w", err)
 	}
-
-	// specifying a digest in the spec is not supported when using precompiled
-	if strings.Contains(image, "sha256:") {
-		return "", fmt.Errorf("specifying image digest is not supported when precompiled is enabled")
+	// A digest already pins one kernel-specific image, so it is used as-is.
+	if !strings.Contains(image, "@sha256:") {
+		image = fmt.Sprintf("%s-%s-%s", image, kernelVersion, osVersion)
 	}
-
-	// append '-<kernelVersion>-<osVersion>' to the driver tag
-	image = fmt.Sprintf("%s-%s-%s", image, kernelVersion, osVersion)
 
 	_, err = ref.New(image)
 	if err != nil {

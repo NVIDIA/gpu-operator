@@ -42,7 +42,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/NVIDIA/gpu-operator/controllers"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
 )
 
@@ -184,9 +183,9 @@ func TestCache(t *testing.T) {
 		},
 		"/apis/apiextensions.k8s.io/v1/customresourcedefinitions": {
 			gvk:      apiextensionsv1.SchemeGroupVersion.WithKind("CustomResourceDefinition"),
-			selector: "metadata.name=" + controllers.ServiceMonitorCRDName,
+			selector: "metadata.name=" + consts.ServiceMonitorCRDName,
 			items: []client.Object{&apiextensionsv1.CustomResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: controllers.ServiceMonitorCRDName, ResourceVersion: "1"},
+				ObjectMeta: metav1.ObjectMeta{Name: consts.ServiceMonitorCRDName, ResourceVersion: "1"},
 			}},
 		},
 		"/api/v1/namespaces/gpu-operator/pods": {
@@ -339,7 +338,7 @@ func TestCache(t *testing.T) {
 		require.Equal(t, configMap.Data, gotConfigMap.Data)
 		require.NoError(t, cachedClient.Get(
 			ctx,
-			client.ObjectKey{Name: controllers.ServiceMonitorCRDName},
+			client.ObjectKey{Name: consts.ServiceMonitorCRDName},
 			&apiextensionsv1.CustomResourceDefinition{},
 		))
 		require.NoError(t, cachedClient.Get(ctx, client.ObjectKey{

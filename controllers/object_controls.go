@@ -50,8 +50,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gpuv1 "github.com/NVIDIA/gpu-operator/api/nvidia/v1"
+	"github.com/NVIDIA/gpu-operator/internal/allocator"
 	driverconfig "github.com/NVIDIA/gpu-operator/internal/config"
 	"github.com/NVIDIA/gpu-operator/internal/consts"
+	"github.com/NVIDIA/gpu-operator/internal/dcgmexporter"
 	"github.com/NVIDIA/gpu-operator/internal/objsync"
 	"github.com/NVIDIA/gpu-operator/internal/utils"
 )
@@ -120,23 +122,21 @@ const (
 	DCGMDefaultPort = 5555
 	// DCGMExporterConfigMapDataEnvName is the env name specifying the namespace:name
 	// ConfigMap with custom metrics
-	DCGMExporterConfigMapDataEnvName = "DCGM_EXPORTER_CONFIGMAP_DATA"
+	DCGMExporterConfigMapDataEnvName = dcgmexporter.ConfigMapDataEnvName
 	// DCGMExporterUndefinedConfigMapData is the exporter default meaning no ConfigMap is read
 	DCGMExporterUndefinedConfigMapData = "none"
 	// DCGMExporterPodLabelsEnvName is the env name enabling pod labels on metrics
-	DCGMExporterPodLabelsEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_LABELS"
+	DCGMExporterPodLabelsEnvName = dcgmexporter.PodLabelsEnvName
 	// DCGMExporterPodUIDEnvName is the env name enabling the pod UID label on metrics
-	DCGMExporterPodUIDEnvName = "DCGM_EXPORTER_KUBERNETES_ENABLE_POD_UID"
+	DCGMExporterPodUIDEnvName = dcgmexporter.PodUIDEnvName
 	// DCGMExporterPodLabelAllowlistEnvName is the env name holding the exported pod label allowlist
-	DCGMExporterPodLabelAllowlistEnvName = "DCGM_EXPORTER_KUBERNETES_POD_LABEL_ALLOWLIST_REGEX"
+	DCGMExporterPodLabelAllowlistEnvName = dcgmexporter.PodLabelAllowlistEnvName
 	// GPUDirectRDMAEnabledEnvName indicates if GPU direct RDMA is enabled through GPU operator
 	GPUDirectRDMAEnabledEnvName = "GPU_DIRECT_RDMA_ENABLED"
 	// UseHostMOFEDEnvName indicates if MOFED driver is pre-installed on the host
 	UseHostMOFEDEnvName = "USE_HOST_MOFED"
-	// MetricsConfigMountPath indicates mount path for custom dcgm metrics file
-	MetricsConfigMountPath = "/etc/dcgm-exporter/" + MetricsConfigFileName
 	// MetricsConfigFileName indicates custom dcgm metrics file name
-	MetricsConfigFileName = "dcgm-metrics.csv"
+	MetricsConfigFileName = consts.DCGMExporterMetricsConfigKey
 	// NvidiaAnnotationHashKey indicates annotation name for last applied hash by gpu-operator
 	NvidiaAnnotationHashKey = "nvidia.com/last-applied-hash"
 	// NvidiaDisableRequireEnvName is the env name to disable default cuda constraints
@@ -149,8 +149,6 @@ const (
 	MOFEDEnabledEnvName = "MOFED_ENABLED"
 	// GDRCopyEnabledEnvName is the envvar that enables injection of the GDRCopy device node with the device-plugin
 	GDRCopyEnabledEnvName = "GDRCOPY_ENABLED"
-	// ServiceMonitorCRDName is the name of the CRD defining the ServiceMonitor kind
-	ServiceMonitorCRDName = "servicemonitors.monitoring.coreos.com"
 	// DefaultToolkitInstallDir is the default toolkit installation directory on the host
 	DefaultToolkitInstallDir = "/usr/local/nvidia"
 	// ToolkitInstallDirEnvName is the name of the toolkit container env for configuring where NVIDIA Container Toolkit is installed
@@ -390,8 +388,8 @@ func RoleBinding(n ClusterPolicyController) (gpuv1.State, error) {
 
 var rbacGates = map[string]func(*gpuv1.ClusterPolicySpec) bool{
 	"nvidia-dcgm-exporter-read-pods": func(config *gpuv1.ClusterPolicySpec) bool {
-		return config.DCGMExporter.IsKubernetesPodMetadataEnabled() ||
-			dcgmExporterEnvEnablesPodMetadata(config.DCGMExporter.Env)
+		spec := &config.DCGMExporter
+		return dcgmExporterReadsPods(spec, dcgmExporterOverrides(spec))
 	},
 }
 
@@ -548,11 +546,12 @@ func preprocessService(obj *corev1.Service, n ClusterPolicyController) error {
 }
 
 func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error {
-	logger := n.logger.WithValues("Daemonset", obj.Name)
+	templateName := obj.Name
+	logger := n.logger.WithValues("Daemonset", templateName)
 
 	transformations := map[string]func(*appsv1.DaemonSet, *gpuv1.ClusterPolicySpec, ClusterPolicyController) error{
-		"nvidia-driver-daemonset":                     TransformDriver,
-		"nvidia-vgpu-manager-daemonset":               TransformVGPUManager,
+		commonDriverDaemonsetName:                     TransformDriver,
+		commonVGPUManagerDaemonsetName:                TransformVGPUManager,
 		"nvidia-vgpu-device-manager":                  TransformVGPUDeviceManager,
 		"nvidia-vfio-manager":                         TransformVFIOManager,
 		"nvidia-container-toolkit-daemonset":          TransformToolkit,
@@ -571,7 +570,7 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 		"nvidia-gpu-config-manager":                   TransformGPUConfigManager,
 	}
 
-	t, ok := transformations[obj.Name]
+	t, ok := transformations[templateName]
 	if !ok {
 		logger.Info("No transformation for Daemonset", "name", obj.Name)
 		return nil
@@ -599,7 +598,15 @@ func preProcessDaemonSet(obj *appsv1.DaemonSet, n ClusterPolicyController) error
 
 	// apply custom labels and pod annotations
 	applyCommonDaemonsetMetadata(obj, &n.singleton.Spec.Daemonsets, logger)
+	if obj.Spec.Template.Labels == nil {
+		obj.Spec.Template.Labels = make(map[string]string)
+	}
+	obj.Spec.Template.Labels[consts.OperandStackLabel] = consts.DevicePluginStack
 
+	// Precompiled and OpenShift driver transforms suffix the rendered name.
+	if templateName != commonDriverDaemonsetName && templateName != commonVGPUManagerDaemonsetName {
+		allocator.ConstrainMode(&obj.Spec.Template.Spec, allocator.DP)
+	}
 	return nil
 }
 
@@ -1747,22 +1754,30 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	if config.DCGMExporter.IsPodUIDEnabled() {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), DCGMExporterPodUIDEnvName, "true")
 	}
-	if len(config.DCGMExporter.PodLabelAllowlistRegex) > 0 {
+	overrides := dcgmExporterOverrides(&config.DCGMExporter)
+	if allowlist := overrides.PodLabelAllowlist(&config.DCGMExporter); len(allowlist) > 0 {
 		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]),
 			DCGMExporterPodLabelAllowlistEnvName,
-			strings.Join(config.DCGMExporter.PodLabelAllowlistRegex, ","))
+			strings.Join(allowlist, ","))
 	}
 
 	// Override the base asset's automountServiceAccountToken=false when the
 	// configuration reads from the Kubernetes API.
-	if config.DCGMExporter.IsKubernetesPodMetadataEnabled() || dcgmExporterEnvRequiresAPIAccess(config.DCGMExporter.Env) {
+	if dcgmExporterReadsPods(&config.DCGMExporter, overrides) || dcgmExporterReadsConfigMap(overrides) {
 		obj.Spec.Template.Spec.AutomountServiceAccountToken = new(true)
 	}
 
+	// Set when a custom metrics ConfigMap is mounted; the user env loop below uses it to
+	// rewrite the old CSV path.
+	customCollectorsPath := ""
+
 	// mount configmap for custom metrics if provided by user
 	if config.DCGMExporter.MetricsConfig != nil && config.DCGMExporter.MetricsConfig.Name != "" {
-		metricsConfigVolMount := corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: MetricsConfigMountPath, SubPath: MetricsConfigFileName}
-		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts, metricsConfigVolMount)
+		// The kubelet updates the CSV in the directory mount so the exporter can reload it.
+		// Keep the subPath mount for arguments that use the old path.
+		obj.Spec.Template.Spec.Containers[0].VolumeMounts = append(obj.Spec.Template.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterMetricsConfigDir},
+			corev1.VolumeMount{Name: "metrics-config", ReadOnly: true, MountPath: consts.DCGMExporterOldMetricsConfigPath, SubPath: MetricsConfigFileName})
 
 		metricsConfigVolumeSource := corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -1780,7 +1795,8 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 		metricsConfigVol := corev1.Volume{Name: "metrics-config", VolumeSource: metricsConfigVolumeSource}
 		obj.Spec.Template.Spec.Volumes = append(obj.Spec.Template.Spec.Volumes, metricsConfigVol)
 
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", MetricsConfigMountPath)
+		customCollectorsPath = filepath.Join(consts.DCGMExporterMetricsConfigDir, MetricsConfigFileName)
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), "DCGM_EXPORTER_COLLECTORS", customCollectorsPath)
 	}
 
 	const podResourcesVolume = "pod-gpu-resources"
@@ -1796,40 +1812,16 @@ func TransformDCGMExporter(obj *appsv1.DaemonSet, config *gpuv1.ClusterPolicySpe
 	}
 
 	for _, env := range config.DCGMExporter.Env {
-		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, env.Value)
+		value := env.Value
+		// Point a DCGM_EXPORTER_COLLECTORS that still names the old CSV path at the reloading mount.
+		if customCollectorsPath != "" && env.Name == "DCGM_EXPORTER_COLLECTORS" && value == consts.DCGMExporterOldMetricsConfigPath {
+			value = customCollectorsPath
+			n.logger.V(consts.LogLevelDebug).Info("Rewriting DCGM_EXPORTER_COLLECTORS to the reloading custom metrics path", "from", env.Value, "to", value)
+		}
+		setContainerEnv(&(obj.Spec.Template.Spec.Containers[0]), env.Name, value)
 	}
 
 	return nil
-}
-
-// dcgmExporterEnvRequiresAPIAccess returns true if a user-provided env var makes
-// dcgm-exporter read from the Kubernetes API.
-func dcgmExporterEnvRequiresAPIAccess(envs []gpuv1.EnvVar) bool {
-	if dcgmExporterEnvEnablesPodMetadata(envs) {
-		return true
-	}
-	for _, env := range envs {
-		if env.Name == DCGMExporterConfigMapDataEnvName {
-			// the exporter treats "none" and "" as no ConfigMap read
-			if env.Value != "" && env.Value != DCGMExporterUndefinedConfigMapData {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// dcgmExporterEnvEnablesPodMetadata returns true if a user-provided env var turns
-// on pod metadata enrichment.
-func dcgmExporterEnvEnablesPodMetadata(envs []gpuv1.EnvVar) bool {
-	for _, env := range envs {
-		if env.Name == DCGMExporterPodLabelsEnvName || env.Name == DCGMExporterPodUIDEnvName {
-			if strings.EqualFold(env.Value, "true") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func addExtraAnnotations(obj *appsv1.DaemonSet, annotations map[string]string) {
@@ -4866,7 +4858,7 @@ func ServiceMonitor(n ClusterPolicyController) (gpuv1.State, error) {
 	logger := n.logger.WithValues("ServiceMonitor", obj.Name, "Namespace", obj.Namespace)
 
 	// Check if ServiceMonitor is a valid kind
-	serviceMonitorCRDExists, err := crdExists(n, ServiceMonitorCRDName)
+	serviceMonitorCRDExists, err := crdExists(n, consts.ServiceMonitorCRDName)
 	if err != nil {
 		return gpuv1.NotReady, err
 	}

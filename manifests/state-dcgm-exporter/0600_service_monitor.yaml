@@ -2,7 +2,7 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: nvidia-dcgm-exporter-dra
+  name: {{ .ServiceMonitorName }}
   namespace: {{ .Namespace }}
   labels:
     app: nvidia-dcgm-exporter-dra

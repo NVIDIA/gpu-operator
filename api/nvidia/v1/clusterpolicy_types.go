@@ -336,7 +336,7 @@ type DaemonsetsSpec struct {
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Rolling update configuration for all DaemonSet pods"
 	RollingUpdate *RollingUpdateSpec `json:"rollingUpdate,omitempty"`
 
-	// Optional: Set pod-level security context for all DaemonSet pods (applies as defaults to all containers)
+	// PodSecurityContext sets the Pod-level security context of every operand DaemonSet. NVIDIADriver CRs use their own spec.podSecurityContext.
 	PodSecurityContext *corev1.PodSecurityContext `json:"podSecurityContext,omitempty"`
 }
 
@@ -1107,7 +1107,9 @@ type DCGMExporterSpec struct {
 	EnablePodUID *bool `json:"enablePodUID,omitempty"`
 
 	// Regex list for filtering which Kubernetes pod labels are included in DCGM exporter metrics.
-	// Empty means all pod labels are included.
+	// When pod labels are enabled, an empty list includes all labels unless an
+	// exporter allowlist or config file is supplied through env or args.
+	// With a custom config file, set the allowlist there or provide it explicitly.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="Pod label allowlist regex"
@@ -1135,7 +1137,8 @@ type DCGMExporterHPCJobMappingConfig struct {
 
 // DCGMExporterMetricsConfig defines metrics to be collected by NVIDIA DCGM Exporter
 type DCGMExporterMetricsConfig struct {
-	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter
+	// ConfigMap name with file dcgm-metrics.csv for metrics to be collected by NVIDIA DCGM Exporter.
+	// Changes to the ConfigMap are projected into running exporter Pods.
 	// +kubebuilder:validation:Optional
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors=true
 	// +operator-sdk:gen-csv:customresourcedefinitions.specDescriptors.displayName="ConfigMap name with file dcgm-metrics.csv"

@@ -32,6 +32,10 @@ const (
 	StateLabel      = "nvidia.com/gpu-operator.state"
 	GPUPresentLabel = "nvidia.com/gpu.present"
 
+	// OperandStackLabel identifies ClusterPolicy Pods for DRA anti-affinity.
+	OperandStackLabel = "nvidia.com/gpu-operator.operand-stack"
+	DevicePluginStack = "device-plugin"
+
 	// Docker runtime
 	Docker = "docker"
 	// CRIO runtime
@@ -72,6 +76,22 @@ const (
 	// NVIDIADriverOwnerLabel is an operator-managed node label used to route each GPU node to one NVIDIADriver.
 	NVIDIADriverOwnerLabel = "nvidia.com/gpu-operator.driver.owner"
 
+	// ServiceMonitorCRDName is the name of the CRD defining the ServiceMonitor kind. The
+	// Operator cache watches only this CRD, so every lookup must use this name.
+	ServiceMonitorCRDName = "servicemonitors.monitoring.coreos.com"
+
 	// MinimumGDSVersionForOpenRM indicates the minimum GDS version that is supported only with OpenRM driver
 	MinimumGDSVersionForOpenRM = "v2.17.5"
+
+	// DCGMExporterMetricsConfigDir is where the Operator mounts the custom metrics ConfigMap in
+	// the exporter container. It is a directory mount without subPath, so the kubelet updates
+	// the CSV when the ConfigMap changes and the exporter can reload it.
+	DCGMExporterMetricsConfigDir = "/etc/dcgm-exporter/operator/metrics"
+	// DCGMExporterMetricsConfigKey is the ConfigMap key, and the file name, of the custom metrics CSV.
+	DCGMExporterMetricsConfigKey = "dcgm-metrics.csv"
+	// DCGMExporterOldMetricsConfigPath is the custom metrics CSV path used before the ConfigMap
+	// moved to DCGMExporterMetricsConfigDir. The Operator still mounts the CSV there with
+	// subPath, which the kubelet never updates, so args that name this path keep working. A user
+	// DCGM_EXPORTER_COLLECTORS with this value is rewritten to the new path so that it reloads.
+	DCGMExporterOldMetricsConfigPath = "/etc/dcgm-exporter/dcgm-metrics.csv"
 )

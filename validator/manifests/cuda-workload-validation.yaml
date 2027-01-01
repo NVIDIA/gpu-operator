@@ -5,6 +5,7 @@ metadata:
     nvidia.cdi.k8s.io/container.cuda-validation: "management.nvidia.com/gpu=all"
   labels:
     app: nvidia-cuda-validator
+    nvidia.com/gpu-operator.operand-stack: device-plugin
   generateName: nvidia-cuda-validator-
   namespace: "FILLED_BY_THE_VALIDATOR"
 spec:
