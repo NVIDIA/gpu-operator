@@ -60,7 +60,7 @@ func LoadConfigFromEnv() Config {
 
 func (c Config) ParseTimeout() time.Duration {
 	timeout, err := time.ParseDuration(c.Timeout)
-	if err != nil {
+	if err != nil || timeout <= 0 {
 		return DefaultTimeout
 	}
 	return timeout
